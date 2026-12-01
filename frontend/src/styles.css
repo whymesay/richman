@@ -222,10 +222,10 @@ h1[tabindex='-1']:focus { outline: none; }
   vertical-align: middle;
   overflow-wrap: anywhere;
 }
-.market-cell-title { width: 51.5%; }
-.market-cell-outcomes { width: 14.25%; }
-.market-cell-status { width: 15%; }
-.market-cell-date { width: 19.25%; }
+.market-table col.market-cell-title { width: 51.5%; }
+.market-table col.market-cell-outcomes { width: 14.25%; }
+.market-table col.market-cell-status { width: 15%; }
+.market-table col.market-cell-date { width: 19.25%; }
 .market-table tbody tr:hover td, .market-table tbody tr:focus-within td { background: var(--surface-soft); }
 
 .market-link {
@@ -334,6 +334,7 @@ h1[tabindex='-1']:focus { outline: none; }
   .detail-heading h1 { max-width: 20ch; }
   .market-search { width: 100%; }
   .market-table, .market-table tbody { display: block; }
+  .market-table colgroup { display: none; }
   .market-table tbody tr {
     display: grid;
     grid-template-columns: minmax(0, auto) minmax(0, 1fr);

@@ -32,7 +32,7 @@ function TerminalLayout({ children }: PropsWithChildren) {
       <header className="terminal-bar">
         <div className="terminal-bar-inner">
           <Link className="wordmark" to="/" aria-label="richman 首页">
-            <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>richman
+            richman<span className="wordmark-dot" aria-hidden="true">.</span>
           </Link>
           <nav className="terminal-nav" aria-label="终端导航">
             <NavLink to={stocksPath}>行情</NavLink>

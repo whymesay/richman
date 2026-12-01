@@ -3,16 +3,15 @@ import {
   Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
   useRevalidator, useRouteError,
 } from 'react-router';
-import { FixtureBadge, UtcTime } from '../shared/display';
+import { UtcTime } from '../shared/display';
 import type { loadInstruments, loadOverview } from './api';
 import { stockPath } from './contract';
 import type { Evidence, Instrument, Overview } from './contract';
 import { StockBrief } from './StockBrief';
 import { StockDaily } from './StockDaily';
-import { SourceNote, barTarget, indicatorTarget, isDemoSource, newsHref } from './display';
+import { SourceNote, barTarget, indicatorTarget, newsHref } from './display';
 import './stocks.css';
 
-const venues: Record<string, string> = { XNAS: 'Nasdaq', XNYS: 'NYSE' };
 const sentiments = { positive: '正面', negative: '负面', neutral: '中性' };
 
 export function StockLayout() {
@@ -29,7 +28,7 @@ export function StockLayout() {
 
   return (
     <>
-      <header className="page-heading stock-toolbar">
+      <header className="stock-toolbar">
         <h1 tabIndex={-1}>行情研究</h1>
         {instruments.length > 0 && (
           <label className="stock-field stock-picker">
@@ -113,12 +112,8 @@ function StockNewsPanel({ instrument, news, newsMeta }: Pick<Overview, 'instrume
 
 function StockOverview({ overview }: { overview: Overview }) {
   const switching = useNavigation().state !== 'idle';
-  const { instrument, bars, marketMeta, news, newsMeta } = overview;
-  const isCrypto = instrument.assetClass === 'crypto';
+  const { instrument, bars, news, newsMeta } = overview;
   const quoteCurrency = instrument.quote ?? instrument.currency;
-  const marketVenue = marketMeta.venue === 'Synthetic' ? 'Synthetic（模拟）' : marketMeta.venue;
-  const listingVenue = instrument.mic ? venues[instrument.mic] ?? instrument.mic : null;
-  const venue = marketVenue ?? listingVenue;
   const [selection, setSelection] = useState({ date: bars.at(-1)?.sessionDate });
 
   function selectDate(date: string) {
@@ -135,28 +130,17 @@ function StockOverview({ overview }: { overview: Overview }) {
   }
 
   return (
-    <>
-      <header className="stock-identity">
-        <div className="heading-line">
-          <h2>{instrument.symbol}{!isCrypto && instrument.name !== instrument.symbol && <span>{instrument.name}</span>}</h2>
-          {isDemoSource(marketMeta) && <FixtureBadge />}
-        </div>
-        {isCrypto
-          ? <p>交易场所 {venue ?? '暂不可用'} · 报价币种 {quoteCurrency} · {instrument.timezone}</p>
-          : <p>{[venue, quoteCurrency, instrument.timezone].filter(Boolean).join(' · ')}</p>}
-      </header>
-      <div className="stock-grid">
-        <StockDaily overview={overview} quoteCurrency={quoteCurrency} selection={selection} onSelectDate={selectDate} />
-        <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} />
-        {/* 切换开始时卸载旧面板，取消正在生成的解读。 */}
-        <StockBrief
-          key={switching ? 'switching' : 'active'}
-          overview={overview}
-          switching={switching}
-          onSelectEvidence={selectEvidence}
-        />
-      </div>
-    </>
+    <div className="stock-grid">
+      <StockDaily overview={overview} quoteCurrency={quoteCurrency} selection={selection} onSelectDate={selectDate} />
+      {/* 切换开始时卸载旧面板，取消正在生成的解读。 */}
+      <StockBrief
+        key={switching ? 'switching' : 'active'}
+        overview={overview}
+        switching={switching}
+        onSelectEvidence={selectEvidence}
+      />
+      <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} />
+    </div>
   );
 }
 

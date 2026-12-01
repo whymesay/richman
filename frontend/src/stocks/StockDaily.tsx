@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart } from 'lightweight-charts';
 import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
 import { FixtureBadge } from '../shared/display';
@@ -10,6 +10,7 @@ type DaySelection = { date: string | undefined };
 const venues: Record<string, string> = { XNAS: 'Nasdaq', XNYS: 'NYSE' };
 const palette = { rising: '#278055', falling: '#8e2d28', sma20: '#2d6497', sma50: '#986623', volume: '#687b71' };
 const priceFields = [['open', '开盘'], ['high', '最高'], ['low', '最低'], ['close', '收盘']] as const;
+const dailyMetrics = [['dayChangePct', formatChange], ['sma20', formatPrice], ['sma50', formatPrice]] as const;
 const equityMetrics = [
   ['volumeAvg20', formatPrice],
   ['relativeVolume20', (value: number | null | undefined) => value == null ? '—' : `${formatPrice(value)}×`],
@@ -145,6 +146,8 @@ function CandlePlot({ bars, indicators, selectedBar, selection, onHover, showVol
   return <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} aria-hidden="true" />;
 }
 
+type ColumnEdge = 'start' | 'end' | null;
+
 function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open, equity, selectedDate }: {
   bars: DailyBar[];
   indicators: Map<string, DailyIndicators>;
@@ -154,18 +157,66 @@ function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open, equit
   equity: boolean;
   selectedDate: string;
 }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [{ overflows, edges }, setClipping] = useState<{ overflows: boolean; edges: ColumnEdge[] }>({ overflows: false, edges: [] });
+  const columns = [
+    ...priceFields.map(([field, label]) => ({ label, read: (bar: DailyBar) => formatPrice(bar[field]) })),
+    { label: volumeLabel, read: (bar: DailyBar) => formatVolume(bar.volume) },
+    ...[...dailyMetrics, ...(equity ? equityMetrics : [])].map(([metric, format]) => ({
+      label: metricLabels[metric], read: (_bar: DailyBar, row: DailyIndicators | undefined) => format(row?.[metric]),
+    })),
+  ];
+  const clippedLabels = columns.flatMap(({ label }, index) => edges[index] ? [label] : []);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const header = viewport?.querySelector('thead')?.rows[0];
+    if (!viewport || !header) return;
+    const [frozenDate, ...valueHeaders] = Array.from(header.cells);
+
+    const measure = () => {
+      const overflows = viewport.scrollWidth > viewport.clientWidth;
+      let edges: ColumnEdge[] = [];
+      if (overflows) {
+        // 固定交易日列覆盖滚动内容，数值可读区域从它的右边缘开始。
+        const start = frozenDate.getBoundingClientRect().right;
+        const end = viewport.getBoundingClientRect().left + viewport.clientLeft + viewport.clientWidth;
+        edges = valueHeaders.map((cell) => {
+          const { left, right } = cell.getBoundingClientRect();
+          if (right <= start || left >= end) return null;
+          if (left < start) return 'start';
+          return right > end ? 'end' : null;
+        });
+      }
+      setClipping((previous) => previous.overflows === overflows && previous.edges.length === edges.length
+        && previous.edges.every((edge, index) => edge === edges[index]) ? previous : { overflows, edges });
+    };
+
+    measure();
+    viewport.addEventListener('scroll', measure, { passive: true });
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    Array.from(header.cells).forEach((cell) => observer.observe(cell));
+    return () => {
+      viewport.removeEventListener('scroll', measure);
+      observer.disconnect();
+    };
+  }, [open, equity]);
+
   return (
     <div id="stock-prices-table" className="stock-table" hidden={!open}>
-      <p className="stock-table-hint">横向滚动查看其余列</p>
+      <p id="stock-table-hint" className="stock-table-hint" hidden={!overflows}>
+        {clippedLabels.length > 0 ? `${clippedLabels.join('、')} 列未完整显示。横向滚动查看完整数值。` : '横向滚动查看其余列'}
+      </p>
       {open && (
-        <div className="stock-table-scroll" role="region" aria-label="日 K 与指标数据表" tabIndex={0}>
+        <div ref={viewportRef} className="stock-table-scroll" role="region" aria-label="日 K 与指标数据表" aria-describedby={overflows ? 'stock-table-hint' : undefined} tabIndex={0}>
           <table>
             <caption className="sr-only">各交易日的日 K 与指标，价格单位 {quoteCurrency}</caption>
             <thead><tr>
               <th scope="col">交易日</th>
-              {priceFields.map(([field, label]) => <th key={field} scope="col">{label}</th>)}
-              <th scope="col">{volumeLabel}</th><th scope="col">日涨跌幅</th><th scope="col">SMA20</th><th scope="col">SMA50</th>
-              {equity && equityMetrics.map(([metric]) => <th key={metric} scope="col">{metricLabels[metric]}</th>)}
+              {columns.map(({ label }, index) => (
+                <th key={label} scope="col" data-clipped={edges[index] ?? undefined}><span className="stock-table-cell-value">{label}</span></th>
+              ))}
             </tr></thead>
             <tbody>{[...bars].reverse().map((bar) => {
               const row = indicators.get(bar.sessionDate);
@@ -173,10 +224,9 @@ function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open, equit
               return (
                 <tr key={bar.sessionDate} className={current ? 'stock-table-current' : undefined}>
                   <th scope="row"><time dateTime={bar.sessionDate} aria-current={current ? 'date' : undefined}>{bar.sessionDate}</time></th>
-                  {priceFields.map(([field]) => <td key={field}>{formatPrice(bar[field])}</td>)}
-                  <td>{formatVolume(bar.volume)}</td><td>{formatChange(row?.dayChangePct)}</td>
-                  <td>{formatPrice(row?.sma20)}</td><td>{formatPrice(row?.sma50)}</td>
-                  {equity && equityMetrics.map(([metric, format]) => <td key={metric}>{format(row?.[metric])}</td>)}
+                  {columns.map(({ label, read }, index) => (
+                    <td key={label} data-clipped={edges[index] ?? undefined}><span className="stock-table-cell-value">{read(bar, row)}</span></td>
+                  ))}
                 </tr>
               );
             })}</tbody>

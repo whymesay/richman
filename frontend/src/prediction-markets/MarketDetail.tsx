@@ -9,11 +9,16 @@ import {
 
 function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
   const method = outcome.method ?? 'unavailable';
-  const probability = method === 'unavailable' ? null : formatPercent(outcome.impliedProbability);
+  const ratio = method === 'unavailable' ? null : outcome.impliedProbability ?? null;
+  const probability = formatPercent(ratio);
   return (
     <section className="outcome-card" aria-label={outcome.label}>
       <h3>{outcome.label}</h3>
       <p className="outcome-value">{probability ?? <span className="outcome-empty">缺失</span>}</p>
+      {probability !== null && ratio !== null && (
+        <span className="quote-meter" aria-hidden="true"><span style={{ width: `${ratio * 100}%` }} /></span>
+      )}
+      {probability === null && outcome.reason && <p className="missing-reason">{quoteReasonLabels[outcome.reason]}</p>}
       <dl className="quote-fields">
         <div><dt>价格</dt><dd>{method === 'unavailable' ? '—' : formatPrice(outcome.price)}</dd></div>
         <div><dt>计算口径</dt><dd>{quoteMethodLabels[method]}</dd></div>
@@ -21,7 +26,6 @@ function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
         {outcome.tradeAt && <div><dt>成交时间</dt><dd><MarketTime value={outcome.tradeAt} /></dd></div>}
         <div><dt>采集时间</dt><dd><MarketTime value={outcome.asOf ?? null} /></dd></div>
       </dl>
-      {probability === null && outcome.reason && <p className="missing-reason">{quoteReasonLabels[outcome.reason]}</p>}
     </section>
   );
 }

@@ -104,13 +104,34 @@ def demo_brief(overview: Overview) -> BriefContent:
         bar = overview.bars[-1]
         indicators = overview.indicators[-1]
         bar_id = evidence_id(snapshot_id, "bar", bar.sessionDate.isoformat())
+        if overview.marketMeta.status == "stale":
+            result.limitations.append(f"行情已过期，指标截至 {bar.sessionDate}。")
         text = f"{bar.sessionDate} 收盘价为 {bar.close:,.2f} {overview.instrument.currency}。"
         citations = [bar_id]
         if indicators.dayChangePct is not None:
             text += f"较上一交易日变动 {indicators.dayChangePct:+.2f}%。"
             citations.append(evidence_id(snapshot_id, "indicator", "dayChangePct"))
+        if indicators.relativeVolume20 is not None:
+            text += f"成交量为前 20 个交易日均量的 {indicators.relativeVolume20:.2f} 倍。"
+            citations.append(evidence_id(snapshot_id, "indicator", "relativeVolume20"))
+        elif overview.instrument.assetClass == "equity":
+            result.limitations.append("相对成交量需要当日成交量和此前连续 20 个交易日的成交量，且均量须大于零。")
         result.observations.append(BriefItem(text=text, evidenceIds=citations))
         result.risks.append(BriefItem(text="单日行情不足以确认趋势是否延续。", evidenceIds=citations))
+        if indicators.rsi14 is not None:
+            result.observations.append(BriefItem(
+                text=f"RSI(14) 为 {indicators.rsi14:.2f}。",
+                evidenceIds=[evidence_id(snapshot_id, "indicator", "rsi14")],
+            ))
+        elif overview.instrument.assetClass == "equity":
+            result.limitations.append("RSI(14) 暂无可用值，需连续日线和可用的指标数据。")
+        if indicators.atr14 is not None:
+            result.observations.append(BriefItem(
+                text=f"ATR(14) 为 {indicators.atr14:.2f} {overview.instrument.currency}。",
+                evidenceIds=[evidence_id(snapshot_id, "indicator", "atr14")],
+            ))
+        elif overview.instrument.assetClass == "equity":
+            result.limitations.append("ATR(14) 需要至少 15 根连续日线。")
         if indicators.sma20 is not None:
             sma_id = evidence_id(snapshot_id, "indicator", "sma20")
             result.nextChecks.append(BriefItem(
@@ -118,7 +139,7 @@ def demo_brief(overview: Overview) -> BriefContent:
                 evidenceIds=[bar_id, sma_id],
             ))
         else:
-            result.limitations.append("行情样本不足 20 个交易日，暂无法计算 20 日均线。")
+            result.limitations.append("20 日均线暂无可用值，需足够的连续交易日和可用的指标数据。")
     else:
         result.limitations.append("当前快照没有可引用的日线。")
 

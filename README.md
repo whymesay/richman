@@ -77,11 +77,26 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-日线查询截止到纽约时间当天之前最近的交易日，使用拆股调整的历史数据。行情在下一个可用交易日前复用缓存，新闻缓存一小时。行情、新闻和分页共用每滚动 60 秒 4 次的请求预算。上游限流或超时时，有可用缓存的区块标为 `stale`，无可用缓存的区块标为 `unavailable`。
+日线查询截止到纽约时间当天之前最近的交易日，使用拆股调整的历史数据。行情及上游指标按交易日复用缓存，新闻缓存一小时。美股行情、指标、新闻和分页共用每滚动 60 秒 5 次的请求预算。未缓存的标的可能因限流返回部分数据。已有行情或新闻缓存时保留原数据并标明时效。 [Massive 基础套餐请求额度](https://massive.com/knowledge-base/article/what-is-the-request-limit-for-massives-restful-apis)
 
-SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHMAN_MASSIVE_CACHE` 设置单独的本机文件。上游返回 `401` 会清除该账号缓存，`403` 会清除被拒绝的行情或新闻缓存。更换 Key 时清除旧数据。订阅到期时，停止服务并移除对应的本机缓存文件。
+SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHMAN_MASSIVE_CACHE` 设置单独的本机文件。上游返回 `401` 会清除该账号缓存，`403` 会清除被拒绝的数据缓存。更换 Key 时清除旧数据。订阅到期时，停止服务并移除对应的本机缓存文件。
 
-本机验收可依次读取 `GET /api/v1/instruments/XNAS:AAPL/overview` 和 `GET /api/v1/instruments/XNYS:IBM/overview`。核对 `marketMeta.source` 与 `newsMeta.source` 为 `massive`、最后一个 `sessionDate` 为最近可用美东交易日、新闻包含原发行方和原文链接。重新打开同一标的应复用有效缓存。实际 Key 和真实响应留在账号持有人本机。
+本机验收可分别读取 `GET /api/v1/instruments/XNAS:AAPL/overview` 和 `GET /api/v1/instruments/XNYS:IBM/overview`。冷缓存下两次请求间隔至少一分钟。核对 `marketMeta.source` 与 `newsMeta.source` 为 `massive`、最后一个 `sessionDate` 为最近可用美东交易日、新闻包含原发行方和原文链接。重新打开同一标的应复用有效缓存。实际 Key 和真实响应留在账号持有人本机。
+
+### 美股技术指标
+
+详情页按同一交易日对齐价格、成交量、指标和解读引用。Massive 日线按美东交易日聚合，价格和成交量使用该接口的拆股调整口径。成交量单位为股，可含小数。价格收益率不含股息。 [日线接口](https://massive.com/docs/rest/stocks/aggregates/custom-bars) · [成交量口径](https://massive.com/knowledge-base/article/why-does-volume-return-as-a-decimal-value-from-the-aggregates-endpoint)
+
+启用 Massive 时，SMA20、SMA50 和 RSI(14) 使用 Stocks Basic 已包含的日线指标 API，参数为拆股调整和收盘价。冷缓存下，单个标的通常需要 5 次请求，先取实际日 K 和新闻，再取三项上游指标。 [Massive 指标覆盖与补值说明](https://massive.com/blog/new-technical-indicators-apis)
+
+| 字段 | 口径 |
+| --- | --- |
+| `volumeAvg20` | 此前连续 20 个交易日的成交量算术平均，窗口截止于当日前一交易日。 |
+| `relativeVolume20` | 当日成交量除以前 20 日均量，以倍数表示。 |
+| `rsi14` | Massive 行情使用上游 14 日 RSI，起算与平滑以供应商的结果为准。本地样例用 14 次收盘变动的均值起算，随后用 Wilder 平滑，全平为 50。 |
+| `atr14` | 真实波幅取当日高低差和最高价、最低价各自距昨收的绝对差的最大值。取最初 14 个真实波幅的均值，随后用 Wilder 平滑，单位与报价相同。 |
+
+本地 Wilder 平滑按 `(上期值 × 13 + 当期值) ÷ 14` 更新。RSI 和 ATR 至少需要 15 根连续日线。缺失交易日或不完整日 K 会重启计算窗口，周末和休市日自然跳过。由于 Massive 会前值填充，均线和 RSI 只展示达到最小连续日线要求、且与行情日期匹配的上游值。上游 RSI 的平滑历史可能包含更早的缺口。缺失的上游指标返回 `null`。单日缺成交量时仍显示价格，量比为 `null`，此前 20 日完整时仍可显示基准均量。当日零量且基准大于零时量比为 0，基准为零时量比为 `null`。页面以 `—` 表示空值。过期缓存的结果保留数据截止时间和来源状态。
 
 ## 加密货币日线
 
@@ -140,4 +155,13 @@ env -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
 npm --prefix frontend run build
 ```
 
-浏览器中从 Polymarket 打开「行情」，依次选择 AAPL、IBM、BTC/USD、ETH/USD、BTC/USDT 和 ETH/USDT。每次切换确认日 K、SMA20、SMA50 和单位随标的更新，加密货币还显示交易场所和 UTC 划日。无 Key 样例的场所为 `Synthetic`，行情区显示「本地样例」。在 AAPL 生成解读，可定位日 K 和 SMA 引用，并打开本机样例新闻原文。
+用公开 AAPL 日线复算指标。回放 2015-12-08 至 2017-02-16 的 301 个交易日，读取样本的 OHLC 和 Volume 列，用 Decimal 分别核对 252 个交易日的七项指标。2017-02-16 的对照值为前 20 日均量 33,015,870 股、相对成交量 0.669920 倍、Wilder RSI(14) 88.716980 和 ATR(14) 1.577531 USD。回放以独立结果模拟 SMA 和 RSI 端点，检查上游字段的日期对齐。 [固定版本样本](https://github.com/plotly/datasets/blob/6a88de1c9a95f0019566d3b568eb26444feda686/finance-charts-apple.csv)
+
+```sh
+aapl_sample=$(mktemp)
+curl -fsSL https://raw.githubusercontent.com/plotly/datasets/6a88de1c9a95f0019566d3b568eb26444feda686/finance-charts-apple.csv -o "$aapl_sample"
+RICHMAN_AAPL_HISTORY_CSV="$aapl_sample" .venv/bin/python -m unittest backend.tests.test_massive_stocks.MassiveStocksTest.test_public_aapl_history_matches_decimal_reference -v
+rm "$aapl_sample"
+```
+
+浏览器中从 Polymarket 打开「行情」，依次选择 AAPL、IBM、BTC/USD、ETH/USD、BTC/USDT 和 ETH/USDT。每次切换确认日 K、SMA20、SMA50 和单位随标的更新。美股详情有成交量副图、均量、相对成交量、RSI 和 ATR，切换交易日时指标卡和日 K 读数随之更新。无 Key 样例的场所为 `Synthetic`，行情区显示「本地样例」。在 AAPL 生成解读，可用引用跳至对应日 K 和相对成交量等指标，并打开本机样例新闻原文。

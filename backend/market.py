@@ -1,9 +1,12 @@
-from collections.abc import Iterable, Sequence
+from collections import deque
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from statistics import fmean
-from typing import Protocol
+from typing import Literal, Protocol
+
+from exchange_calendars import get_calendar
 
 from .models import (
     BarEvidence,
@@ -25,7 +28,11 @@ DISPLAY_SESSIONS = 252
 HISTORY_SESSIONS = DISPLAY_SESSIONS + 49
 NEWS_WINDOW = timedelta(days=7)
 NEWS_LIMIT = 20
-INDICATORS: tuple[IndicatorName, ...] = ("dayChangePct", "sma20", "sma50")
+INDICATORS: tuple[IndicatorName, ...] = ("dayChangePct", "sma20", "sma50", "volumeAvg20", "relativeVolume20", "rsi14", "atr14")
+VOLUME_PERIOD = 20
+WILDER_PERIOD = 14
+type ProviderIndicator = Literal["sma20", "sma50", "rsi14"]
+type ProviderIndicators = Mapping[ProviderIndicator, Mapping[date, float]]
 
 US_EQUITY_INSTRUMENTS = tuple(
     Instrument(id=f"{mic}:{symbol}", symbol=symbol, name=name, mic=mic, currency="USD", timezone="America/New_York")
@@ -50,6 +57,7 @@ class MarketData:
     news: Sequence[News]
     market_meta: SourceMeta
     news_meta: SourceMeta
+    provider_indicators: ProviderIndicators | None = None
 
 
 class MarketDataProvider(Protocol):
@@ -60,15 +68,86 @@ class MarketDataProvider(Protocol):
         ...
 
 
-def daily_indicators(history: list[DailyBar]) -> list[DailyIndicators]:
+def _us_session_positions(history: list[DailyBar]) -> dict[date, int]:
+    first, last = history[0].sessionDate, history[-1].sessionDate
+    calendar = get_calendar("XNYS")
+    if first < calendar.first_session.date() or last > calendar.last_session.date():
+        calendar = get_calendar("XNYS", start=min(first, calendar.first_session.date()),
+                                end=max(last, calendar.last_session.date()))
+    return {session.date(): index for index, session in enumerate(calendar.sessions_in_range(first, last))}
+
+
+def daily_indicators(
+    history: list[DailyBar], *, equity: bool, provider_indicators: ProviderIndicators | None,
+) -> list[DailyIndicators]:
+    if not history:
+        return []
+    positions = _us_session_positions(history) if equity else {}
+    provider_sma20 = provider_indicators.get("sma20", {}) if provider_indicators is not None else None
+    provider_sma50 = provider_indicators.get("sma50", {}) if provider_indicators is not None else None
+    provider_rsi = provider_indicators.get("rsi14", {}) if provider_indicators is not None else None
     closes = [bar.close for bar in history]
+    volumes: deque[float] = deque(maxlen=VOLUME_PERIOD)
+    display_start = max(0, len(history) - DISPLAY_SESSIONS)
+    segment_start = 0
+    previous_position = None
+    gain = loss = true_range = 0.0
     rows = []
-    for index in range(max(0, len(history) - DISPLAY_SESSIONS), len(history)):
+    for index, bar in enumerate(history):
+        visible = index >= display_start
+        average_volume = relative_volume = rsi = atr = None
+        if equity:
+            position = positions.get(bar.sessionDate)
+            if previous_position is None or position != previous_position + 1:
+                segment_start = index
+                volumes.clear()
+                gain = loss = true_range = 0.0
+            previous_position = position
+
+            changes = index - segment_start
+            if changes:
+                previous_close = closes[index - 1]
+                # Seed with an arithmetic mean, then apply Wilder's smoothing.
+                divisor = min(changes, WILDER_PERIOD)
+                if provider_rsi is None:
+                    change = bar.close - previous_close
+                    gain += (max(change, 0.0) - gain) / divisor
+                    loss += (max(-change, 0.0) - loss) / divisor
+                distance = max(bar.high - bar.low, abs(bar.high - previous_close), abs(bar.low - previous_close))
+                true_range += (distance - true_range) / divisor
+                if visible and changes >= WILDER_PERIOD:
+                    atr = round(true_range, 6)
+                    if provider_rsi is not None:
+                        rsi = provider_rsi.get(bar.sessionDate)
+                    else:
+                        rsi = round(100 * gain / (gain + loss), 6) if gain or loss else 50.0
+
+            if visible and len(volumes) == VOLUME_PERIOD:
+                average_volume = fmean(volumes)
+                if bar.volume is not None and average_volume > 0:
+                    relative_volume = round(bar.volume / average_volume, 6)
+            if bar.volume is None:
+                volumes.clear()
+            else:
+                volumes.append(bar.volume)
+
+        if not visible:
+            continue
+        samples = index - segment_start + 1
+        sma20 = sma50 = None
+        if samples >= 20:
+            sma20 = provider_sma20.get(bar.sessionDate) if provider_sma20 is not None else round(fmean(closes[index - 19:index + 1]), 6)
+        if samples >= 50:
+            sma50 = provider_sma50.get(bar.sessionDate) if provider_sma50 is not None else round(fmean(closes[index - 49:index + 1]), 6)
         rows.append(DailyIndicators(
-            sessionDate=history[index].sessionDate,
-            dayChangePct=round((closes[index] / closes[index - 1] - 1) * 100, 6) if index else None,
-            sma20=round(fmean(closes[index - 19:index + 1]), 6) if index >= 19 else None,
-            sma50=round(fmean(closes[index - 49:index + 1]), 6) if index >= 49 else None,
+            sessionDate=bar.sessionDate,
+            dayChangePct=round((closes[index] / closes[index - 1] - 1) * 100, 6) if samples >= 2 else None,
+            sma20=sma20,
+            sma50=sma50,
+            volumeAvg20=round(average_volume, 6) if average_volume is not None else None,
+            relativeVolume20=relative_volume,
+            rsi14=rsi,
+            atr14=atr,
         ))
     return rows
 
@@ -116,7 +195,7 @@ def overview_for(instrument: Instrument, data: MarketData) -> Overview:
         by_session = {bar.sessionDate: bar for bar in data.bars}
         history = sorted(by_session.values(), key=lambda bar: bar.sessionDate)[-HISTORY_SESSIONS:]
     bars = history[-DISPLAY_SESSIONS:]
-    indicators = daily_indicators(history)
+    indicators = daily_indicators(history, equity=instrument.assetClass == "equity", provider_indicators=data.provider_indicators)
     news = recent_news(data)
     market_meta = data.market_meta if bars else empty_source(data.market_meta)
     news_meta = (

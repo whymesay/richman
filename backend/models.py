@@ -19,7 +19,7 @@ def as_utc(value: datetime) -> datetime:
 
 UtcDatetime = Annotated[AwareDatetime, AfterValidator(as_utc)]
 SnapshotId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-IndicatorName = Literal["dayChangePct", "sma20", "sma50"]
+IndicatorName = Literal["dayChangePct", "sma20", "sma50", "volumeAvg20", "relativeVolume20", "rsi14", "atr14"]
 DemoNewsPath = Annotated[str, Field(pattern=r"^/api/v1/demo/news/[a-z0-9-]+$")]
 
 
@@ -43,7 +43,7 @@ class DailyBar(BaseModel):
     high: PositiveFloat
     low: PositiveFloat
     close: PositiveFloat
-    volume: NonNegativeFloat
+    volume: NonNegativeFloat | None = Field(description="Reported trading volume. Null when unavailable.")
 
 
 class DailyIndicators(BaseModel):
@@ -51,6 +51,10 @@ class DailyIndicators(BaseModel):
     dayChangePct: float | None = Field(description="Percentage points, e.g. 1.25 for 1.25%.")
     sma20: float | None
     sma50: float | None
+    volumeAvg20: float | None = Field(description="Mean volume of the previous 20 consecutive equity sessions, excluding the current session.")
+    relativeVolume20: float | None = Field(description="Current volume divided by volumeAvg20. Null when either is missing or the mean is zero.")
+    rsi14: float | None = Field(description="Split-adjusted equity RSI over 14 close-to-close changes. Uses the provider value where available.")
+    atr14: float | None = Field(description="Wilder average true range over 14 sessions, in quote currency.")
 
 
 class News(BaseModel):

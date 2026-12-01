@@ -480,9 +480,17 @@
             "title": "Close"
           },
           "volume": {
-            "type": "number",
-            "minimum": 0.0,
-            "title": "Volume"
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume",
+            "description": "Reported trading volume. Null when unavailable."
           }
         },
         "type": "object",
@@ -536,6 +544,54 @@
               }
             ],
             "title": "Sma50"
+          },
+          "volumeAvg20": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumeavg20",
+            "description": "Mean volume of the previous 20 consecutive equity sessions, excluding the current session."
+          },
+          "relativeVolume20": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relativevolume20",
+            "description": "Current volume divided by volumeAvg20. Null when either is missing or the mean is zero."
+          },
+          "rsi14": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rsi14",
+            "description": "Split-adjusted equity RSI over 14 close-to-close changes. Uses the provider value where available."
+          },
+          "atr14": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atr14",
+            "description": "Wilder average true range over 14 sessions, in quote currency."
           }
         },
         "type": "object",
@@ -543,7 +599,11 @@
           "sessionDate",
           "dayChangePct",
           "sma20",
-          "sma50"
+          "sma50",
+          "volumeAvg20",
+          "relativeVolume20",
+          "rsi14",
+          "atr14"
         ],
         "title": "DailyIndicators"
       },
@@ -581,7 +641,11 @@
             "enum": [
               "dayChangePct",
               "sma20",
-              "sma50"
+              "sma50",
+              "volumeAvg20",
+              "relativeVolume20",
+              "rsi14",
+              "atr14"
             ],
             "title": "Metric"
           }

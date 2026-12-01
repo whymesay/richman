@@ -1,7 +1,10 @@
 import { UtcTime, safeSourceUrl } from '../shared/display';
 import type { Metric, SourceMeta, StockNews } from './contract';
 
-export const metricLabels: Record<Metric, string> = { dayChangePct: '日涨跌幅', sma20: 'SMA20', sma50: 'SMA50' };
+export const metricLabels: Record<Metric, string> = {
+  dayChangePct: '日涨跌幅', sma20: 'SMA20', sma50: 'SMA50',
+  volumeAvg20: '前 20 日均量', relativeVolume20: '相对成交量', rsi14: 'RSI(14)', atr14: 'ATR(14)',
+};
 export const indicatorTarget = (metric: Metric) => `stock-indicator-${metric}`;
 export const barTarget = 'stock-daily-reading';
 
@@ -18,7 +21,7 @@ const volume = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 });
 
 export const isDemoSource = (meta: SourceMeta) => meta.source === 'demo';
 export const formatPrice = (value: number | null | undefined) => value == null ? '—' : decimal.format(value);
-export const formatVolume = (value: number) => volume.format(value);
+export const formatVolume = (value: number | null) => value == null ? '—' : volume.format(value);
 export const formatChange = (value: number | null | undefined) => value == null ? '—' : `${signed.format(value)}%`;
 
 export function newsHref(news: StockNews) {

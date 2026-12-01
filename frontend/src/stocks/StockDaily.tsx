@@ -1,13 +1,19 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { CandlestickSeries, ColorType, CrosshairMode, LineSeries, createChart } from 'lightweight-charts';
+import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, createChart } from 'lightweight-charts';
 import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
 import type { DailyBar, DailyIndicators, Overview } from './contract';
 import { SourceNote, barTarget, formatChange, formatPrice, formatVolume, indicatorTarget, metricLabels } from './display';
 
 type DaySelection = { date: string | undefined };
 
-const palette = { rising: '#22644e', falling: '#a64152', sma20: '#2c6db8', sma50: '#aa6317' };
+const palette = { rising: '#22644e', falling: '#a64152', sma20: '#2c6db8', sma50: '#aa6317', volume: '#648d7d' };
 const priceFields = [['open', '开盘'], ['high', '最高'], ['low', '最低'], ['close', '收盘']] as const;
+const equityMetrics = [
+  ['volumeAvg20', formatPrice],
+  ['relativeVolume20', (value: number | null | undefined) => value == null ? '—' : `${formatPrice(value)}×`],
+  ['rsi14', formatPrice],
+  ['atr14', formatPrice],
+] as const;
 
 function sessionDate(time: Time | undefined) {
   if (typeof time === 'string') return time;
@@ -16,12 +22,13 @@ function sessionDate(time: Time | undefined) {
   return [time.year, String(time.month).padStart(2, '0'), String(time.day).padStart(2, '0')].join('-');
 }
 
-function CandlePlot({ bars, indicators, selectedBar, selection, onHover }: {
+function CandlePlot({ bars, indicators, selectedBar, selection, onHover, showVolume }: {
   bars: DailyBar[];
   indicators: DailyIndicators[];
   selectedBar: DailyBar;
   selection: DaySelection;
   onHover: (date: string | null) => void;
+  showVolume: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const plot = useRef<{ chart: IChartApi; candles: ISeriesApi<'Candlestick'>; clearHover: () => void } | null>(null);
@@ -59,6 +66,14 @@ function CandlePlot({ bars, indicators, selectedBar, selection, onHover }: {
         : { time: row.sessionDate, value: row[metric] }));
     }
 
+    if (showVolume) {
+      const volumeSeries = chart.addSeries(HistogramSeries, {
+        color: palette.volume, priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false,
+      }, 1);
+      volumeSeries.setData(bars.map(({ sessionDate: time, volume }) => volume == null ? { time } : { time, value: volume }));
+      chart.panes()[0].setStretchFactor(3);
+    }
+
     chart.timeScale().fitContent();
     let inspecting = false;
     function startHover() {
@@ -86,7 +101,7 @@ function CandlePlot({ bars, indicators, selectedBar, selection, onHover }: {
       plot.current = null;
       chart.remove();
     };
-  }, [bars, indicators, onHover]);
+  }, [bars, indicators, onHover, showVolume]);
 
   useEffect(() => {
     if (!plot.current) return;
@@ -97,17 +112,18 @@ function CandlePlot({ bars, indicators, selectedBar, selection, onHover }: {
     const index = bars.indexOf(selectedBar);
     if (range && (index <= range.from || index >= range.to)) scale.fitContent();
     restoreCrosshair(chart, candles);
-  }, [bars, indicators, selectedBar, selection]);
+  }, [bars, indicators, selectedBar, selection, showVolume]);
 
-  return <div ref={container} className="stock-chart" aria-hidden="true" />;
+  return <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} aria-hidden="true" />;
 }
 
-function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open }: {
+function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open, equity }: {
   bars: DailyBar[];
   indicators: Map<string, DailyIndicators>;
   quoteCurrency: string;
   volumeLabel: string;
   open: boolean;
+  equity: boolean;
 }) {
   return (
     <div id="stock-prices-table" className="stock-table-scroll" role="region" aria-label="日 K 与指标数据表" tabIndex={0} hidden={!open}>
@@ -118,6 +134,7 @@ function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open }: {
             <th scope="col">交易日</th>
             {priceFields.map(([field, label]) => <th key={field} scope="col">{label}</th>)}
             <th scope="col">{volumeLabel}</th><th scope="col">日涨跌幅</th><th scope="col">SMA20</th><th scope="col">SMA50</th>
+            {equity && equityMetrics.map(([metric]) => <th key={metric} scope="col">{metricLabels[metric]}</th>)}
           </tr></thead>
           <tbody>{[...bars].reverse().map((bar) => {
             const row = indicators.get(bar.sessionDate);
@@ -127,6 +144,7 @@ function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open }: {
                 {priceFields.map(([field]) => <td key={field}>{formatPrice(bar[field])}</td>)}
                 <td>{formatVolume(bar.volume)}</td><td>{formatChange(row?.dayChangePct)}</td>
                 <td>{formatPrice(row?.sma20)}</td><td>{formatPrice(row?.sma50)}</td>
+                {equity && equityMetrics.map(([metric, format]) => <td key={metric}>{format(row?.[metric])}</td>)}
               </tr>
             );
           })}</tbody>
@@ -136,13 +154,14 @@ function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open }: {
   );
 }
 
-function ChartLegend() {
+function ChartLegend({ showVolume, volumeLabel }: { showVolume: boolean; volumeLabel: string }) {
   return (
     <ul className="stock-legend" aria-label="图例" role="list">
       <li><span className="legend-candle legend-up" style={{ color: palette.rising }} aria-hidden="true" />收盘 ≥ 开盘</li>
       <li><span className="legend-candle legend-down" style={{ color: palette.falling }} aria-hidden="true" />收盘 &lt; 开盘</li>
       <li><span className="legend-line" style={{ color: palette.sma20 }} aria-hidden="true" />SMA20</li>
       <li><span className="legend-line" style={{ color: palette.sma50 }} aria-hidden="true" />SMA50</li>
+      {showVolume && <li><span className="legend-candle legend-down" style={{ color: palette.volume }} aria-hidden="true" />{volumeLabel}</li>}
     </ul>
   );
 }
@@ -154,8 +173,10 @@ export function StockDaily({ overview, quoteCurrency, selection, onSelectDate }:
   onSelectDate: (date: string) => void;
 }) {
   const { bars, indicators, instrument, marketMeta } = overview;
-  const priceBasis = instrument.assetClass === 'crypto' ? 'UTC 划日' : '拆股调整';
-  const volumeLabel = instrument.base ? `成交量（${instrument.base}）` : '成交量';
+  const equity = instrument.assetClass !== 'crypto';
+  const priceBasis = equity ? '拆股调整' : 'UTC 划日';
+  const volumeLabel = instrument.base ? `成交量（${instrument.base}）` : '成交量（股）';
+  const showVolume = equity && bars.some((bar) => bar.volume != null);
   const [hoverDate, setHoverDate] = useState<string | null>(null);
   const [tableOpen, setTableOpen] = useState(false);
   const selectedBar = bars.find((bar) => bar.sessionDate === selection.date) ?? bars.at(-1);
@@ -177,7 +198,14 @@ export function StockDaily({ overview, quoteCurrency, selection, onSelectDate }:
             <div id={indicatorTarget('dayChangePct')} tabIndex={-1}><dt>{metricLabels.dayChangePct}</dt><dd>{formatChange(values?.dayChangePct)}</dd></div>
             <div id={indicatorTarget('sma20')} tabIndex={-1}><dt>{metricLabels.sma20}</dt><dd>{formatPrice(values?.sma20)}</dd></div>
             <div id={indicatorTarget('sma50')} tabIndex={-1}><dt>{metricLabels.sma50}</dt><dd>{formatPrice(values?.sma50)}</dd></div>
+            {equity && equityMetrics.map(([metric, format]) => (
+              <div key={metric} id={indicatorTarget(metric)} tabIndex={-1}><dt>{metricLabels[metric]}</dt><dd>{format(values?.[metric])}</dd></div>
+            ))}
           </dl>
+          {equity && (reading.volume == null || values?.sma20 == null || values?.sma50 == null
+            || equityMetrics.some(([metric]) => values?.[metric] == null)) && (
+            <p className="stock-metric-note">— 表示上游数据缺失、连续交易日不足或量比基准为零。</p>
+          )}
           <div className="stock-chart-controls">
             <label className="stock-field">
               <span>交易日</span>
@@ -189,8 +217,8 @@ export function StockDaily({ overview, quoteCurrency, selection, onSelectDate }:
               {tableOpen ? '收起数据表' : '查看数据表'}
             </button>
           </div>
-          <ChartLegend />
-          <CandlePlot bars={bars} indicators={indicators} selectedBar={selectedBar} selection={selection} onHover={setHoverDate} />
+          <ChartLegend showVolume={showVolume} volumeLabel={volumeLabel} />
+          <CandlePlot bars={bars} indicators={indicators} selectedBar={selectedBar} selection={selection} onHover={setHoverDate} showVolume={showVolume} />
           <div className="stock-chart-attribution">Lightweight Charts™ 由 <a className="text-link" href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView</a> 提供</div>
           <section id={barTarget} className="stock-daily-reading" tabIndex={-1} aria-labelledby="stock-reading-title">
             <h3 id="stock-reading-title"><time dateTime={reading.sessionDate}>{reading.sessionDate}</time> 日 K</h3>
@@ -199,7 +227,7 @@ export function StockDaily({ overview, quoteCurrency, selection, onSelectDate }:
               <div><dt>{volumeLabel}</dt><dd>{formatVolume(reading.volume)}</dd></div>
             </dl>
           </section>
-          <PricesTable bars={bars} indicators={indicatorsByDate} quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} open={tableOpen} />
+          <PricesTable bars={bars} indicators={indicatorsByDate} quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} open={tableOpen} equity={equity} />
         </>
       ) : <p className="stock-empty">{marketMeta.status === 'unavailable' ? '日 K 与指标暂不可用。' : '暂无可展示的日 K。'}</p>}
     </section>

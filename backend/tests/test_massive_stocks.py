@@ -1,9 +1,12 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from csv import DictReader
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from os import getenv
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -28,7 +31,7 @@ def aggregate(day: date, close: float) -> dict:
     return {"t": int(start.timestamp() * 1000), "o": close, "h": close + 1, "l": close - 1, "c": close, "v": 123456}
 
 
-def reply(results: list, *, next_url: str | None = None) -> HTTPResponse:
+def reply(results: list | dict, *, next_url: str | None = None) -> HTTPResponse:
     payload = {"status": "OK", "results": results}
     if next_url is not None:
         payload["next_url"] = next_url
@@ -73,6 +76,15 @@ class MassiveStocksTest(TestCase):
             duplicate = {**article, "id": f"{symbol}-duplicate", "published_utc": (self.now - timedelta(minutes=20)).isoformat()}
             unrelated = {**article, "id": "unrelated", "tickers": ["ZZZ"], "article_url": "https://news.example/unrelated"}
             return reply([unrelated, article, duplicate])
+        if "/v1/indicators/" in url:
+            end = date.fromisoformat(fields["timestamp.lte"])
+            start = date.fromisoformat(fields["timestamp.gte"])
+            sessions = self.calendar.sessions_in_range(end - timedelta(days=480), end)
+            values = [{
+                "timestamp": aggregate(session.date(), 100)["t"],
+                "value": 63.125 if "/rsi/" in url else 100 + index - (fields["window"] - 1) / 2,
+            } for index, session in enumerate(sessions) if session.date() >= start]
+            return reply({"values": values[::-1]})
         expected = date.fromisoformat(urlsplit(url).path.rsplit("/", 1)[-1])
         sessions = self.calendar.sessions_in_range((expected - timedelta(days=480)).isoformat(), expected.isoformat())
         bars = [aggregate(session.date(), 100 + index) for index, session in enumerate(sessions)]
@@ -81,6 +93,8 @@ class MassiveStocksTest(TestCase):
     def test_aapl_and_ibm_sessions_indicators_and_original_news(self) -> None:
         with TestClient(create_app(self.provider, interpret=demo_brief)) as client:
             for instrument, symbol in ((AAPL, "AAPL"), (IBM, "IBM")):
+                if symbol == "IBM":
+                    self.now += timedelta(minutes=1)
                 with self.subTest(instrument=instrument):
                     path = f"/api/v1/instruments/{instrument}/overview"
                     value = client.get(path).json()
@@ -92,16 +106,25 @@ class MassiveStocksTest(TestCase):
                     self.assertEqual(value["marketMeta"]["status"], "fresh")
                     self.assertEqual(value["marketMeta"]["through"], "2026-11-25T21:00:00Z")
                     self.assertEqual(value["indicators"][0]["sma50"], bars[0]["close"] - 24.5)
+                    self.assertEqual(value["indicators"][-1]["rsi14"], 63.125)
+                    self.assertAlmostEqual(value["indicators"][-1]["sma20"], bars[-1]["close"] - 9.5)
                     article, = value["news"]
                     self.assertEqual(article["publisher"], f"Synthetic {symbol} Press")
                     self.assertEqual(article["url"], f"https://news.example/{symbol}/one")
                     self.assertEqual(article["providerSentiment"], "neutral")
                     self.assertEqual(value["newsMeta"]["through"], article["publishedAt"])
                     self.assertEqual(client.get(path).json(), value)
-            self.assertEqual(len(self.calls), 4)
+            self.assertEqual(len(self.calls), 10)
             self.assertEqual(self.calls[0][1]["adjusted"], "true")
             self.assertEqual(self.calls[1][1]["ticker"], "AAPL")
-            self.assertEqual(self.calls[3][1]["ticker"], "IBM")
+            self.assertEqual(self.calls[6][1]["ticker"], "IBM")
+            for (url, fields), (kind, window) in zip(self.calls[2:5], (("sma", 50), ("sma", 20), ("rsi", 14)), strict=True):
+                self.assertIn(f"/v1/indicators/{kind}/AAPL", url)
+                self.assertEqual(fields["window"], window)
+                self.assertEqual(fields["timespan"], "day")
+                self.assertEqual(fields["series_type"], "close")
+                self.assertEqual(fields["adjusted"], "true")
+                self.assertEqual(fields["timestamp.lte"], "2026-11-25")
 
             self.now = datetime(2026, 11, 28, 5, tzinfo=UTC)
             holiday_close = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
@@ -113,7 +136,121 @@ class MassiveStocksTest(TestCase):
             self.assertEqual(following_monday["bars"][-1]["sessionDate"], "2026-11-27")
             self.assertEqual(len([call for call in self.calls if "/aggs/" in call[0]]), 3)
 
-    def test_pagination_and_both_feeds_share_the_same_rolling_budget(self) -> None:
+    def test_missing_volume_preserves_price_and_restarts_the_volume_window(self) -> None:
+        expected = date(2026, 11, 25)
+        sessions = self.calendar.sessions_in_range(expected - timedelta(days=80), expected)[-42:]
+        bars = [{**aggregate(session.date(), 100 + index), "v": 125.5} for index, session in enumerate(sessions)]
+        del bars[20]["v"]
+        bars[-1]["v"] = 0
+        self.respond = lambda url, fields: reply(bars[::-1]) if "/aggs/" in url else self.upstream(url, fields)
+        with TestClient(create_app(self.provider, interpret=demo_brief)) as client:
+            overview = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
+            self.assertEqual(client.get(f"/api/v1/instruments/{AAPL}/overview").json(), overview)
+        self.assertIsNone(overview["bars"][20]["volume"])
+        self.assertEqual(overview["bars"][-1]["volume"], 0)
+        indicators = overview["indicators"]
+        self.assertEqual(indicators[20]["volumeAvg20"], 125.5)
+        self.assertIsNone(indicators[20]["relativeVolume20"])
+        self.assertEqual(indicators[20]["rsi14"], 63.125)
+        self.assertIsNone(indicators[-2]["volumeAvg20"])
+        self.assertEqual(indicators[-1]["volumeAvg20"], 125.5)
+        self.assertEqual(indicators[-1]["relativeVolume20"], 0.0)
+
+    def test_indicator_failures_and_imputed_dates_do_not_supply_missing_metrics(self) -> None:
+        expected = date(2026, 11, 25)
+        sessions = self.calendar.sessions_in_range(expected - timedelta(days=120), expected)[-73:]
+        bars = [aggregate(session.date(), 100 + index) for index, session in enumerate(sessions)]
+        del bars[-21]["h"]
+
+        def upstream(url, fields):
+            if "/aggs/" in url:
+                return reply(bars[::-1])
+            if "/sma/" in url and fields["window"] == 20:
+                return HTTPResponse(status=403)
+            if "/rsi/" in url:
+                return reply({"values": [
+                    {"timestamp": aggregate(session.date(), 100)["t"], "value": 0 if session.date() == expected else 61.25}
+                    for session in sessions if session != sessions[-2]
+                ]})
+            return self.upstream(url, fields)
+
+        self.respond = upstream
+        with TestClient(create_app(self.provider, interpret=demo_brief)) as client:
+            overview = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
+        self.assertEqual(overview["marketMeta"]["status"], "fresh")
+        self.assertTrue(overview["news"])
+        indicators = overview["indicators"]
+        self.assertEqual(len(indicators), 72)
+        self.assertNotIn(str(sessions[-21].date()), {row["sessionDate"] for row in indicators})
+        self.assertIsNotNone(indicators[-21]["sma50"])
+        self.assertIsNone(indicators[-20]["dayChangePct"])
+        self.assertIsNone(indicators[-7]["rsi14"])
+        self.assertEqual(indicators[-6]["rsi14"], 61.25)
+        self.assertIsNone(indicators[-2]["rsi14"])
+        self.assertEqual(indicators[-1]["rsi14"], 0)
+        self.assertIsNone(indicators[-1]["sma20"])
+        self.assertIsNone(indicators[-1]["sma50"])
+        self.assertIsNotNone(indicators[-1]["atr14"])
+        latest_metrics = {row["metric"] for row in overview["evidence"] if row["kind"] == "indicator"}
+        self.assertEqual(latest_metrics, {"atr14", "dayChangePct", "rsi14"})
+
+    @skipUnless(getenv("RICHMAN_AAPL_HISTORY_CSV"), "Supply the pinned public CSV documented in README.md")
+    def test_public_aapl_history_matches_decimal_reference(self) -> None:
+        with Path(getenv("RICHMAN_AAPL_HISTORY_CSV")).open(encoding="utf-8", newline="") as sample:
+            history = list(DictReader(sample))[-301:]
+        self.assertEqual(len(history), 301)
+        self.assertEqual(history[0]["Date"], "2015-12-08")
+        self.now = self.origin = datetime(2017, 2, 17, 12, tzinfo=UTC)
+        prices = {field: [Decimal(row[f"AAPL.{field}"]) for row in history]
+                  for field in ("Open", "High", "Low", "Close", "Volume")}
+        dates = [date.fromisoformat(row["Date"]) for row in history]
+        bars = [{
+            "t": int(datetime.combine(day, time.min, ET).timestamp() * 1000),
+            "o": float(prices["Open"][i]), "h": float(prices["High"][i]), "l": float(prices["Low"][i]),
+            "c": float(prices["Close"][i]), "v": float(prices["Volume"][i]),
+        } for i, day in enumerate(dates)]
+        closes, volumes = prices["Close"], prices["Volume"]
+        changes = [closes[i] - closes[i - 1] for i in range(1, len(history))]
+        gains, losses = ([max(Decimal(0), change * sign) for change in changes] for sign in (1, -1))
+        true_ranges = [max(prices["High"][i], closes[i - 1]) - min(prices["Low"][i], closes[i - 1])
+                       for i in range(1, len(history))]
+        gain, loss, atr = (sum(seq[:14]) / 14 for seq in (gains, losses, true_ranges))
+        reference = []
+        for i in range(15, len(history)):
+            gain, loss, atr = ((13 * prior + seq[i - 1]) / 14
+                               for prior, seq in ((gain, gains), (loss, losses), (atr, true_ranges)))
+            if i < 49:
+                continue
+            avg = sum(volumes[i - 20:i]) / 20
+            reference.append({
+                "sessionDate": str(dates[i]), "dayChangePct": (closes[i] / closes[i - 1] - 1) * 100,
+                "sma20": sum(closes[i - 19:i + 1]) / 20, "sma50": sum(closes[i - 49:i + 1]) / 50,
+                "rsi14": 100 - 100 / (1 + gain / loss), "atr14": atr,
+                "volumeAvg20": avg, "relativeVolume20": volumes[i] / avg,
+            })
+
+        def upstream(url, fields):
+            if "/aggs/" in url:
+                return reply(bars[::-1])
+            if "/v1/indicators/" in url:
+                metric = "rsi14" if "/rsi/" in url else f"sma{fields['window']}"
+                return reply({"values": [{"timestamp": bar["t"], "value": float(row[metric])}
+                                         for bar, row in zip(bars[49:], reference, strict=True)][::-1]})
+            return reply([])
+
+        self.respond = upstream
+        with TestClient(create_app(self.provider, interpret=demo_brief)) as client:
+            response = client.get(f"/api/v1/instruments/{AAPL}/overview")
+        self.assertEqual(response.status_code, 200)
+        indicators = response.json()["indicators"]
+        self.assertEqual(len(indicators), 252)
+        for actual, expected in zip(indicators, reference, strict=True):
+            self.assertEqual(actual["sessionDate"], expected["sessionDate"])
+            for metric in ("dayChangePct", "sma20", "sma50", "rsi14", "atr14", "volumeAvg20", "relativeVolume20"):
+                self.assertLessEqual(abs(Decimal(str(actual[metric])) - expected[metric]), Decimal("0.00000051"),
+                                     f"{actual['sessionDate']} {metric}")
+
+    def test_pagination_and_all_feeds_share_the_same_rolling_budget(self) -> None:
         def paginated(url, fields):
             if "cursor=old" in url:
                 return reply([aggregate(date(2026, 11, 24), 99)])
@@ -126,14 +263,15 @@ class MassiveStocksTest(TestCase):
         self.assertEqual(len(self.provider.snapshot(AAPL).bars), 2)
         initial = self.provider.snapshot(IBM)
         self.assertEqual(initial.market_meta.status, "fresh")
-        self.assertEqual(initial.news_meta.status, "unavailable")
-        self.assertEqual(len(self.calls), 4)
-        self.now += timedelta(seconds=59)
-        self.assertEqual(self.provider.snapshot(IBM).news_meta.status, "unavailable")
-        self.assertEqual(len(self.calls), 4)
-        self.now += timedelta(seconds=1)
-        self.assertEqual(self.provider.snapshot(IBM).news_meta.status, "fresh")
+        self.assertEqual(initial.news_meta.status, "fresh")
+        self.assertEqual(initial.provider_indicators, {})
         self.assertEqual(len(self.calls), 5)
+        self.now += timedelta(seconds=59)
+        self.assertEqual(self.provider.snapshot(IBM).provider_indicators, {})
+        self.assertEqual(len(self.calls), 5)
+        self.now += timedelta(seconds=1)
+        self.assertEqual(set(self.provider.snapshot(IBM).provider_indicators), {"sma20", "sma50", "rsi14"})
+        self.assertEqual(len(self.calls), 8)
 
     def test_cached_feeds_survive_429_and_timeout_independently(self) -> None:
         initial = self.provider.snapshot(AAPL)
@@ -146,7 +284,7 @@ class MassiveStocksTest(TestCase):
         self.assertEqual(limited.market_meta.status, "fresh")
         self.now += timedelta(seconds=89)
         self.assertEqual(self.provider.snapshot(IBM).market_meta.status, "unavailable")
-        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(len(self.calls), 6)
 
         def time_out(_url, _fields):
             raise ReadTimeoutError(None, None, "synthetic timeout")
@@ -155,10 +293,11 @@ class MassiveStocksTest(TestCase):
         self.now = datetime(2026, 11, 28, 5, tzinfo=UTC)
         retry = self.provider.snapshot(AAPL)
         self.assertEqual(retry.bars, initial.bars)
+        self.assertEqual(retry.provider_indicators, initial.provider_indicators)
         self.assertEqual(retry.market_meta.status, "stale")
         self.assertEqual(retry.news_meta.status, "stale")
         self.assertEqual(self.provider.snapshot(AAPL), retry)
-        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(len(self.calls), 8)
 
         self.now += timedelta(days=8)
         expired = self.provider.snapshot(AAPL)
@@ -169,13 +308,14 @@ class MassiveStocksTest(TestCase):
         initial = self.provider.snapshot(AAPL)
         restarted = self.make_provider()
         self.assertEqual(restarted.snapshot(AAPL), initial)
-        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls), 5)
 
         self.now += timedelta(hours=1)
         self.respond = lambda url, fields: HTTPResponse(status=401)
         revoked = restarted.snapshot(AAPL)
         self.assertEqual(revoked.bars, [])
         self.assertEqual(revoked.news, [])
+        self.assertEqual(revoked.provider_indicators, {})
         self.assertEqual(revoked.market_meta.status, "unavailable")
         self.assertEqual(revoked.news_meta.status, "unavailable")
 
@@ -191,4 +331,4 @@ class MassiveStocksTest(TestCase):
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(self.provider.snapshot, (AAPL, AAPL)))
         self.assertEqual(results[0], results[1])
-        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls), 5)

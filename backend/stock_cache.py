@@ -2,9 +2,11 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from hashlib import sha256
 from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, NonNegativeFloat
 
 from .models import DailyBar, News
 
@@ -12,8 +14,15 @@ from .models import DailyBar, News
 CacheKey = tuple[str, str]
 
 
+class IndicatorPoint(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    sessionDate: date
+    value: NonNegativeFloat
+
+
 @dataclass(frozen=True)
-class CachedFeed[T: (DailyBar, News)]:
+class CachedFeed[T: (DailyBar, News, IndicatorPoint)]:
     fetched_at: datetime
     rows: list[T]
 
@@ -57,7 +66,7 @@ class StockCache:
             yield db
 
     @staticmethod
-    def read[T: (DailyBar, News)](db: sqlite3.Connection, key: CacheKey, model: type[T]) -> CachedFeed[T] | None:
+    def read[T: (DailyBar, News, IndicatorPoint)](db: sqlite3.Connection, key: CacheKey, model: type[T]) -> CachedFeed[T] | None:
         fetched = db.execute("SELECT fetched_at FROM feeds WHERE instrument_id = ? AND kind = ?", key).fetchone()
         if fetched is None:
             return None
@@ -67,11 +76,11 @@ class StockCache:
         return CachedFeed(datetime.fromisoformat(fetched[0]), [model.model_validate_json(row[0]) for row in records])
 
     @staticmethod
-    def replace[T: (DailyBar, News)](db: sqlite3.Connection, key: CacheKey, feed: CachedFeed[T]) -> None:
+    def replace[T: (DailyBar, News, IndicatorPoint)](db: sqlite3.Connection, key: CacheKey, feed: CachedFeed[T]) -> None:
         db.execute("DELETE FROM feeds WHERE instrument_id = ? AND kind = ?", key)
         db.execute("INSERT INTO feeds VALUES (?, ?, ?)", (*key, feed.fetched_at.isoformat()))
         db.executemany("INSERT INTO records VALUES (?, ?, ?, ?)", (
-            (*key, item.sessionDate.isoformat() if isinstance(item, DailyBar) else item.id, item.model_dump_json())
+            (*key, item.id if isinstance(item, News) else item.sessionDate.isoformat(), item.model_dump_json())
             for item in feed.rows
         ))
 

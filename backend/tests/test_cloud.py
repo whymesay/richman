@@ -90,7 +90,10 @@ class OpenAIBriefTest(TestCase):
             "indicator": {"id", "kind", "sessionDate", "metric", "value"},
             "news": {"id", "kind", "publishedAt", "title"},
         }
-        self.assertEqual([row["kind"] for row in evidence], ["bar", "indicator", "indicator", "indicator", "news", "news"])
+        self.assertCountEqual(
+            [row["metric"] for row in evidence if row["kind"] == "indicator"],
+            ["dayChangePct", "sma20", "sma50", "volumeAvg20", "relativeVolume20", "rsi14", "atr14"],
+        )
         for row in evidence:
             self.assertEqual(set(row), fields[row["kind"]])
         self.assertEqual(evidence[0]["sessionDate"], overview["bars"][-1]["sessionDate"])

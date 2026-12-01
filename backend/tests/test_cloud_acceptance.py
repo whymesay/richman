@@ -239,7 +239,6 @@ class CloudAcceptanceTest(TestCase):
                                           "metric": metric, "value": values[metric]}, evidence["id"]))
                     elif evidence["kind"] == "news":
                         expected.append((news_projection(news[evidence["newsId"]]), evidence["id"]))
-                self.assertEqual(len(expected), 6)
 
                 server.replies.append(model_brief)
                 brief = self.brief(client, overview)

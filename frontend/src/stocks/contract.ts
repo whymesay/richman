@@ -19,7 +19,7 @@ export interface DailyBar {
   high: number;
   low: number;
   close: number;
-  volume: number;
+  volume: number | null;
 }
 
 export interface DailyIndicators {
@@ -27,6 +27,10 @@ export interface DailyIndicators {
   dayChangePct: number | null;
   sma20: number | null;
   sma50: number | null;
+  volumeAvg20: number | null;
+  relativeVolume20: number | null;
+  rsi14: number | null;
+  atr14: number | null;
 }
 
 export type Metric = Exclude<keyof DailyIndicators, 'sessionDate'>;

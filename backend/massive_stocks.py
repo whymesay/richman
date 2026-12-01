@@ -1,6 +1,7 @@
 import sqlite3
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
+from math import isfinite
 from os import getenv
 from pathlib import Path
 from threading import Lock
@@ -12,15 +13,21 @@ from exchange_calendars import get_calendar
 from pydantic import ValidationError
 from urllib3.exceptions import HTTPError
 
-from .market import HISTORY_SESSIONS, NEWS_WINDOW, US_EQUITY_INSTRUMENTS, MarketData, latest_news
-from .massive_client import REQUEST_WINDOW, MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, massive_client
+from .market import (
+    DISPLAY_SESSIONS, HISTORY_SESSIONS, NEWS_WINDOW, US_EQUITY_INSTRUMENTS, WILDER_PERIOD,
+    MarketData, ProviderIndicator, ProviderIndicators, latest_news,
+)
+from .massive_client import REQUEST_WINDOW, MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, indicator_values, massive_client
 from .models import DailyBar, Instrument, News, SourceMeta
-from .stock_cache import CacheKey, CachedFeed, StockCache
+from .stock_cache import CacheKey, CachedFeed, IndicatorPoint, StockCache
 
 
 SOURCE = "massive"
 NEW_YORK = ZoneInfo("America/New_York")
 NEWS_TTL = timedelta(hours=1)
+FEED_ERRORS = (MassiveUnavailable, HTTPError, OSError, TypeError, ValueError, OverflowError)
+STOCK_REQUEST_LIMIT = 5
+INDICATOR_WINDOWS: tuple[tuple[ProviderIndicator, int], ...] = (("sma50", 50), ("sma20", 20), ("rsi14", WILDER_PERIOD))
 
 
 def _source_meta(fetched_at: datetime | None, through: datetime | None, current: bool) -> SourceMeta:
@@ -41,7 +48,7 @@ class MassiveUsEquityProvider:
         self._ticks = ticks
         self._calendar = get_calendar("XNYS")
         self._cache = StockCache(cache_path, api_key)
-        self._sdk = massive_client(api_key, ticks)
+        self._sdk = massive_client(api_key, ticks, request_limit=STOCK_REQUEST_LIMIT)
         self._instruments = {instrument.id: instrument for instrument in US_EQUITY_INSTRUMENTS}
         self._lock = Lock()
         self._retry_after: dict[CacheKey, float] = {}
@@ -72,15 +79,62 @@ class MassiveUsEquityProvider:
         sessions = {session.date() for session in self._calendar.sessions_in_range(start.isoformat(), expected.isoformat())}
         bars: dict[date, DailyBar] = {}
         for item in self._sdk.list_aggs(symbol, 1, "day", start, expected, adjusted=True, sort="desc", limit=1000):
+            if item.timestamp is None:
+                continue
             session = datetime.fromtimestamp(item.timestamp / 1000, NEW_YORK).date()
             if session not in sessions or session in bars or item.otc:
                 continue
-            bars[session] = DailyBar(
-                sessionDate=session, open=item.open, high=item.high, low=item.low, close=item.close, volume=item.volume,
-            )
+            try:
+                bars[session] = DailyBar(
+                    sessionDate=session, open=item.open, high=item.high, low=item.low, close=item.close, volume=item.volume,
+                )
+            except ValidationError:
+                continue
             if len(bars) == HISTORY_SESSIONS:
                 break
         return [bars[session] for session in sorted(bars)]
+
+    def _load_indicator(self, symbol: str, kind: ProviderIndicator, window: int, start: date, end: date) -> list[IndicatorPoint]:
+        request = self._sdk.get_rsi if kind == "rsi14" else self._sdk.get_sma
+        values = indicator_values(request(
+            symbol, timespan="day", window=window, series_type="close", adjusted=True,
+            timestamp_gte=start.isoformat(), timestamp_lte=end.isoformat(), order="desc", limit=1000, raw=True,
+        ))
+        points = {}
+        for item in values:
+            value = item.value
+            if not isinstance(item.timestamp, int) or not isinstance(value, (int, float)) or not isfinite(value):
+                continue
+            if not (0 <= value <= 100 if kind == "rsi14" else value > 0):
+                continue
+            day = datetime.fromtimestamp(item.timestamp / 1000, NEW_YORK).date()
+            if start <= day <= end:
+                points[day] = IndicatorPoint(sessionDate=day, value=value)
+        return [points[day] for day in sorted(points)]
+
+    def _price_indicators(
+        self, db: sqlite3.Connection, instrument_id: str, symbol: str, market: CachedFeed[DailyBar],
+        expected: date, now: datetime,
+    ) -> ProviderIndicators:
+        values: dict[ProviderIndicator, dict[date, float]] = {}
+        start = market.rows[max(0, len(market.rows) - DISPLAY_SESSIONS)].sessionDate
+        for kind, window in INDICATOR_WINDOWS:
+            if len(market.rows) < window + int(kind == "rsi14"):
+                continue
+            key = (instrument_id, kind)
+            if market.rows[-1].sessionDate == expected:
+                def current(feed: CachedFeed[IndicatorPoint]) -> bool:
+                    return bool(feed.rows and feed.fetched_at >= market.fetched_at and feed.rows[-1].sessionDate == expected)
+
+                feed = self._refresh(
+                    db, key, IndicatorPoint, now, current,
+                    lambda: self._load_indicator(symbol, kind, window, start, expected),
+                )
+            else:
+                feed = self._cache.read(db, key, IndicatorPoint)
+            if feed is not None and feed.fetched_at >= market.fetched_at:
+                values[kind] = {point.sessionDate: point.value for point in feed.rows}
+        return values
 
     def _load_news(self, symbol: str, now: datetime) -> list[News]:
         def articles() -> Iterator[News]:
@@ -106,7 +160,7 @@ class MassiveUsEquityProvider:
 
         return latest_news(articles(), now)
 
-    def _refresh[T: (DailyBar, News)](
+    def _refresh[T: (DailyBar, News, IndicatorPoint)](
         self, db: sqlite3.Connection, key: CacheKey, model: type[T], now: datetime,
         current: Callable[[CachedFeed[T]], bool], load: Callable[[], list[T]],
     ) -> CachedFeed[T] | None:
@@ -127,7 +181,7 @@ class MassiveUsEquityProvider:
             self._cache.clear(db, kind)
             self._blocked_until[kind] = self._ticks() + REQUEST_WINDOW
             return None
-        except (MassiveUnavailable, HTTPError, OSError, TypeError, ValueError, OverflowError):
+        except FEED_ERRORS:
             self._retry_after[key] = self._ticks() + REQUEST_WINDOW
             return cached
         self._cache.replace(db, key, updated)
@@ -144,18 +198,22 @@ class MassiveUsEquityProvider:
             def news_current(feed: CachedFeed[News]) -> bool:
                 return now - feed.fetched_at < NEWS_TTL
 
+            provider_indicators: ProviderIndicators = {}
             try:
                 market = self._refresh(
                     db, (instrument_id, "bars"), DailyBar, now,
-                    lambda feed: self._bars_current(feed, expected), lambda: self._load_bars(symbol, expected),
+                    lambda feed: self._bars_current(feed, expected),
+                    lambda: self._load_bars(symbol, expected),
                 )
                 news = self._refresh(
                     db, (instrument_id, "news"), News, now, news_current, lambda: self._load_news(symbol, now),
                 )
+                if market and market.rows:
+                    provider_indicators = self._price_indicators(db, instrument_id, symbol, market, expected, now)
             except MassiveAccessDenied:
                 self._cache.clear(db)
                 retry_at = self._ticks() + REQUEST_WINDOW
-                self._blocked_until = {"bars": retry_at, "news": retry_at}
+                self._blocked_until = dict.fromkeys(("bars", "news", *(kind for kind, _ in INDICATOR_WINDOWS)), retry_at)
                 market = news = None
 
             bars = market.rows if market is not None else []
@@ -172,4 +230,5 @@ class MassiveUsEquityProvider:
                     news.fetched_at if news else None, articles[0].publishedAt if articles else None,
                     news is not None and news_current(news),
                 ),
+                provider_indicators=provider_indicators,
             )

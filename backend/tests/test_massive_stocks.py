@@ -304,6 +304,29 @@ class MassiveStocksTest(TestCase):
         self.assertEqual(expired.news, [])
         self.assertEqual(expired.news_meta.status, "unavailable")
 
+    def test_indicator_rate_limit_keeps_available_market_data(self) -> None:
+        def upstream(url, fields):
+            if "/sma/" in url and fields["window"] == 20:
+                return HTTPResponse(status=429, headers={"Retry-After": "90"})
+            return self.upstream(url, fields)
+
+        self.respond = upstream
+        with TestClient(create_app(self.provider, interpret=demo_brief)) as client:
+            response = client.get(f"/api/v1/instruments/{AAPL}/overview")
+
+        self.assertEqual(response.status_code, 200)
+        overview = response.json()
+        self.assertEqual(overview["marketMeta"]["status"], "fresh")
+        self.assertEqual(len(overview["bars"]), 252)
+        self.assertTrue(overview["news"])
+        latest = overview["indicators"][-1]
+        self.assertIsNotNone(latest["sma50"])
+        self.assertEqual(latest["relativeVolume20"], 1)
+        self.assertIsNotNone(latest["atr14"])
+        self.assertIsNone(latest["sma20"])
+        self.assertIsNone(latest["rsi14"])
+        self.assertEqual(len(self.calls), 4)
+
     def test_sqlite_reuses_same_key_and_purges_data_on_access_loss(self) -> None:
         initial = self.provider.snapshot(AAPL)
         restarted = self.make_provider()

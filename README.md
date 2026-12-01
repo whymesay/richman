@@ -44,7 +44,11 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
 
 ## Massive 美股行情和新闻
 
-在安装更新后的依赖后，将账号持有人的 Stocks Basic Key 配置到后端进程环境的 `MASSIVE_API_KEY`，再按上面的命令启动单进程服务。无 Key 时使用自造美股样例。
+安装依赖后，将账号持有人的 Stocks Basic Key 配置到后端进程环境的 `MASSIVE_API_KEY`。在仓库根目录直接启动服务以读取已配置的环境变量。无 Key 时使用自造美股样例。
+
+```sh
+.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
 
 日线查询截止到纽约时间当天之前最近的交易日，使用拆股调整的历史数据。行情在下一个可用交易日前复用缓存，新闻缓存一小时。行情、新闻和分页共用每滚动 60 秒 4 次的请求预算。上游限流或超时时，有可用缓存的区块标为 `stale`，无可用缓存的区块标为 `unavailable`。
 
@@ -56,7 +60,7 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 
 使用 `GET /api/v1/instruments` 查找 `assetClass=crypto`，再通过概览接口读取 `CRYPTO:BTC-USD`、`CRYPTO:ETH-USD`、`CRYPTO:BTC-USDT` 或 `CRYPTO:ETH-USDT`。页面从 `instrument.quote` 读取报价币种，从 `marketMeta.venue` 读取交易场所。日线按 UTC 划日，包含已收盘的周末，`marketMeta.through` 为最后一根日线结束的 UTC 零点。当前交易对提供日 K、指标和解读，新闻面板显示接入状态。
 
-在目标运行地核对访问和用途许可后，将获准的源写入服务端环境变量 `RICHMAN_CRYPTO_SOURCES`，用逗号分隔并重启。每种报价币没有启用真实源时使用自造样例。
+在目标运行地核对访问和用途许可后，将获准的源写入服务端环境变量 `RICHMAN_CRYPTO_SOURCES`，用逗号分隔，再直接启动后端服务。每种报价币没有启用真实源时使用自造样例。
 
 | 配置值 | 报价币 | 场所和凭据 |
 | --- | --- | --- |
@@ -78,11 +82,18 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 
 从列表打开两个样例，核对标题旁的「本地样例」和上述结果。可直接访问 `/prediction-markets/<conditionId>` 复验详情。后端离线样例的来源为合成机构。官方子市场及判定来源链接、缺失行情、争议和均分兑付可用 `backend/tests/test_polymarket.py` 的固定模拟上游用例复跑。
 
-默认使用 `RICHMAN_POLYMARKET_MODE=demo`。在目标运行地确认官方公共 API 的可用性与用途许可后，可将该变量设为 `live` 并重启后端。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
+默认使用 `RICHMAN_POLYMARKET_MODE=demo`。在目标运行地确认官方公共 API 的可用性与用途许可后，可将该变量设为 `live`，再直接启动后端服务。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
 
 ## 云端解读
 
-在 FastAPI 的服务端进程环境设置 `OPENAI_API_KEY` 即可让现有 `brief` 接口调用 OpenAI Responses API。`OPENAI_MODEL` 默认为 `gpt-4.1-mini`，可换成支持 Responses API 结构化输出的模型。修改后重启服务。无 OpenAI Key 时，解读使用本地规则。
+账号持有人在本机后端进程环境设置 `OPENAI_API_KEY` 后，可用下面的命令启动服务进行自造证据验收。`OPENAI_MODEL` 默认为 `gpt-4.1-mini`，可换成支持 Responses API 结构化输出的模型。无 OpenAI Key 时，解读使用本地规则。
+
+```sh
+env -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
+  RICHMAN_POLYMARKET_MODE=demo .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+启动后在「行情」选择 AAPL，点击「生成解读」，核对结果中的「云端解读基于自造样例」提示以及行情、指标和新闻引用。也可用上面 `overview` 和 `brief` 的 HTTP 命令发起同一次验收。
 
 请求采用单次结构化输出，设置 `store:false`。云端只接收获准的自造证据字段，包括最近收盘价、最近指标和样例新闻标题及时间。每次请求使用新的引用 ID，服务端只接受该次请求发送的引用，再映射回 `overview.evidence`。
 

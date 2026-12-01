@@ -2,6 +2,33 @@
 
 个人金融研究终端。美股、加密货币和 Polymarket 共用一个前端入口。默认由本地 FastAPI 提供自造样例，覆盖 10 只 NYSE／Nasdaq 标的、BTC 和 ETH 的四个 USD／USDT 交易对，以及 2 个 Polymarket 二元市场。
 
+## Docker Compose 一键启动
+
+安装 Docker 和 Docker Compose v2.17 或更新版本，在仓库根目录运行以下命令。
+
+```sh
+docker compose up --build --wait
+```
+
+启动完成后打开 `http://127.0.0.1:5173/` 进入 Polymarket，或访问 `http://127.0.0.1:5173/stocks` 查看行情。前端通过同一地址下的 `/api` 访问后端。默认使用离线样例和本地解读，无需配置 API Key。
+
+```sh
+curl -fsS http://127.0.0.1:5173/api/v1/instruments
+```
+
+可在仓库根目录创建 `.env` 或导出同名环境变量，再运行同一个启动命令。
+
+| 变量 | 用途 |
+| --- | --- |
+| `RICHMAN_PORT` | 宿主机本地访问端口，默认 `5173`。 |
+| `MASSIVE_API_KEY` | 启用 Massive 美股源。 |
+| `RICHMAN_CRYPTO_SOURCES` | 逗号分隔的加密货币行情源，配置值见下文。 |
+| `RICHMAN_POLYMARKET_MODE` | 默认 `demo`，启用官方公共 API 时设为 `live`。 |
+| `OPENAI_API_KEY` | 启用云端解读。 |
+| `OPENAI_MODEL` | 云端解读模型，默认 `gpt-4.1-mini`。 |
+
+`docker compose down` 停止服务。Massive 的 SQLite 缓存保存在 `massive-cache` 命名卷中，停止或重建容器后仍会保留。
+
 ## 本地联调
 
 在仓库根目录使用 Python 3.13 启动服务。以下命令将三个市场都设为离线样例模式，并用本地规则生成解读。

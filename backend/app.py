@@ -1,0 +1,100 @@
+from collections.abc import Callable
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import PlainTextResponse
+from pydantic import ValidationError
+
+from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
+from .crypto import CryptoMarketProvider
+from .demo import DemoUsEquityProvider, demo_brief
+from .market import MarketDataProvider, overview_for
+from .massive_stocks import MassiveUsEquityProvider
+from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, Overview
+from .polymarket import prediction_lifespan, router as prediction_router
+
+
+BriefInterpreter = Callable[[Overview], BriefContent | dict[str, Any]]
+demo_provider = DemoUsEquityProvider()
+
+
+def create_app(
+    provider: MarketDataProvider | None = None,
+    interpret: BriefInterpreter | None = None,
+    *,
+    crypto_provider: MarketDataProvider | None = None,
+) -> FastAPI:
+    app = FastAPI(
+        lifespan=prediction_lifespan,
+        title="Richman Research API",
+        version="0.1.0",
+        description="Local research API for US stocks, crypto and prediction markets with optional OpenAI brief generation.",
+    )
+    market_provider = demo_provider if provider is None else provider
+    interpreter = interpret if interpret is not None else OpenAIBrief.from_env() or demo_brief
+    providers = (market_provider,) if crypto_provider is None else (market_provider, crypto_provider)
+    instruments = {instrument.id: (instrument, feed) for feed in providers for instrument in feed.instruments()}
+    not_found = {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."}
+
+    def current_overview(instrument_id: str) -> Overview:
+        entry = instruments.get(instrument_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="instrument_not_found")
+        instrument, feed = entry
+        return overview_for(instrument, feed.snapshot(instrument_id))
+
+    @app.get("/api/v1/instruments", tags=["Research"], summary="List supported instruments")
+    def list_instruments() -> list[Instrument]:
+        return [instrument for instrument, _ in instruments.values()]
+
+    @app.get(
+        "/api/v1/instruments/{id}/overview", tags=["Research"], summary="Get a daily research snapshot",
+        responses={404: not_found},
+    )
+    def get_overview(id: str) -> Overview:
+        return current_overview(id)
+
+    @app.post(
+        "/api/v1/instruments/{id}/brief", tags=["Research"], summary="Generate a brief with verified citations",
+        responses={
+            404: not_found,
+            409: {"model": ApiError, "description": "Snapshot changed (snapshot_changed). Refresh the overview."},
+            502: {"model": ApiError, "description": "Invalid brief (invalid_brief) or citation (invalid_evidence)."},
+            503: {"model": ApiError, "description": "Interpreter unavailable (brief_unavailable)."},
+        },
+    )
+    def create_brief(id: str, request: BriefRequest) -> Brief:
+        overview = current_overview(id)
+        if request.snapshotId != overview.snapshotId:
+            raise HTTPException(status_code=409, detail="snapshot_changed")
+        evidence_ids = {evidence.id for evidence in overview.evidence}
+        try:
+            content = BriefContent.model_validate(interpreter(overview))
+        except InvalidCloudEvidence:
+            raise HTTPException(status_code=502, detail="invalid_evidence") from None
+        except (ValidationError, InvalidCloudBrief):
+            raise HTTPException(status_code=502, detail="invalid_brief") from None
+        except (ConnectionError, TimeoutError) as error:
+            raise HTTPException(status_code=503, detail="brief_unavailable") from error
+        for item in (*content.observations, *content.risks, *content.nextChecks):
+            if not evidence_ids.issuperset(item.evidenceIds):
+                raise HTTPException(status_code=502, detail="invalid_evidence")
+        return Brief(snapshotId=overview.snapshotId, **content.model_dump())
+
+    @app.get(
+        "/api/v1/demo/news/{news_id}", tags=["Demo"], summary="Read a synthetic news article",
+        response_class=PlainTextResponse,
+        responses={404: {"model": ApiError, "description": "Unknown demo article (article_not_found)."}},
+    )
+    def read_demo_article(news_id: str) -> str:
+        article = demo_provider.articles.get(news_id)
+        if article is None:
+            raise HTTPException(status_code=404, detail="article_not_found")
+        news = article.news
+        return f"{news.title}\n{news.publisher} · {news.publishedAt.isoformat()}\n\n{article.body}\n"
+
+    app.include_router(prediction_router)
+    return app
+
+
+app = create_app(provider=MassiveUsEquityProvider.from_env(), crypto_provider=CryptoMarketProvider.from_env())

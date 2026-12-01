@@ -1,0 +1,194 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from exchange_calendars import get_calendar
+from fastapi.testclient import TestClient
+from urllib3 import HTTPResponse
+from urllib3.exceptions import ReadTimeoutError
+
+from backend.app import create_app
+from backend.demo import demo_brief
+from backend.massive_stocks import MassiveUsEquityProvider
+
+
+AAPL = "XNAS:AAPL"
+IBM = "XNYS:IBM"
+ET = ZoneInfo("America/New_York")
+
+
+def aggregate(day: date, close: float) -> dict:
+    start = datetime.combine(day, time.min, ET)
+    return {"t": int(start.timestamp() * 1000), "o": close, "h": close + 1, "l": close - 1, "c": close, "v": 123456}
+
+
+def reply(results: list, *, next_url: str | None = None) -> HTTPResponse:
+    payload = {"status": "OK", "results": results}
+    if next_url is not None:
+        payload["next_url"] = next_url
+    return HTTPResponse(body=json.dumps(payload).encode(), status=200)
+
+
+class MassiveStocksTest(TestCase):
+    def setUp(self) -> None:
+        self.origin = self.now = datetime(2026, 11, 27, 21, tzinfo=UTC)
+        self.calendar = get_calendar("XNYS")
+        self.db = Path(self.enterContext(TemporaryDirectory())) / "massive.sqlite3"
+        self.calls = []
+        self.respond = self.upstream
+        self.enterContext(patch("urllib3.PoolManager.request", side_effect=self.capture))
+        self.provider = self.make_provider()
+
+    def make_provider(self, key: str = "test-key") -> MassiveUsEquityProvider:
+        return MassiveUsEquityProvider(
+            key, self.db, clock=lambda: self.now, ticks=lambda: (self.now - self.origin).total_seconds(),
+        )
+
+    def capture(self, method, url, *, fields, headers, retries, redirect):
+        self.assertEqual(method, "GET")
+        self.assertEqual(urlsplit(url).netloc, "api.massive.com")
+        self.assertEqual(headers["Authorization"].split()[0], "Bearer")
+        self.assertFalse(retries)
+        self.assertFalse(redirect)
+        self.calls.append((url, fields))
+        return self.respond(url, fields)
+
+    def upstream(self, url, fields):
+        if "/v2/reference/news" in url:
+            symbol = fields["ticker"]
+            article = {
+                "id": f"{symbol}-01", "title": f"Synthetic {symbol} headline",
+                "publisher": {"name": f"Synthetic {symbol} Press"},
+                "article_url": f"https://news.example/{symbol}/one",
+                "published_utc": (self.now - timedelta(minutes=10)).isoformat(),
+                "tickers": [symbol, "ZZZ"],
+                "insights": [{"ticker": "ZZZ", "sentiment": "negative"}, {"ticker": symbol, "sentiment": "neutral"}],
+            }
+            duplicate = {**article, "id": f"{symbol}-duplicate", "published_utc": (self.now - timedelta(minutes=20)).isoformat()}
+            unrelated = {**article, "id": "unrelated", "tickers": ["ZZZ"], "article_url": "https://news.example/unrelated"}
+            return reply([unrelated, article, duplicate])
+        expected = date.fromisoformat(urlsplit(url).path.rsplit("/", 1)[-1])
+        sessions = self.calendar.sessions_in_range((expected - timedelta(days=480)).isoformat(), expected.isoformat())
+        bars = [aggregate(session.date(), 100 + index) for index, session in enumerate(sessions)]
+        return reply([aggregate(self.now.astimezone(ET).date(), 9999), *bars[::-1]])
+
+    def test_aapl_and_ibm_sessions_indicators_and_original_news(self) -> None:
+        with TestClient(create_app(self.provider, interpret=demo_brief)) as client:
+            for instrument, symbol in ((AAPL, "AAPL"), (IBM, "IBM")):
+                with self.subTest(instrument=instrument):
+                    path = f"/api/v1/instruments/{instrument}/overview"
+                    value = client.get(path).json()
+                    bars = value["bars"]
+                    self.assertEqual(value["instrument"]["symbol"], symbol)
+                    self.assertEqual(len(bars), 252)
+                    self.assertEqual(bars[-1]["sessionDate"], "2026-11-25")
+                    self.assertEqual(value["marketMeta"]["source"], "massive")
+                    self.assertEqual(value["marketMeta"]["status"], "fresh")
+                    self.assertEqual(value["marketMeta"]["through"], "2026-11-25T21:00:00Z")
+                    self.assertEqual(value["indicators"][0]["sma50"], bars[0]["close"] - 24.5)
+                    article, = value["news"]
+                    self.assertEqual(article["publisher"], f"Synthetic {symbol} Press")
+                    self.assertEqual(article["url"], f"https://news.example/{symbol}/one")
+                    self.assertEqual(article["providerSentiment"], "neutral")
+                    self.assertEqual(value["newsMeta"]["through"], article["publishedAt"])
+                    self.assertEqual(client.get(path).json(), value)
+            self.assertEqual(len(self.calls), 4)
+            self.assertEqual(self.calls[0][1]["adjusted"], "true")
+            self.assertEqual(self.calls[1][1]["ticker"], "AAPL")
+            self.assertEqual(self.calls[3][1]["ticker"], "IBM")
+
+            self.now = datetime(2026, 11, 28, 5, tzinfo=UTC)
+            holiday_close = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
+            self.assertEqual(holiday_close["bars"][-1]["sessionDate"], "2026-11-27")
+            self.assertEqual(holiday_close["marketMeta"]["through"], "2026-11-27T18:00:00Z")
+            self.now = datetime(2026, 11, 30, 22, tzinfo=UTC)
+            following_monday = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
+            self.assertEqual(following_monday["marketMeta"]["status"], "fresh")
+            self.assertEqual(following_monday["bars"][-1]["sessionDate"], "2026-11-27")
+            self.assertEqual(len([call for call in self.calls if "/aggs/" in call[0]]), 3)
+
+    def test_pagination_and_both_feeds_share_the_same_rolling_budget(self) -> None:
+        def paginated(url, fields):
+            if "cursor=old" in url:
+                return reply([aggregate(date(2026, 11, 24), 99)])
+            if "/AAPL/" in url:
+                return reply([aggregate(date(2026, 11, 25), 100)],
+                             next_url="https://api.massive.com/v2/aggs/ticker/AAPL/range/1/day/2025-06-03/2026-11-25?cursor=old")
+            return self.upstream(url, fields)
+
+        self.respond = paginated
+        self.assertEqual(len(self.provider.snapshot(AAPL).bars), 2)
+        initial = self.provider.snapshot(IBM)
+        self.assertEqual(initial.market_meta.status, "fresh")
+        self.assertEqual(initial.news_meta.status, "unavailable")
+        self.assertEqual(len(self.calls), 4)
+        self.now += timedelta(seconds=59)
+        self.assertEqual(self.provider.snapshot(IBM).news_meta.status, "unavailable")
+        self.assertEqual(len(self.calls), 4)
+        self.now += timedelta(seconds=1)
+        self.assertEqual(self.provider.snapshot(IBM).news_meta.status, "fresh")
+        self.assertEqual(len(self.calls), 5)
+
+    def test_cached_feeds_survive_429_and_timeout_independently(self) -> None:
+        initial = self.provider.snapshot(AAPL)
+        self.now += timedelta(hours=1)
+        self.respond = lambda url, fields: HTTPResponse(status=429, headers={"Retry-After": "90"})
+        limited = self.provider.snapshot(AAPL)
+        self.assertEqual(limited.news, initial.news)
+        self.assertEqual(limited.news_meta.status, "stale")
+        self.assertEqual(limited.news_meta.fetchedAt, initial.news_meta.fetchedAt)
+        self.assertEqual(limited.market_meta.status, "fresh")
+        self.now += timedelta(seconds=89)
+        self.assertEqual(self.provider.snapshot(IBM).market_meta.status, "unavailable")
+        self.assertEqual(len(self.calls), 3)
+
+        def time_out(_url, _fields):
+            raise ReadTimeoutError(None, None, "synthetic timeout")
+
+        self.respond = time_out
+        self.now = datetime(2026, 11, 28, 5, tzinfo=UTC)
+        retry = self.provider.snapshot(AAPL)
+        self.assertEqual(retry.bars, initial.bars)
+        self.assertEqual(retry.market_meta.status, "stale")
+        self.assertEqual(retry.news_meta.status, "stale")
+        self.assertEqual(self.provider.snapshot(AAPL), retry)
+        self.assertEqual(len(self.calls), 5)
+
+        self.now += timedelta(days=8)
+        expired = self.provider.snapshot(AAPL)
+        self.assertEqual(expired.news, [])
+        self.assertEqual(expired.news_meta.status, "unavailable")
+
+    def test_sqlite_reuses_same_key_and_purges_data_on_access_loss(self) -> None:
+        initial = self.provider.snapshot(AAPL)
+        restarted = self.make_provider()
+        self.assertEqual(restarted.snapshot(AAPL), initial)
+        self.assertEqual(len(self.calls), 2)
+
+        self.now += timedelta(hours=1)
+        self.respond = lambda url, fields: HTTPResponse(status=401)
+        revoked = restarted.snapshot(AAPL)
+        self.assertEqual(revoked.bars, [])
+        self.assertEqual(revoked.news, [])
+        self.assertEqual(revoked.market_meta.status, "unavailable")
+        self.assertEqual(revoked.news_meta.status, "unavailable")
+
+        self.respond = self.upstream
+        self.now += timedelta(minutes=2)
+        self.assertTrue(self.provider.snapshot(AAPL).bars)
+        self.respond = lambda url, fields: HTTPResponse(status=503)
+        different_key = self.make_provider(key="other-key").snapshot(AAPL)
+        self.assertEqual(different_key.bars, [])
+        self.assertEqual(different_key.news, [])
+
+    def test_same_instrument_concurrent_requests_share_a_refresh(self) -> None:
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(self.provider.snapshot, (AAPL, AAPL)))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(len(self.calls), 2)

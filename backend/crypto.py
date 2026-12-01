@@ -1,0 +1,227 @@
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
+from os import getenv
+from threading import Lock
+from typing import Self
+
+import ccxt
+from massive import RESTClient
+from urllib3.exceptions import HTTPError
+
+from .demo import DEMO_FETCHED_AT, DEMO_SOURCE
+from .market import HISTORY_SESSIONS, MarketData
+from .massive_client import MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, massive_client
+from .models import DailyBar, Instrument, SourceMeta
+
+
+DAY = timedelta(days=1)
+DAY_MS = 86_400_000
+HISTORY_DAYS = 365
+RETRY_DELAY = timedelta(minutes=1)
+CRYPTO_INSTRUMENTS = tuple(
+    Instrument(
+        id=f"CRYPTO:{base}-{quote}", symbol=f"{base}/{quote}", name=f"{name} / {quote}",
+        mic=None, currency=quote, timezone="UTC", assetClass="crypto", base=base, quote=quote,
+    )
+    for quote in ("USD", "USDT") for base, name in (("BTC", "Bitcoin"), ("ETH", "Ether"))
+)
+INSTRUMENTS_BY_ID = {instrument.id: instrument for instrument in CRYPTO_INSTRUMENTS}
+SOURCE_ORDER = {"USD": ("massive", "coinbase"), "USDT": ("binance", "okx")}
+
+Candle = Sequence[int | float]
+
+
+@dataclass(frozen=True)
+class CryptoSource:
+    name: str
+    venue: str
+    load: Callable[[Instrument, date, date], Iterable[Candle]]
+
+
+@dataclass(frozen=True)
+class _History:
+    source: CryptoSource
+    fetched_at: datetime
+    bars: list[DailyBar]
+
+    @property
+    def latest(self) -> date:
+        return self.bars[-1].sessionDate
+
+
+def _midnight(day: date) -> datetime:
+    return datetime.combine(day, time.min, UTC)
+
+
+def _millis(day: date) -> int:
+    return int(_midnight(day).timestamp()) * 1000
+
+
+def _massive_candles(sdk: RESTClient, instrument: Instrument, start: date, end: date) -> Iterator[Candle]:
+    pair = f"X:{instrument.base}{instrument.quote}"
+    for bar in sdk.list_aggs(pair, 1, "day", start, end - DAY, adjusted=False, sort="desc", limit=1000):
+        yield (bar.timestamp, bar.open, bar.high, bar.low, bar.close, bar.volume)
+
+
+def _exchange_candles(
+    exchange: ccxt.Exchange, page_size: int, params: dict, instrument: Instrument, start: date, end: date,
+) -> Iterator[Candle]:
+    while start < end:
+        page_end = min(start + timedelta(days=page_size), end)
+        yield from exchange.fetch_ohlcv(
+            instrument.symbol, "1d", since=_millis(start), limit=(page_end - start).days,
+            params={**params, "until": _millis(page_end) - 1},
+        )
+        start = page_end
+
+
+def _exchange_source(name: str) -> CryptoSource:
+    exchange_type, venue, page_size, params = {
+        "coinbase": (ccxt.coinbaseexchange, "Coinbase Exchange", 299, {}),
+        "binance": (ccxt.binance, "Binance Spot", 365, {"timeZone": "0"}),
+        "okx": (ccxt.okx, "OKX Spot", 200, {"bar": "1Dutc"}),
+    }[name]
+    exchange = exchange_type({
+        "enableRateLimit": True, "timeout": 5000,
+        "options": {"defaultType": "spot", "fetchMarkets": {"types": ["spot"]}},
+    })
+    exchange.has["fetchCurrencies"] = False
+    if name == "binance":
+        exchange.urls["api"]["public"] = "https://data-api.binance.vision/api/v3"
+    return CryptoSource(name, venue, partial(_exchange_candles, exchange, page_size, params))
+
+
+def _normalize(candles: Iterable[Candle], start: date, end: date) -> list[DailyBar]:
+    lower, upper = _millis(start), _millis(end)
+    bars: dict[date, DailyBar] = {}
+    for timestamp, open_, high, low, close, volume in candles:
+        if not lower <= timestamp < upper or timestamp % DAY_MS:
+            continue
+        day = datetime.fromtimestamp(timestamp / 1000, UTC).date()
+        bars[day] = DailyBar(sessionDate=day, open=open_, high=high, low=low, close=close, volume=volume)
+
+    # A gap starts a new window so a daily change never spans multiple UTC days.
+    recent: list[DailyBar] = []
+    for day in sorted(bars, reverse=True):
+        if recent and day + DAY != recent[-1].sessionDate:
+            break
+        recent.append(bars[day])
+        if len(recent) == HISTORY_SESSIONS:
+            break
+    return recent[::-1]
+
+
+def _demo_snapshot(instrument: Instrument) -> MarketData:
+    scale = 60_000 if instrument.base == "BTC" else 3_000
+    offset = 2 if instrument.quote == "USDT" else 1
+    bars = []
+    end = DEMO_FETCHED_AT.date()
+    for index in range(HISTORY_SESSIONS):
+        day = end - timedelta(days=HISTORY_SESSIONS - index)
+        close = scale + index * offset + (index % 7) * 10
+        bars.append(DailyBar(sessionDate=day, open=close - 5, high=close + 10, low=close - 10, close=close, volume=700))
+    return MarketData(
+        bars=bars, news=[],
+        market_meta=SourceMeta(source=DEMO_SOURCE, venue="Synthetic", fetchedAt=DEMO_FETCHED_AT,
+                               through=_midnight(end), status="fresh"),
+        news_meta=SourceMeta(source=DEMO_SOURCE, fetchedAt=None, through=None, status="empty"),
+    )
+
+
+class CryptoMarketProvider:
+    def __init__(self, sources: Iterable[CryptoSource] = (), *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
+        enabled = {source.name: source for source in sources}
+        self._sources = {
+            quote: tuple(enabled[name] for name in order if name in enabled) for quote, order in SOURCE_ORDER.items()
+        }
+        self._demo = {
+            inst.id: _demo_snapshot(inst) for inst in CRYPTO_INSTRUMENTS if not self._sources[inst.currency]
+        }
+        self._clock = clock
+        self._history: dict[tuple[str, str], _History] = {}
+        self._retry_at: dict[tuple[str, str], datetime] = {}
+        self._denied_until: dict[str, datetime] = {}
+        self._lock = Lock()
+
+    @classmethod
+    def from_env(cls) -> Self:
+        enabled = {name.strip() for name in getenv("RICHMAN_CRYPTO_SOURCES", "").split(",") if name.strip()}
+        supported = {name for order in SOURCE_ORDER.values() for name in order}
+        if enabled - supported:
+            raise ValueError("RICHMAN_CRYPTO_SOURCES accepts massive, coinbase, binance, okx")
+        sources = [_exchange_source(name) for name in ("coinbase", "binance", "okx") if name in enabled]
+        if "massive" in enabled:
+            key = getenv("MASSIVE_API_KEY", "").strip()
+            if not key:
+                raise ValueError("MASSIVE_API_KEY is required for the massive crypto source")
+            sources.append(CryptoSource("massive", "Massive aggregate", partial(_massive_candles, massive_client(key))))
+        return cls(sources)
+
+    def instruments(self) -> tuple[Instrument, ...]:
+        return CRYPTO_INSTRUMENTS
+
+    def _series(self, instrument: Instrument, source: CryptoSource, now: datetime) -> _History | None:
+        key = (instrument.id, source.name)
+        cached = self._history.get(key)
+        if source.name in self._denied_until and now < self._denied_until[source.name]:
+            return None
+        end = now.date()
+        if cached is not None and cached.latest == end - DAY:
+            return cached
+        if key in self._retry_at and now < self._retry_at[key]:
+            return cached
+
+        start = end - timedelta(days=HISTORY_DAYS)
+        try:
+            bars = _normalize(source.load(instrument, start, end), start, end)
+        except (MassiveAccessDenied, ccxt.AuthenticationError):
+            self._disallow(source.name, now)
+            return None
+        except ccxt.BaseError as error:
+            response = getattr(error.__context__, "response", None)
+            if getattr(response, "status_code", None) in (401, 403, 451):
+                self._disallow(source.name, now)
+                return None
+            bars = []
+        except (MassiveRateLimited, MassiveUnavailable, HTTPError, OSError, TypeError, ValueError, OverflowError):
+            bars = []
+
+        self._retry_at[key] = now + RETRY_DELAY
+        if bars and (cached is None or bars[-1].sessionDate >= cached.latest):
+            cached = self._history[key] = _History(source, now, bars)
+        return cached
+
+    def _disallow(self, name: str, now: datetime) -> None:
+        self._history = {key: value for key, value in self._history.items() if key[1] != name}
+        self._denied_until[name] = now + RETRY_DELAY
+
+    def snapshot(self, instrument_id: str) -> MarketData:
+        if instrument_id in self._demo:
+            return self._demo[instrument_id]
+        instrument = INSTRUMENTS_BY_ID[instrument_id]
+        sources = self._sources[instrument.currency]
+        with self._lock:
+            now = self._clock().astimezone(UTC)
+            expected = now.date() - DAY
+            best = None
+            for candidate in sources:
+                history = self._series(instrument, candidate, now)
+                if history is None:
+                    continue
+                if history.latest == expected and len(history.bars) == HISTORY_SESSIONS:
+                    best = history
+                    break
+                if best is None or (history.latest, len(history.bars)) > (best.latest, len(best.bars)):
+                    best = history
+        source = best.source if best else sources[0]
+        status = "unavailable" if best is None else "fresh" if best.latest == expected else "stale"
+        return MarketData(
+            bars=best.bars if best else [], news=[],
+            market_meta=SourceMeta(
+                source=source.name, venue=source.venue, fetchedAt=best.fetched_at if best else None,
+                through=_midnight(best.latest + DAY) if best else None, status=status,
+            ),
+            news_meta=SourceMeta(source="none", fetchedAt=None, through=None, status="empty"),
+        )

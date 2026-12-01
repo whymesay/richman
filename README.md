@@ -1,1 +1,105 @@
 # richman
+
+个人金融研究终端。美股、加密货币和 Polymarket 共用一个前端入口。默认由本地 FastAPI 提供自造样例，覆盖 10 只 NYSE／Nasdaq 标的、BTC 和 ETH 的四个 USD／USDT 交易对，以及 2 个 Polymarket 二元市场。
+
+## 本地联调
+
+在仓库根目录使用 Python 3.13 启动服务。以下命令将三个市场都设为离线样例模式，并用本地规则生成解读。
+
+```sh
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+env -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES -u OPENAI_API_KEY \
+  RICHMAN_POLYMARKET_MODE=demo .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+另开一个终端，在仓库根目录使用 Node.js 22.12 或更新版本启动界面。
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run dev
+```
+
+打开 `http://127.0.0.1:5173/` 进入 Polymarket，选择同一导航中的「行情」进入 `/stocks`。前端构建使用 `npm --prefix frontend run build`，构建后可用 `npm --prefix frontend run preview` 预览。
+
+OpenAPI 契约位于 `backend/openapi.json`，运行时可从 `http://127.0.0.1:8000/openapi.json` 读取。开发与构建预览都默认将同源 `/api` 转发到 `http://127.0.0.1:8000`。后端端口变更时，启动前端时设置 `RICHMAN_API_TARGET`。
+
+| 接口 | 用法 |
+| --- | --- |
+| `GET /api/v1/instruments` | 返回标的列表。美股 ID 包含交易所 MIC，例如 `XNAS:AAPL`、`XNYS:IBM`。加密货币 ID 形如 `CRYPTO:BTC-USD`。 |
+| `GET /api/v1/instruments/{id}/overview` | 返回 `snapshotId`、最多 252 根日 K、逐日 `indicators`、新闻、两组来源状态和 `evidence`。日 K 与指标按 `sessionDate` 升序，可按日期关联。 |
+| `POST /api/v1/instruments/{id}/brief` | 传入 `{ "snapshotId": "…" }`，返回中文观察、风险、下一步研究建议和局限。 |
+
+`dayChangePct` 使用百分数，例如 `1.25` 表示上涨 1.25%。SMA20 和 SMA50 使用对应窗口的收盘价，历史样本不足时该值为 `null`。新闻限最近七天，按文章 ID 和 URL 去重，最多返回 20 条。两组来源状态各自返回 `source`、`fetchedAt`、`through`、`status`。自造样例的时间和 `fresh` 状态以固定的样例截点为准。
+
+用 `overview.evidence` 按 `id` 解析解读条目的 `evidenceIds`。`bar` 和 `indicator` 使用 `sessionDate` 定位，`indicator` 另含 `metric`。`news` 使用 `newsId` 查找新闻和原文链接。收到 `409 snapshot_changed` 时重新请求概览，`502` 表示解读结构或引用无效，`503 brief_unavailable` 表示解读服务不可用。
+
+```sh
+richman_snapshot_id=$(curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/overview \
+  | .venv/bin/python -c 'import json, sys; print(json.load(sys.stdin)["snapshotId"])')
+curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
+  -H 'Content-Type: application/json' \
+  --data "{\"snapshotId\":\"$richman_snapshot_id\"}"
+```
+
+## Massive 美股行情和新闻
+
+在安装更新后的依赖后，将账号持有人的 Stocks Basic Key 配置到后端进程环境的 `MASSIVE_API_KEY`，再按上面的命令启动单进程服务。无 Key 时使用自造美股样例。
+
+日线查询截止到纽约时间当天之前最近的交易日，使用拆股调整的历史数据。行情在下一个可用交易日前复用缓存，新闻缓存一小时。行情、新闻和分页共用每滚动 60 秒 4 次的请求预算。上游限流或超时时，有可用缓存的区块标为 `stale`，无可用缓存的区块标为 `unavailable`。
+
+SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHMAN_MASSIVE_CACHE` 设置单独的本机文件。上游返回 `401` 会清除该账号缓存，`403` 会清除被拒绝的行情或新闻缓存。更换 Key 时清除旧数据。订阅到期时，停止服务并移除对应的本机缓存文件。
+
+本机验收可依次读取 `GET /api/v1/instruments/XNAS:AAPL/overview` 和 `GET /api/v1/instruments/XNYS:IBM/overview`。核对 `marketMeta.source` 与 `newsMeta.source` 为 `massive`、最后一个 `sessionDate` 为最近可用美东交易日、新闻包含原发行方和原文链接。重新打开同一标的应复用有效缓存。实际 Key 和真实响应留在账号持有人本机。
+
+## 加密货币日线
+
+使用 `GET /api/v1/instruments` 查找 `assetClass=crypto`，再通过概览接口读取 `CRYPTO:BTC-USD`、`CRYPTO:ETH-USD`、`CRYPTO:BTC-USDT` 或 `CRYPTO:ETH-USDT`。页面从 `instrument.quote` 读取报价币种，从 `marketMeta.venue` 读取交易场所。日线按 UTC 划日，包含已收盘的周末，`marketMeta.through` 为最后一根日线结束的 UTC 零点。当前交易对提供日 K、指标和解读，新闻面板显示接入状态。
+
+在目标运行地核对访问和用途许可后，将获准的源写入服务端环境变量 `RICHMAN_CRYPTO_SOURCES`，用逗号分隔并重启。每种报价币没有启用真实源时使用自造样例。
+
+| 配置值 | 报价币 | 场所和凭据 |
+| --- | --- | --- |
+| `massive` | USD 首选 | Massive 多交易所聚合，需要启用 Currencies Basic 的 `MASSIVE_API_KEY`。Currencies 与 Stocks 各有独立预算。 |
+| `coinbase` | USD 备选 | Coinbase Exchange 官方公共现货行情，无 Key。 |
+| `binance` | USDT 首选 | Binance Spot 官方公共现货行情，无 Key。 |
+| `okx` | USDT 备选 | OKX Spot 官方公共现货行情，无 Key，使用 `1Dutc`。 |
+
+例如 `RICHMAN_CRYPTO_SOURCES=massive,coinbase` 启用 USD 主备。启用多源时，优先使用覆盖最近已收盘 UTC 日且可预热 SMA50 的完整连续序列。回退后根据所选来源的整段行情重算指标，短历史只计算有足够样本的值。加密行情缓存保存在服务进程内，真实证据留在本机。
+
+## Polymarket 只读市场
+
+列表接口 `GET /api/v1/prediction-markets` 返回二元市场摘要。选择市场后，页面调用 `GET /api/v1/prediction-markets/{conditionId}`，展示市场隐含概率、原始规则、澄清、判定来源和结算。列表按交易状态筛选，已结算的详情展示官方结果和各结果兑付比例。
+
+| 离线样例 `conditionId` | 浏览器验收 |
+| --- | --- |
+| `0x0000000000000000000000000000000000000000000000000000000000000001` | 交易中，Yes 为 47%（盘口中点、价差 0.10），No 为 53%（最近成交、价差 0.14）。规则截止为 21:00 UTC，市场结束时间为 22:00 UTC。含一条澄清，判定机构为「样例观测站」。 |
+| `0x0000000000000000000000000000000000000000000000000000000000000002` | 已结算，Yes 和 No 分别兑付 100% 和 0%，结算时间为 2026-11-30 21:10 UTC。 |
+
+从列表打开两个样例，核对标题旁的「本地样例」和上述结果。可直接访问 `/prediction-markets/<conditionId>` 复验详情。后端离线样例的来源为合成机构。官方子市场及判定来源链接、缺失行情、争议和均分兑付可用 `backend/tests/test_polymarket.py` 的固定模拟上游用例复跑。
+
+默认使用 `RICHMAN_POLYMARKET_MODE=demo`。在目标运行地确认官方公共 API 的可用性与用途许可后，可将该变量设为 `live` 并重启后端。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
+
+## 云端解读
+
+在 FastAPI 的服务端进程环境设置 `OPENAI_API_KEY` 即可让现有 `brief` 接口调用 OpenAI Responses API。`OPENAI_MODEL` 默认为 `gpt-4.1-mini`，可换成支持 Responses API 结构化输出的模型。修改后重启服务。无 OpenAI Key 时，解读使用本地规则。
+
+请求采用单次结构化输出，设置 `store:false`。云端只接收获准的自造证据字段，包括最近收盘价、最近指标和样例新闻标题及时间。每次请求使用新的引用 ID，服务端只接受该次请求发送的引用，再映射回 `overview.evidence`。
+
+真实数据按来源许可在本机展示。云端放行需核实来源及字段授权和云账户的数据处理配置。混合快照会在 `limitations` 中说明被排除的来源。没有获准的证据时，`brief` 返回空的研究条目和局限说明，且不发起云请求。
+
+## 数据适配器
+
+实现 `backend/market.py` 定义的 `MarketDataProvider` 协议，通过 `backend.app.create_app(provider=..., crypto_provider=...)` 注入。适配器的 `instruments()` 提供标的列表，`snapshot(instrument_id)` 提供标准化日线、新闻与来源状态。要为 252 根日线都计算 SMA50，适配器需提供至少 301 根日线。可用 `interpret=` 注入解读器，应用负责校验快照和引用。
+
+`demo` 是后端自造样例的保留来源标签。真实数据适配器应使用自身固定的来源标识。
+
+## 验证
+
+```sh
+.venv/bin/python -m pip install -r backend/requirements-dev.txt
+.venv/bin/python -m unittest discover -s backend/tests -v
+npm --prefix frontend run build
+```
+
+浏览器中从 Polymarket 打开「行情」，依次选择 AAPL、IBM、BTC/USD、ETH/USD、BTC/USDT 和 ETH/USDT。每次切换确认日 K、SMA20、SMA50 和单位随标的更新，加密货币还显示交易场所和 UTC 划日。无 Key 样例的场所为 `Synthetic`，行情区显示「本地样例」。在 AAPL 生成解读，可定位日 K 和 SMA 引用，并打开本机样例新闻原文。

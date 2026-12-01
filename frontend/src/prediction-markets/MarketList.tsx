@@ -1,0 +1,136 @@
+import { useEffect, useState } from 'react';
+import { Link, useLoaderData, useNavigationType, useSearchParams } from 'react-router';
+import { marketDetailPath } from './contract';
+import type { loadMarketList } from './api';
+import { FixtureBadge, MarketTime, StatusBadge, tradingLabels } from './display';
+
+const filters = [
+  { value: 'all', label: '全部' },
+  { value: 'open', label: tradingLabels.open },
+  { value: 'closed', label: tradingLabels.closed },
+] as const;
+type MarketFilter = (typeof filters)[number]['value'];
+
+function filterParams(query: string, status: MarketFilter) {
+  const params = new URLSearchParams();
+  if (query) params.set('q', query);
+  if (status !== 'all') params.set('status', status);
+  return params;
+}
+
+export function MarketListPage() {
+  const markets = useLoaderData<typeof loadMarketList>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigationType = useNavigationType();
+  const urlQuery = searchParams.get('q') ?? '';
+  const [query, setQuery] = useState(urlQuery);
+  const status = filters.find(({ value }) => value === searchParams.get('status'))?.value ?? 'all';
+  const listSearch = filterParams(query, status).toString();
+  const normalizedQuery = query.trim().toLowerCase();
+  const isFixture = markets.some((market) => market.source === 'demo');
+
+  useEffect(() => {
+    if (navigationType !== 'REPLACE') setQuery(urlQuery);
+  }, [navigationType, urlQuery]);
+
+  const visibleMarkets = markets.filter((market) => {
+    const matchesStatus = status === 'all' || market.tradingStatus === status;
+    const searchText = `${market.question} ${market.eventTitle ?? ''}`.toLowerCase();
+    return matchesStatus && searchText.includes(normalizedQuery);
+  });
+
+  function updateFilters(nextQuery: string, nextStatus: MarketFilter) {
+    setQuery(nextQuery);
+    setSearchParams(filterParams(nextQuery, nextStatus), { replace: true });
+  }
+
+  return (
+    <>
+      <header className="page-heading">
+        <div className="heading-line">
+          <h1 tabIndex={-1}>Polymarket 预测市场</h1>
+          {isFixture && <FixtureBadge />}
+        </div>
+        <p>选择市场查看隐含概率、判定规则与结算结果。</p>
+      </header>
+
+      <div className="list-toolbar">
+        <div className="filters" role="group" aria-label="交易状态筛选">
+          {filters.map((filter) => (
+            <button
+              key={filter.value}
+              type="button"
+              aria-pressed={status === filter.value}
+              onClick={() => updateFilters(query, filter.value)}
+            >
+              {filter.label}
+            </button>
+          ))}
+        </div>
+        <div className="market-search">
+          <span aria-hidden="true" className="search-icon" />
+          <label className="sr-only" htmlFor="market-search">搜索市场或事件</label>
+          <input
+            id="market-search"
+            type="search"
+            placeholder="搜索市场或事件"
+            value={query}
+            onChange={(event) => updateFilters(event.currentTarget.value, status)}
+          />
+        </div>
+      </div>
+
+      <div className="market-count" role="status">{visibleMarkets.length} 个市场</div>
+      {visibleMarkets.length > 0 ? (
+        <div className="market-table-wrap">
+          <table className="market-table" role="table" aria-label="预测市场列表">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader" scope="col">市场</th>
+                <th role="columnheader" scope="col">结果选项</th>
+                <th role="columnheader" scope="col">交易状态</th>
+                <th role="columnheader" scope="col">市场结束时间</th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              {visibleMarkets.map((market) => (
+                <tr role="row" key={market.conditionId}>
+                  <td role="cell" className="market-cell-title">
+                    <Link
+                      className="market-link"
+                      to={marketDetailPath(market.conditionId)}
+                      state={{ listSearch }}
+                    >
+                      {market.question}<span className="market-arrow" aria-hidden="true">→</span>
+                    </Link>
+                    {market.eventTitle && <div className="market-context">{market.eventTitle}</div>}
+                  </td>
+                  <td role="cell" className="market-cell-outcomes">
+                    <span className="mobile-label" aria-hidden="true">结果选项</span>
+                    <div className="market-values">
+                      {market.outcomeLabels.map((label) => <span key={label}>{label}</span>)}
+                    </div>
+                  </td>
+                  <td role="cell" className="market-cell-status"><StatusBadge status={market.tradingStatus} /></td>
+                  <td role="cell" className="market-cell-date">
+                    <span className="mobile-label" aria-hidden="true">市场结束时间</span>
+                    <MarketTime value={market.marketEndUtc} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <section className="empty-state">
+          <h2>{markets.length ? '没有符合条件的市场' : '暂无二元市场'}</h2>
+          {markets.length > 0 && (
+            <button className="secondary-button" type="button" onClick={() => updateFilters('', 'all')}>
+              清除筛选
+            </button>
+          )}
+        </section>
+      )}
+    </>
+  );
+}

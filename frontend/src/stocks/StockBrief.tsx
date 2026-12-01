@@ -1,0 +1,126 @@
+import { useEffect, useRef, useState } from 'react';
+import { useRevalidator } from 'react-router';
+import { generateBrief } from './api';
+import type { Brief, Evidence, Overview, StockNews } from './contract';
+import { metricLabels, newsHref } from './display';
+
+type PriceEvidence = Exclude<Evidence, { kind: 'news' }>;
+
+type BriefState =
+  | { kind: 'idle' | 'loading' | 'stale' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; brief: Brief };
+
+const sections = [['observations', '观察'], ['risks', '风险'], ['nextChecks', '下一步核查']] as const;
+
+function Citation({ evidence, article, onSelect }: {
+  evidence: Evidence | undefined;
+  article: StockNews | undefined;
+  onSelect: (evidence: PriceEvidence) => void;
+}) {
+  if (evidence?.kind === 'bar' || evidence?.kind === 'indicator') {
+    const label = evidence.kind === 'bar' ? '日 K' : metricLabels[evidence.metric];
+    return <button type="button" className="stock-citation" onClick={() => onSelect(evidence)}>{label} · {evidence.sessionDate}</button>;
+  }
+
+  const href = article ? newsHref(article) : null;
+  return href && article ? (
+    <a className="stock-citation" href={href} target="_blank" rel="noreferrer" aria-label={`新闻原文 · ${article.title}`}>
+      新闻原文 <span aria-hidden="true">↗</span>
+    </a>
+  ) : <span className="stock-citation citation-missing">引用暂不可用</span>;
+}
+
+export function StockBrief({ overview, switching, onSelectEvidence }: {
+  overview: Overview;
+  switching: boolean;
+  onSelectEvidence: (evidence: PriceEvidence) => void;
+}) {
+  const [state, setState] = useState<BriefState>({ kind: 'idle' });
+  const activeRequest = useRef<AbortController | null>(null);
+  const revalidator = useRevalidator();
+  const refreshing = revalidator.state === 'loading';
+  const byEvidenceId = new Map(overview.evidence.map((evidence) => [evidence.id, evidence]));
+  const byNewsId = new Map(overview.news.map((article) => [article.id, article]));
+
+  useEffect(() => () => activeRequest.current?.abort(), []);
+
+  async function generate() {
+    if (switching || refreshing || activeRequest.current) return;
+    const request = new AbortController();
+    activeRequest.current = request;
+    setState({ kind: 'loading' });
+    try {
+      const brief = await generateBrief(overview.instrument.id, overview.snapshotId, request.signal);
+      if (request.signal.aborted) return;
+      setState(brief.snapshotId === overview.snapshotId ? { kind: 'ready', brief } : { kind: 'stale' });
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (error instanceof Response && error.status === 409) {
+        setState({ kind: 'stale' });
+      } else {
+        const message = error instanceof Response && error.status === 502
+          ? '解读结果或引用校验失败，请重试。'
+          : '解读服务暂不可用，请稍后重试。';
+        setState({ kind: 'error', message });
+      }
+    } finally {
+      activeRequest.current = null;
+    }
+  }
+
+  async function refresh() {
+    await revalidator.revalidate();
+    setState({ kind: 'idle' });
+  }
+
+  return (
+    <section className="panel stock-brief" aria-labelledby="stock-brief-title">
+      <div className="stock-panel-heading">
+        <h2 id="stock-brief-title">Agent 解读</h2>
+        {state.kind === 'stale' ? (
+          <button className="secondary-button" type="button" disabled={refreshing} onClick={refresh}>
+            {refreshing ? '正在刷新…' : '刷新数据'}
+          </button>
+        ) : (
+          <button className="stock-primary-button" type="button" onClick={generate} disabled={switching || refreshing || state.kind === 'loading'}>
+            {state.kind === 'loading' ? '正在生成…' : state.kind === 'ready' ? '重新生成解读' : '生成解读'}
+          </button>
+        )}
+      </div>
+      {state.kind === 'idle' && (
+        <p className="panel-note">{switching ? '所选标的行情加载后可生成解读。' : '基于当前快照生成观察、风险和下一步核查建议。'}</p>
+      )}
+      {state.kind === 'loading' && <p className="panel-note" role="status">正在生成当前标的的解读。</p>}
+      {state.kind === 'stale' && <p className="stock-feedback" role="alert">数据快照已更新。刷新数据后可重新生成解读。</p>}
+      {state.kind === 'error' && <p className="stock-feedback" role="alert">{state.message}</p>}
+      {state.kind === 'ready' && (
+        <div className="stock-brief-result" aria-live="polite">
+          {sections.map(([key, heading]) => state.brief[key].length > 0 && (
+            <section className="stock-brief-section" key={key}>
+              <h3>{heading}</h3>
+              <ul role="list">{state.brief[key].map((item, index) => (
+                <li key={index}>
+                  <p>{item.text}</p>
+                  <div className="stock-citations" aria-label="引用">
+                    {Array.from(new Set(item.evidenceIds), (id) => {
+                      const evidence = byEvidenceId.get(id);
+                      const article = evidence?.kind === 'news' ? byNewsId.get(evidence.newsId) : undefined;
+                      return <Citation key={id} evidence={evidence} article={article} onSelect={onSelectEvidence} />;
+                    })}
+                  </div>
+                </li>
+              ))}</ul>
+            </section>
+          ))}
+          {state.brief.limitations.length > 0 && (
+            <section className="stock-brief-section brief-limitations">
+              <h3>局限</h3>
+              <ul>{state.brief.limitations.map((text, index) => <li key={index}>{text}</li>)}</ul>
+            </section>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

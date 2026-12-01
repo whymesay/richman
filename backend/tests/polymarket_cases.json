@@ -1,0 +1,199 @@
+{
+  "fixtureVersion": 1,
+  "clock": {
+    "t0": "2026-12-01T12:00:00Z",
+    "afterQuoteTtl": "2026-12-01T12:00:31Z",
+    "afterQuoteRetry": "2026-12-01T12:01:02Z",
+    "settlementStart": "2026-12-02T12:00:00Z",
+    "afterResolutionTtl": "2026-12-02T12:01:01Z"
+  },
+  "markets": {
+    "station-a": {
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000101",
+      "eventSlug": "qa-observation-stations",
+      "marketSlug": "qa-station-a-above-100",
+      "question": "样例观测站 A 的指定时点读数会高于 100 吗？",
+      "outcomes": ["Yes", "No"],
+      "clobTokenIds": ["9007199254740993", "9007199254740992"],
+      "endDate": "2026-12-01T22:00:00Z",
+      "description": "本市场比较样例观测站 A 于 2026-12-01 16:00 America/New_York（21:00 UTC）的官方读数。读数严格大于 100 则为 Yes，恰好等于 100 或低于 100 则为 No。\n如该时点缺报，以当日 18:00 America/New_York 前的首条补发读数为准；仍缺报时两个 outcome 各兑付 0.50。备用读数来源 https://observatory.example/station-a/revisions",
+      "resolutionSource": "https://archive.example/station-a/official-2026-12-01",
+      "clarifications": ["临界值 100.0 属于 No；补发读数必须对应规则指定的观测时点。"]
+    },
+    "station-b": {
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000102",
+      "eventSlug": "qa-observation-stations",
+      "marketSlug": "qa-station-b-at-least-50",
+      "question": "样例观测站 B 的最终读数落在哪一档？",
+      "outcomes": ["Under 50", "50 or above"],
+      "positionIds": ["9007199254741001", "9007199254741000"],
+      "endDate": "2026-12-01T20:00:00Z",
+      "description": "样例测量中心公布的最终读数低于 50 时为 Under 50，读数等于或高于 50 时为 50 or above。",
+      "resolutionSource": "样例测量中心",
+      "clarifications": []
+    },
+    "non-binary": {
+      "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000103",
+      "eventSlug": "qa-observation-stations",
+      "marketSlug": "qa-observation-stations-three-outcomes",
+      "question": "样例观测站群的整体读数落在哪一档？",
+      "outcomes": ["Low", "Medium", "High"]
+    }
+  },
+  "cases": {
+    "L01": {
+      "input": { "list": ["station-b", "non-binary", "station-a"], "select": "station-b" },
+      "expected": {
+        "conditionIds": [
+          "0x0000000000000000000000000000000000000000000000000000000000000101",
+          "0x0000000000000000000000000000000000000000000000000000000000000102"
+        ],
+        "selectedConditionId": "0x0000000000000000000000000000000000000000000000000000000000000102",
+        "selectedQuestion": "样例观测站 B 的最终读数落在哪一档？",
+        "selectedOutcomes": ["Under 50", "50 or above"]
+      }
+    },
+    "P01": {
+      "market": "station-a",
+      "input": {
+        "books": [
+          { "assetId": "9007199254740992", "bid": "0.48", "ask": "0.56" },
+          { "assetId": "9007199254740993", "bid": "0.42", "ask": "0.52" }
+        ],
+        "lastTrades": { "9007199254740993": { "price": "0.81", "side": "BUY" } }
+      },
+      "expected": {
+        "outcomes": [
+          { "label": "Yes", "price": 0.47, "probabilityPercent": 47, "method": "midpoint", "spread": 0.10, "asOf": "2026-12-01T12:00:00Z" },
+          { "label": "No", "price": 0.52, "probabilityPercent": 52, "method": "midpoint", "spread": 0.08, "asOf": "2026-12-01T12:00:00Z" }
+        ]
+      }
+    },
+    "P02": {
+      "market": "station-b",
+      "input": {
+        "books": [
+          { "assetId": "9007199254741000", "bid": "0.61", "ask": "0.67" },
+          { "assetId": "9007199254741001", "bid": "0.31", "ask": "0.42" }
+        ],
+        "lastTrades": { "9007199254741001": { "price": "0.39", "side": "SELL" } }
+      },
+      "expected": {
+        "outcomes": [
+          { "label": "Under 50", "price": 0.39, "probabilityPercent": 39, "method": "last_trade", "spread": 0.11, "asOf": "2026-12-01T12:00:00Z", "tradeTimeShown": false },
+          { "label": "50 or above", "price": 0.64, "probabilityPercent": 64, "method": "midpoint", "spread": 0.06, "asOf": "2026-12-01T12:00:00Z" }
+        ]
+      }
+    },
+    "P03": {
+      "market": "station-a",
+      "input": {
+        "books": [
+          { "assetId": "9007199254740993", "bid": "0.31", "ask": "0.43" },
+          { "assetId": "9007199254740992", "bid": "0.54", "ask": null }
+        ],
+        "lastTrades": {
+          "9007199254740993": { "price": "0.5", "side": "" },
+          "9007199254740992": { "price": "0.55", "side": "SELL" }
+        }
+      },
+      "expected": {
+        "outcomes": [
+          { "label": "Yes", "price": null, "probabilityPercent": null, "method": "unavailable", "reason": "no_trade", "spread": 0.12 },
+          { "label": "No", "price": null, "probabilityPercent": null, "method": "unavailable", "reason": "one_sided", "spread": null }
+        ]
+      }
+    },
+    "P04": {
+      "market": "station-a",
+      "input": {
+        "books": [
+          { "assetId": "9007199254740993", "bid": "0.31", "ask": "0.43" },
+          { "assetId": "9007199254740992", "bid": "0.61", "ask": "0.67" }
+        ],
+        "lastTrades": { "9007199254740993": { "price": "0.50", "side": "BUY" } }
+      },
+      "expected": {
+        "outcomes": [
+          { "label": "Yes", "price": 0.50, "probabilityPercent": 50, "method": "last_trade", "spread": 0.12, "asOf": "2026-12-01T12:00:00Z", "tradeTimeShown": false },
+          { "label": "No", "price": 0.64, "probabilityPercent": 64, "method": "midpoint", "spread": 0.06, "asOf": "2026-12-01T12:00:00Z" }
+        ]
+      }
+    },
+    "P05": {
+      "market": "station-a",
+      "input": { "primeFrom": "P01", "failUpstream": "CLOB", "failure": "timeout", "at": "afterQuoteTtl", "recoverAt": "afterQuoteRetry" },
+      "expected": {
+        "warm": { "rulesAvailable": true, "freshQuoteShown": false },
+        "cold": { "rulesAvailable": true, "freshQuoteShown": false, "quoteUnavailableShown": true },
+        "recovered": { "rulesAvailable": true, "freshQuoteShown": true, "probabilityPercents": [47, 52], "asOf": "2026-12-01T12:01:02Z" }
+      }
+    },
+    "R01": {
+      "market": "station-a",
+      "input": { "clarificationsAvailable": true },
+      "expected": {
+        "rulesText": "本市场比较样例观测站 A 于 2026-12-01 16:00 America/New_York（21:00 UTC）的官方读数。读数严格大于 100 则为 Yes，恰好等于 100 或低于 100 则为 No。\n如该时点缺报，以当日 18:00 America/New_York 前的首条补发读数为准；仍缺报时两个 outcome 各兑付 0.50。备用读数来源 https://observatory.example/station-a/revisions",
+        "clarifications": ["临界值 100.0 属于 No；补发读数必须对应规则指定的观测时点。"],
+        "marketUrl": "https://polymarket.com/event/qa-observation-stations/qa-station-a-above-100",
+        "resolutionSourceUrls": ["https://archive.example/station-a/official-2026-12-01", "https://observatory.example/station-a/revisions"],
+        "marketEndUtc": "2026-12-01T22:00:00Z",
+        "ruleDeadlineUtc": "2026-12-01T21:00:00Z"
+      }
+    },
+    "R02": {
+      "market": "station-b",
+      "input": { "clarificationsAvailable": true },
+      "expected": {
+        "rulesText": "样例测量中心公布的最终读数低于 50 时为 Under 50，读数等于或高于 50 时为 50 or above。",
+        "clarifications": [],
+        "marketUrl": "https://polymarket.com/event/qa-observation-stations/qa-station-b-at-least-50",
+        "resolutionSourceName": "样例测量中心",
+        "resolutionSourceUrls": [],
+        "noDirectSourceLinkShown": true
+      }
+    },
+    "R03": {
+      "market": "station-a",
+      "input": { "marketOverrides": { "resolutionSource": "" }, "clarificationsAvailable": true },
+      "expected": {
+        "marketUrl": "https://polymarket.com/event/qa-observation-stations/qa-station-a-above-100",
+        "resolutionSourceUrls": ["https://observatory.example/station-a/revisions"]
+      }
+    },
+    "S01": {
+      "market": "station-a",
+      "input": { "tradingClosed": true, "resolutionSteps": ["pending", "disputed"], "startsAt": "settlementStart", "refreshAt": "afterResolutionTtl" },
+      "expected": {
+        "steps": [
+          { "tradingStatus": "closed", "resolutionStatus": "pending", "settlementResultShown": false },
+          { "tradingStatus": "closed", "resolutionStatus": "disputed", "settlementResultShown": false }
+        ]
+      }
+    },
+    "S02": {
+      "market": "station-b",
+      "input": { "tradingClosed": true, "historicalQuoteFrom": "P02", "resolution": { "oracle": "Chainlink", "status": "settled", "payouts": ["0", "1"] } },
+      "expected": {
+        "tradingStatus": "closed", "resolutionStatus": "settled", "settlementResultShown": true, "liveProbabilityLabelShown": false,
+        "winningOutcome": "50 or above"
+      }
+    },
+    "S03": {
+      "market": "station-a",
+      "input": { "tradingClosed": true, "historicalQuoteFrom": "P01", "resolution": { "oracle": "UMA", "status": "settled", "payouts": ["0.5", "0.5"], "price": "1" } },
+      "expected": {
+        "tradingStatus": "closed", "resolutionStatus": "settled", "settlementResultShown": true, "liveProbabilityLabelShown": false,
+        "payouts": [{ "label": "Yes", "fraction": 0.5 }, { "label": "No", "fraction": 0.5 }], "singleWinnerShown": false
+      }
+    },
+    "S04": {
+      "market": "station-a",
+      "input": { "tradingClosed": true, "historicalQuoteFrom": "P01", "legacyPriceMappingVerified": false, "resolution": { "oracle": "UMA", "status": "settled", "price": "1" } },
+      "expected": {
+        "tradingStatus": "closed", "resolutionStatus": "settled", "settlementResultShown": false, "liveProbabilityLabelShown": false,
+        "payouts": null, "resultUnavailableShown": true
+      }
+    }
+  }
+}

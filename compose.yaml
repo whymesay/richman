@@ -1,0 +1,29 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      MASSIVE_API_KEY: ${MASSIVE_API_KEY:-}
+      RICHMAN_CRYPTO_SOURCES: ${RICHMAN_CRYPTO_SOURCES:-}
+      RICHMAN_POLYMARKET_MODE: ${RICHMAN_POLYMARKET_MODE:-demo}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      RICHMAN_MASSIVE_CACHE: /var/cache/richman/massive-stocks.sqlite3
+    volumes:
+      - massive-cache:/var/cache/richman
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend:
+        condition: service_started
+        restart: true
+    ports:
+      - "127.0.0.1:${RICHMAN_PORT:-5173}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/api/v1/instruments"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  massive-cache:

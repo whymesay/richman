@@ -28,6 +28,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/instruments
 | `RICHMAN_POLYMARKET_ALERTS_DB` | 通知去重库，容器内默认 `/var/cache/richman/polymarket-alerts.sqlite3`。自定义时使用 `/var/cache/richman/` 下的绝对路径以保留去重状态。 |
 | `OPENAI_API_KEY` | 启用云端解读。 |
 | `OPENAI_MODEL` | 云端解读模型，默认 `gpt-4.1-mini`。 |
+| `RICHMAN_BRIEF_NOTIFICATION_URLS` | 解读完成后推送到以空白分隔的 Apprise 地址，默认空值。 |
 
 `docker compose down` 停止服务。Massive 的 SQLite 缓存和 Polymarket 通知去重库默认保存在 `massive-cache` 命名卷中，停止或重建容器后仍会保留。
 
@@ -39,7 +40,8 @@ curl -fsS http://127.0.0.1:5173/api/v1/instruments
 python3.13 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
 env -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES -u OPENAI_API_KEY \
-  RICHMAN_POLYMARKET_MODE=demo .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+  -u RICHMAN_BRIEF_NOTIFICATION_URLS RICHMAN_POLYMARKET_MODE=demo \
+  .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
 另开一个终端，在仓库根目录使用 Node.js 22.12 或更新版本启动界面。
@@ -70,6 +72,22 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
   -H 'Content-Type: application/json' \
   --data "{\"snapshotId\":\"$richman_snapshot_id\"}"
 ```
+
+## 解读完成通知
+
+后端通过 Apprise 直接向渠道推送。部署成本是一项 Python 依赖和到目标服务的 HTTPS 出站访问。将目标地址写入本机 `.env`（Compose）或后端进程环境（直接启动），多个地址以空格分隔。地址包含凭据，应通过私有配置管理。 [Apprise](https://github.com/caronc/apprise)
+
+| 渠道 | Apprise 地址 | 渠道侧准备 |
+| --- | --- | --- |
+| Telegram | `tgram://BOT_TOKEN/CHAT_ID` | 用 BotFather 创建机器人。私聊先向机器人发送 `/start`，群聊或频道需加入机器人并授予发消息权限。 [Telegram 配置](https://appriseit.com/services/telegram/) |
+| 飞书 | `feishu://WEBHOOK_TOKEN` | 在目标群添加自定义机器人，取 webhook 最后一段作为 token。可在机器人设置中使用关键词 `Richman` 或后端出口 IP 白名单。若强制验签，可另接支持签名的 Shoutrrr 发送组件。 [飞书配置](https://open.feishu.cn/document/ukTMukTMukTM/ucTM5YjL3ETO24yNxkjN) · [Shoutrrr](https://shoutrrr.nickfedor.com/v0.23.0/services/chat/lark/) |
+| Discord | `discord://WEBHOOK_ID/WEBHOOK_TOKEN` | 用具备管理 Webhook 权限的账号在目标频道创建 Webhook，取地址最后两段。 [Discord 配置](https://appriseit.com/services/discord/) |
+
+```dotenv
+RICHMAN_BRIEF_NOTIFICATION_URLS='tgram://BOT_TOKEN/CHAT_ID feishu://WEBHOOK_TOKEN discord://WEBHOOK_ID/WEBHOOK_TOKEN'
+```
+
+替换为测试目标的实际地址并重启后端。在 AAPL 点击「生成解读」，也可调用上面的 `POST /api/v1/instruments/XNAS:AAPL/brief`。启用后，每次成功生成解读都会触发通知。接口先返回解读，后台随后尝试发送标的 ID 和完成状态，并在服务端日志记录各渠道结果。试发时到目标会话核对内容。进程中断时待发通知可能丢失。清空变量并重启即可关闭。
 
 ## Massive 美股行情和新闻
 

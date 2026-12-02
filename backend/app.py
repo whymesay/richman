@@ -1,7 +1,8 @@
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from apprise import Apprise
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
 
@@ -11,6 +12,7 @@ from .demo import DemoUsEquityProvider, demo_brief
 from .market import MarketDataProvider, overview_for
 from .massive_stocks import MassiveUsEquityProvider
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, Overview
+from .notifications import brief_notifier_from_env, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
 
 
@@ -23,6 +25,7 @@ def create_app(
     interpret: BriefInterpreter | None = None,
     *,
     crypto_provider: MarketDataProvider | None = None,
+    brief_notifier: Apprise | None = None,
 ) -> FastAPI:
     app = FastAPI(
         lifespan=prediction_lifespan,
@@ -63,7 +66,7 @@ def create_app(
             503: {"model": ApiError, "description": "Interpreter unavailable (brief_unavailable)."},
         },
     )
-    def create_brief(id: str, request: BriefRequest) -> Brief:
+    def create_brief(id: str, request: BriefRequest, background_tasks: BackgroundTasks) -> Brief:
         overview = current_overview(id)
         if request.snapshotId != overview.snapshotId:
             raise HTTPException(status_code=409, detail="snapshot_changed")
@@ -79,7 +82,10 @@ def create_app(
         for item in (*content.observations, *content.risks, *content.nextChecks):
             if not evidence_ids.issuperset(item.evidenceIds):
                 raise HTTPException(status_code=502, detail="invalid_evidence")
-        return Brief(snapshotId=overview.snapshotId, **content.model_dump())
+        brief = Brief(snapshotId=overview.snapshotId, **content.model_dump())
+        if brief_notifier is not None:
+            background_tasks.add_task(notify_brief, brief_notifier, overview.instrument.id)
+        return brief
 
     @app.get(
         "/api/v1/demo/news/{news_id}", tags=["Demo"], summary="Read a synthetic news article",
@@ -97,4 +103,8 @@ def create_app(
     return app
 
 
-app = create_app(provider=MassiveUsEquityProvider.from_env(), crypto_provider=CryptoMarketProvider.from_env())
+app = create_app(
+    provider=MassiveUsEquityProvider.from_env(),
+    crypto_provider=CryptoMarketProvider.from_env(),
+    brief_notifier=brief_notifier_from_env(),
+)

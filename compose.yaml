@@ -9,6 +9,7 @@ services:
       RICHMAN_POLYMARKET_ALERTS_DB: ${RICHMAN_POLYMARKET_ALERTS_DB:-/var/cache/richman/polymarket-alerts.sqlite3}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
+      RICHMAN_BRIEF_NOTIFICATION_URLS: ${RICHMAN_BRIEF_NOTIFICATION_URLS:-}
       RICHMAN_MASSIVE_CACHE: /var/cache/richman/massive-stocks.sqlite3
     volumes:
       - massive-cache:/var/cache/richman

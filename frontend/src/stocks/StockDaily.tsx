@@ -295,12 +295,15 @@ function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
   );
 }
 
-export function StockQuote({ instrument, marketMeta, quoteCurrency, reading, values, action }: {
+type CitationReturn = { targetId: string; button: ReactNode } | null;
+
+export function StockQuote({ instrument, marketMeta, quoteCurrency, reading, values, citationReturn, action }: {
   instrument: Instrument;
   marketMeta: SourceMeta;
   quoteCurrency: string;
   reading: DailyBar | undefined;
   values: DailyIndicators | undefined;
+  citationReturn: CitationReturn;
   action: ReactNode;
 }) {
   const change = values?.dayChangePct ?? 0;
@@ -310,17 +313,20 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, reading, val
       <div className="stock-hero">
         <StockIdentity instrument={instrument} marketMeta={marketMeta} quoteCurrency={quoteCurrency} />
         {reading && (
-          <dl className="stock-metrics" aria-label={`${reading.sessionDate} 指标`}>
-            <div className="stock-close">
-              <dt>收盘价</dt><dd>{formatPrice(reading.close)} <span>{quoteCurrency}</span></dd>
-            </div>
-            <div id={indicatorTarget('dayChangePct')} tabIndex={-1}>
-              <dt>{metricLabels.dayChangePct}</dt>
-              <dd className={change > 0 ? 'change-up' : change < 0 ? 'change-down' : undefined}>{formatChange(values?.dayChangePct)}</dd>
-            </div>
-            <div id={indicatorTarget('sma20')} tabIndex={-1}><dt>{metricLabels.sma20}</dt><dd>{formatPrice(values?.sma20)}</dd></div>
-            <div id={indicatorTarget('sma50')} tabIndex={-1}><dt>{metricLabels.sma50}</dt><dd>{formatPrice(values?.sma50)}</dd></div>
-          </dl>
+          <div className="stock-quote-metrics">
+            <dl className="stock-metrics" aria-label={`${reading.sessionDate} 指标`}>
+              <div className="stock-close">
+                <dt>收盘价</dt><dd>{formatPrice(reading.close)} <span>{quoteCurrency}</span></dd>
+              </div>
+              <div id={indicatorTarget('dayChangePct')} tabIndex={-1}>
+                <dt>{metricLabels.dayChangePct}</dt>
+                <dd className={change > 0 ? 'change-up' : change < 0 ? 'change-down' : undefined}>{formatChange(values?.dayChangePct)}</dd>
+              </div>
+              <div id={indicatorTarget('sma20')} tabIndex={-1}><dt>{metricLabels.sma20}</dt><dd>{formatPrice(values?.sma20)}</dd></div>
+              <div id={indicatorTarget('sma50')} tabIndex={-1}><dt>{metricLabels.sma50}</dt><dd>{formatPrice(values?.sma50)}</dd></div>
+            </dl>
+            {citationReturn && dailyMetrics.some(([metric]) => indicatorTarget(metric) === citationReturn.targetId) && citationReturn.button}
+          </div>
         )}
         {action}
       </div>
@@ -332,7 +338,7 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, reading, val
   );
 }
 
-export function StockDaily({ bars, indicators, instrument, marketMeta, quoteCurrency, view, selectedBar, reading, onSelectRange, onSelectDate, onHover }: {
+export function StockDaily({ bars, indicators, instrument, marketMeta, quoteCurrency, view, selectedBar, reading, citationReturn, onSelectRange, onSelectDate, onHover }: {
   bars: DailyBar[];
   indicators: Map<string, DailyIndicators>;
   instrument: Instrument;
@@ -341,6 +347,7 @@ export function StockDaily({ bars, indicators, instrument, marketMeta, quoteCurr
   view: DailyView;
   selectedBar: DailyBar | undefined;
   reading: DailyBar | undefined;
+  citationReturn: CitationReturn;
   onSelectRange: (range: ChartRange) => void;
   onSelectDate: (date: string) => void;
   onHover: (date: string | null) => void;
@@ -408,6 +415,8 @@ export function StockDaily({ bars, indicators, instrument, marketMeta, quoteCurr
               ))}
             </dl>
           )}
+          {citationReturn && (citationReturn.targetId === barTarget ||
+            (equity && equityMetrics.some(([metric]) => indicatorTarget(metric) === citationReturn.targetId))) && citationReturn.button}
           {equity && (reading.volume == null || values?.sma20 == null || values?.sma50 == null
             || equityMetrics.some(([metric]) => values?.[metric] == null)) && (
             <p className="stock-metric-note">— 表示上游数据缺失、连续交易日不足或量比基准为零。</p>

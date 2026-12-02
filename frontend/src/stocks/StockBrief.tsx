@@ -16,17 +16,21 @@ const sections = [['observations', '观察'], ['risks', '风险'], ['nextChecks'
 function Citation({ evidence, article, onSelect }: {
   evidence: Evidence | undefined;
   article: StockNews | undefined;
-  onSelect: (evidence: PriceEvidence) => void;
+  onSelect: (evidence: PriceEvidence, source: HTMLButtonElement) => void;
 }) {
   if (evidence?.kind === 'bar' || evidence?.kind === 'indicator') {
     const label = evidence.kind === 'bar' ? '日 K' : metricLabels[evidence.metric];
-    return <button type="button" className="stock-citation" onClick={() => onSelect(evidence)}>{label} · {evidence.sessionDate}</button>;
+    return (
+      <button type="button" className="stock-citation" onClick={(event) => onSelect(evidence, event.currentTarget)}>
+        {label} · {evidence.sessionDate}
+      </button>
+    );
   }
 
   const href = article ? newsHref(article) : null;
   return href && article ? (
-    <a className="stock-citation" href={href} target="_blank" rel="noreferrer" aria-label={`新闻原文 · ${article.title}`}>
-      新闻原文 <span aria-hidden="true">↗</span>
+    <a className="stock-citation" href={href} target="_blank" rel="noreferrer" aria-label={`新闻原文 · ${article.publisher} · ${article.title}`}>
+      <span>新闻原文 · {article.publisher}</span> <span aria-hidden="true">↗</span>
     </a>
   ) : <span className="stock-citation citation-missing">引用暂不可用</span>;
 }
@@ -77,14 +81,15 @@ export function useStockBrief(overview: Overview, switching: boolean) {
   return { state, generate, refresh, refreshing };
 }
 
-export function StockBrief({ overview, state, switching, refreshing, onGenerate, onRefresh, onSelectEvidence }: {
+export function StockBrief({ overview, state, switching, refreshing, refreshed, onGenerate, onRefresh, onSelectEvidence }: {
   overview: Overview;
   state: BriefState;
   switching: boolean;
   refreshing: boolean;
+  refreshed: boolean;
   onGenerate: () => void;
   onRefresh: () => void;
-  onSelectEvidence: (evidence: PriceEvidence) => void;
+  onSelectEvidence: (evidence: PriceEvidence, source: HTMLButtonElement) => void;
 }) {
   const byEvidenceId = new Map(overview.evidence.map((evidence) => [evidence.id, evidence]));
   const byNewsId = new Map(overview.news.map((article) => [article.id, article]));
@@ -92,7 +97,14 @@ export function StockBrief({ overview, state, switching, refreshing, onGenerate,
   return (
     <div className="panel stock-brief">
       {state.kind === 'idle' && (
-        <p className="panel-note">{switching ? '所选标的行情加载后可生成解读。' : '基于当前快照生成观察、风险和下一步核查建议。'}</p>
+        <div className="stock-brief-recovery">
+          <p className="panel-note" role="status">
+            {switching ? '所选标的行情加载后可生成解读。' : refreshed ? '数据已刷新，可以重新生成解读。' : '基于当前快照生成观察、风险和下一步核查建议。'}
+          </p>
+          <button className="secondary-button" type="button" disabled={switching || refreshing} onClick={onGenerate}>
+            {refreshed ? '重新生成解读' : '生成解读'}
+          </button>
+        </div>
       )}
       {state.kind === 'loading' && <p className="panel-note" role="status">正在生成当前标的的解读。</p>}
       {state.kind === 'stale' && (

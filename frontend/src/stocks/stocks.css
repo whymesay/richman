@@ -48,7 +48,8 @@
 .stock-name { color: var(--muted); font: 400 1.08rem/1.2 var(--heading-font); overflow-wrap: anywhere; }
 .stock-identity p { margin-top: 3px; color: var(--muted); font-size: 0.8rem; }
 
-.stock-metrics { grid-area: metrics; display: grid; grid-template-columns: minmax(0, 1.75fr) repeat(3, minmax(0, 1fr)); align-items: end; }
+.stock-quote-metrics { grid-area: metrics; min-width: 0; }
+.stock-metrics { display: grid; grid-template-columns: minmax(0, 1.75fr) repeat(3, minmax(0, 1fr)); align-items: end; }
 .stock-metrics > div { container-type: inline-size; min-width: 0; padding-inline: 13px 5px; border-inline-start: 1px solid var(--border); }
 .stock-metrics dt, .stock-extra-metrics dt, .stock-daily-reading dt { color: var(--muted); font-size: 0.78rem; }
 .stock-metrics dd {
@@ -214,6 +215,7 @@
   align-items: center;
   gap: 5px;
   min-height: 36px;
+  max-width: 100%;
   padding: 4px 8px;
   border: 1px solid var(--control-border);
   border-radius: 2px;
@@ -224,6 +226,7 @@
   text-decoration: none;
 }
 .stock-citation:hover { background: var(--accent-soft); }
+.stock-citation-return { margin-block-start: 8px; }
 .citation-missing, .brief-limitations li { color: var(--muted); }
 
 @media (max-width: 880px) {

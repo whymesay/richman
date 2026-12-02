@@ -21,13 +21,17 @@ curl -fsS http://127.0.0.1:5173/api/v1/instruments
 | 变量 | 用途 |
 | --- | --- |
 | `RICHMAN_PORT` | 宿主机本地访问端口，默认 `5173`。 |
+| `APCA_API_KEY_ID`、`APCA_API_SECRET_KEY` | 同时填写以启用 Alpaca Basic 美股日线。 |
 | `MASSIVE_API_KEY` | 启用 Massive 美股源。 |
 | `RICHMAN_CRYPTO_SOURCES` | 逗号分隔的加密货币行情源，配置值见下文。 |
 | `RICHMAN_POLYMARKET_MODE` | 默认 `demo`，启用官方公共 API 时设为 `live`。 |
+| `RICHMAN_POLYMARKET_WEBHOOK_URL` | `live` 模式的机会通知地址，留空时不发送。 |
+| `RICHMAN_POLYMARKET_ALERTS_DB` | 通知去重库，容器内默认 `/var/cache/richman/polymarket-alerts.sqlite3`。自定义时使用 `/var/cache/richman/` 下的绝对路径以保留去重状态。 |
 | `OPENAI_API_KEY` | 启用云端解读。 |
 | `OPENAI_MODEL` | 云端解读模型，默认 `gpt-4.1-mini`。 |
+| `RICHMAN_BRIEF_NOTIFICATION_URLS` | 解读完成后推送到以空白分隔的 Apprise 地址，默认空值。 |
 
-`docker compose down` 停止服务。Massive 的 SQLite 缓存保存在 `massive-cache` 命名卷中，停止或重建容器后仍会保留。
+`docker compose down` 停止服务。Massive 的 SQLite 缓存和 Polymarket 通知去重库默认保存在 `massive-cache` 命名卷中，停止或重建容器后仍会保留。
 
 ## 本地联调
 
@@ -36,8 +40,9 @@ curl -fsS http://127.0.0.1:5173/api/v1/instruments
 ```sh
 python3.13 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
-env -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES -u OPENAI_API_KEY \
-  RICHMAN_POLYMARKET_MODE=demo .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+env -u APCA_API_KEY_ID -u APCA_API_SECRET_KEY -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
+  -u OPENAI_API_KEY -u RICHMAN_BRIEF_NOTIFICATION_URLS RICHMAN_POLYMARKET_MODE=demo \
+  .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
 另开一个终端，在仓库根目录使用 Node.js 22.12 或更新版本启动界面。
@@ -69,9 +74,38 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
   --data "{\"snapshotId\":\"$richman_snapshot_id\"}"
 ```
 
-## Massive 美股行情和新闻
+## 解读完成通知
 
-安装依赖后，将账号持有人的 Stocks Basic Key 配置到后端进程环境的 `MASSIVE_API_KEY`。在仓库根目录直接启动服务以读取已配置的环境变量。无 Key 时使用自造美股样例。
+后端通过 Apprise 直接向渠道推送。部署成本是一项 Python 依赖和到目标服务的 HTTPS 出站访问。将目标地址写入本机 `.env`（Compose）或后端进程环境（直接启动），多个地址以空格分隔。地址包含凭据，应通过私有配置管理。 [Apprise](https://github.com/caronc/apprise)
+
+| 渠道 | Apprise 地址 | 渠道侧准备 |
+| --- | --- | --- |
+| Telegram | `tgram://BOT_TOKEN/CHAT_ID` | 用 BotFather 创建机器人。私聊先向机器人发送 `/start`，群聊或频道需加入机器人并授予发消息权限。 [Telegram 配置](https://appriseit.com/services/telegram/) |
+| 飞书 | `feishu://WEBHOOK_TOKEN` | 在目标群添加自定义机器人，取 webhook 最后一段作为 token。可在机器人设置中使用关键词 `Richman` 或后端出口 IP 白名单。若强制验签，可另接支持签名的 Shoutrrr 发送组件。 [飞书配置](https://open.feishu.cn/document/ukTMukTMukTM/ucTM5YjL3ETO24yNxkjN) · [Shoutrrr](https://shoutrrr.nickfedor.com/v0.23.0/services/chat/lark/) |
+| Discord | `discord://WEBHOOK_ID/WEBHOOK_TOKEN` | 用具备管理 Webhook 权限的账号在目标频道创建 Webhook，取地址最后两段。 [Discord 配置](https://appriseit.com/services/discord/) |
+
+```dotenv
+RICHMAN_BRIEF_NOTIFICATION_URLS='tgram://BOT_TOKEN/CHAT_ID feishu://WEBHOOK_TOKEN discord://WEBHOOK_ID/WEBHOOK_TOKEN'
+```
+
+替换为测试目标的实际地址并重启后端。在 AAPL 点击「生成解读」，也可调用上面的 `POST /api/v1/instruments/XNAS:AAPL/brief`。启用后，每次成功生成解读都会触发通知。接口先返回解读，后台随后尝试发送标的 ID 和完成状态，并在服务端日志记录各渠道结果。试发时到目标会话核对内容。进程中断时待发通知可能丢失。清空变量并重启即可关闭。
+
+## 美股行情来源
+
+美股概览使用拆股调整的日线计算量价指标。为 252 根日线补齐 SMA50 需要覆盖截至纽约时间当天之前最近的 301 个交易日。
+
+| 日线顺序 | 来源 | 配置和覆盖 |
+| --- | --- | --- |
+| 首选 | [Alpaca Basic](https://docs.alpaca.markets/docs/market-data-faq#historical-data) | 免费的历史 SIP 日线覆盖全美交易所，查询截止时点须早于最近 15 分钟。设置 `APCA_API_KEY_ID` 和 `APCA_API_SECRET_KEY`。 |
+| 备选 | [Massive Stocks Basic](https://massive.com/docs/rest/stocks/aggregates/custom-bars) | 免费层提供两年日末历史。设置 `MASSIVE_API_KEY`，也可使用已有的 Stocks 订阅。 |
+
+优先读取 Alpaca。日线覆盖不足、限流或请求失败时，按需查询已启用的 Massive 日线。若两边数据都不完整，优先使用截至交易日较近的来源，同一交易日则优先使用历史更长的来源，其次按表中顺序。日 K 和指标使用同一来源，由 `marketMeta.source` 标明。历史不足的指标返回 `null`。两家都未启用时使用自造样例。
+
+Alpaca 日线缓存在服务进程内。完整历史在下一个可用交易日前复用，收到 `429` 后按上游限流头暂停请求。配置 Massive 时，新闻独立从 Massive 读取，即使日线使用 Alpaca。仅配置 Alpaca 时新闻显示暂不可用。
+
+### Massive 日线和新闻
+
+安装依赖后，在仓库根目录直接启动服务以读取已配置的环境变量。
 
 ```sh
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
@@ -81,19 +115,19 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
 
 SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHMAN_MASSIVE_CACHE` 设置单独的本机文件。上游返回 `401` 会清除该账号缓存，`403` 会清除被拒绝的数据缓存。更换 Key 时清除旧数据。订阅到期时，停止服务并移除对应的本机缓存文件。
 
-本机验收可分别读取 `GET /api/v1/instruments/XNAS:AAPL/overview` 和 `GET /api/v1/instruments/XNYS:IBM/overview`。冷缓存下两次请求间隔至少一分钟。核对 `marketMeta.source` 与 `newsMeta.source` 为 `massive`、最后一个 `sessionDate` 为最近可用美东交易日、新闻包含原发行方和原文链接。重新打开同一标的应复用有效缓存。实际 Key 和真实响应留在账号持有人本机。
+本机验收可分别读取 `GET /api/v1/instruments/XNAS:AAPL/overview` 和 `GET /api/v1/instruments/XNYS:IBM/overview`。仅启用 Massive 时，冷缓存下两次请求间隔至少一分钟，并核对 `marketMeta.source` 与 `newsMeta.source` 都为 `massive`。两家同时启用且 Alpaca 历史覆盖完整时，应显示 `marketMeta.source=alpaca` 和 `newsMeta.source=massive`。最后一个 `sessionDate` 应为最近可用美东交易日，新闻应包含原发行方和原文链接。重新打开同一标的应复用有效缓存。实际 Key 和真实响应留在账号持有人本机。
 
 ### 美股技术指标
 
 详情页按同一交易日对齐价格、成交量、指标和解读引用。Massive 日线按美东交易日聚合，价格和成交量使用该接口的拆股调整口径。成交量单位为股，可含小数。价格收益率不含股息。 [日线接口](https://massive.com/docs/rest/stocks/aggregates/custom-bars) · [成交量口径](https://massive.com/knowledge-base/article/why-does-volume-return-as-a-decimal-value-from-the-aggregates-endpoint)
 
-启用 Massive 时，SMA20、SMA50 和 RSI(14) 使用 Stocks Basic 已包含的日线指标 API，参数为拆股调整和收盘价。冷缓存下，单个标的通常需要 5 次请求，先取实际日 K 和新闻，再取三项上游指标。 [Massive 指标覆盖与补值说明](https://massive.com/blog/new-technical-indicators-apis)
+使用 Alpaca 日线时，所有量价指标都从该来源的日线计算。使用 Massive 日线时，SMA20、SMA50 和 RSI(14) 取自 Stocks Basic 已包含的日线指标 API，参数为拆股调整和收盘价。冷缓存下，单个标的通常需要 5 次 Massive 请求，先取实际日 K 和新闻，再取三项上游指标。 [Massive 指标覆盖与补值说明](https://massive.com/blog/new-technical-indicators-apis)
 
 | 字段 | 口径 |
 | --- | --- |
 | `volumeAvg20` | 此前连续 20 个交易日的成交量算术平均，窗口截止于当日前一交易日。 |
 | `relativeVolume20` | 当日成交量除以前 20 日均量，以倍数表示。 |
-| `rsi14` | Massive 行情使用上游 14 日 RSI，起算与平滑以供应商的结果为准。本地样例用 14 次收盘变动的均值起算，随后用 Wilder 平滑，全平为 50。 |
+| `rsi14` | Massive 行情使用上游 14 日 RSI，起算与平滑以供应商的结果为准。Alpaca 行情和本地样例用 14 次收盘变动的均值起算，随后用 Wilder 平滑，全平为 50。 |
 | `atr14` | 真实波幅取当日高低差和最高价、最低价各自距昨收的绝对差的最大值。取最初 14 个真实波幅的均值，随后用 Wilder 平滑，单位与报价相同。 |
 
 本地 Wilder 平滑按 `(上期值 × 13 + 当期值) ÷ 14` 更新。RSI 和 ATR 至少需要 15 根连续日线。缺失交易日或不完整日 K 会重启计算窗口，周末和休市日自然跳过。由于 Massive 会前值填充，均线和 RSI 只展示达到最小连续日线要求、且与行情日期匹配的上游值。上游 RSI 的平滑历史可能包含更早的缺口。缺失的上游指标返回 `null`。单日缺成交量时仍显示价格，量比为 `null`，此前 20 日完整时仍可显示基准均量。当日零量且基准大于零时量比为 0，基准为零时量比为 `null`。页面以 `—` 表示空值。过期缓存的结果保留数据截止时间和来源状态。
@@ -126,12 +160,20 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 
 默认使用 `RICHMAN_POLYMARKET_MODE=demo`。在目标运行地确认官方公共 API 的可用性与用途许可后，可将该变量设为 `live`，再直接启动后端服务。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
 
+### 新事件机会通知
+
+在实时模式下设置 `RICHMAN_POLYMARKET_WEBHOOK_URL` 为获准接收行情摘要的 HTTP(S) Webhook，再启动后端。服务启动时扫描一次，每轮结束 60 秒后再次检查，按创建时间翻页覆盖最近一小时内仍开放的事件。
+
+同一二元市场的两种结果各买至少 10 份，同时满足盘口的最小订单份数和每边 1 美元的最低买入额。按两边的卖盘逐档计算买入成本和市场适用的 taker 手续费。只有两边都能买足，且每对 1 美元的兑付扣除成本和手续费后仍为正，才发送通知。超过两分钟的盘口、未知费率及不支持的费率曲线会被跳过。
+
+Webhook 接收 JSON，包含事件链接、子市场条件 ID、每边成交均价和最差报价、预计总手续费及净收益。首次成功通知后，同一事件 ID 在并发或重启后仍会跳过。去重状态默认保存在 `~/.cache/richman/polymarket-alerts.sqlite3`，可通过 `RICHMAN_POLYMARKET_ALERTS_DB` 指定本机文件。多个后端进程需共享同一文件。接收端可用 `Idempotency-Key` 对超时或进程中断后的重试去重。盘口随时会变化，估算仅计入交易手续费。
+
 ## 云端解读
 
 账号持有人在本机后端进程环境设置 `OPENAI_API_KEY` 后，可用下面的命令启动服务进行自造证据验收。`OPENAI_MODEL` 默认为 `gpt-4.1-mini`，可换成支持 Responses API 结构化输出的模型。无 OpenAI Key 时，解读使用本地规则。
 
 ```sh
-env -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
+env -u APCA_API_KEY_ID -u APCA_API_SECRET_KEY -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
   RICHMAN_POLYMARKET_MODE=demo .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 

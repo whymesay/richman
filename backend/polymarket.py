@@ -17,6 +17,7 @@ from polymarket import AsyncPublicClient, Resolution
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from .models import ApiError, UtcDatetime
+from .polymarket_alerts import watch_opportunities
 from .polymarket_source import DemoPolymarket, PredictionSource, PublicPolymarket, UpstreamUnavailable
 
 
@@ -279,8 +280,10 @@ async def prediction_lifespan(app: FastAPI):
         yield
     elif mode == "live":
         async with AsyncPublicClient() as sdk, httpx.AsyncClient(base_url="https://gamma-api.polymarket.com", timeout=5) as gamma:
-            app.state.prediction_markets = PredictionMarkets(PublicPolymarket(gamma, sdk))
-            yield
+            source = PublicPolymarket(gamma, sdk)
+            app.state.prediction_markets = PredictionMarkets(source)
+            async with watch_opportunities(source):
+                yield
     else:
         raise ValueError("RICHMAN_POLYMARKET_MODE must be demo or live")
 

@@ -1,10 +1,11 @@
 import asyncio
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Awaitable, Literal, Protocol
 
 import httpx
-from polymarket import AsyncPublicClient, PolymarketError, Resolution
+from polymarket import AsyncPublicClient, Event, OrderBook, PolymarketError, Resolution
 
 
 class UpstreamUnavailable(Exception):
@@ -61,6 +62,13 @@ class PublicPolymarket:
         except (PolymarketError, TimeoutError) as error:
             raise UpstreamUnavailable from error
 
+    async def events_by_creation(self) -> AsyncIterator[Event]:
+        events = self.client.list_events(
+            order="createdAt", ascending=False, version=("v1", "v2"), page_size=100,
+        ).iter_items()
+        while (event := await self._sdk(anext(events, None))) is not None:
+            yield event
+
     async def clarifications(self, market_id: str) -> list[str]:
         notes = []
         pages = self.client.list_market_clarifications(market_ids=market_id, page_size=100)
@@ -86,6 +94,9 @@ class PublicPolymarket:
             bid=max((level.price for level in result.bids if level.size > 0), default=None),
             ask=min((level.price for level in result.asks if level.size > 0), default=None),
         )
+
+    async def order_books(self, asset_ids: tuple[str, str]) -> tuple[OrderBook, ...]:
+        return await self._sdk(self.client.get_order_books(asset_ids=asset_ids))
 
     async def last_trade(self, asset_id: str) -> Decimal | None:
         trade = await self._sdk(self.client.get_last_trade_price(asset_id=asset_id))

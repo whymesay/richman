@@ -11,20 +11,22 @@ import {
 
 function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
   const method = outcome.method ?? 'unavailable';
-  const probability = method === 'unavailable' ? null : formatPercent(outcome.impliedProbability);
+  const ratio = method === 'unavailable' ? null : outcome.impliedProbability ?? null;
+  const probability = formatPercent(ratio);
 
   return (
     <div className="outcome-card">
       <h3>{outcome.label}</h3>
-      {probability === null ? (
+      {probability === null || ratio === null ? (
         <>
           <p className="outcome-value outcome-empty">暂无报价</p>
-          <p className="outcome-context">{outcome.reason ? quoteReasonLabels[outcome.reason] : '数据源未提供有效报价。'}</p>
+          <p className="outcome-context missing-reason">{outcome.reason ? quoteReasonLabels[outcome.reason] : '数据源未提供有效报价。'}</p>
         </>
       ) : (
         <>
           <p className="outcome-value">{probability}</p>
           <p className="outcome-context">{quoteMethodLabels[method]}</p>
+          <span className="quote-meter" aria-hidden="true"><span style={{ width: `${ratio * 100}%` }} /></span>
         </>
       )}
     </div>
@@ -51,7 +53,7 @@ function ProbabilityPanel({ market }: { market: MarketDetail }) {
                 <div><dt>采集时间</dt><dd><MarketTime value={asOf ?? null} /></dd></div>
               </dl>
             </div>
-          ))
+          ))}
         </div>
       </details>
     </section>

@@ -5,8 +5,9 @@ from datetime import date, datetime, timedelta
 from hashlib import sha256
 from statistics import fmean
 from typing import Literal, Protocol
+from zoneinfo import ZoneInfo
 
-from exchange_calendars import get_calendar
+from exchange_calendars import ExchangeCalendar, get_calendar
 
 from .models import (
     BarEvidence,
@@ -26,6 +27,7 @@ from .models import (
 
 DISPLAY_SESSIONS = 252
 HISTORY_SESSIONS = DISPLAY_SESSIONS + 49
+NEW_YORK = ZoneInfo("America/New_York")
 NEWS_WINDOW = timedelta(days=7)
 NEWS_LIMIT = 20
 INDICATORS: tuple[IndicatorName, ...] = ("dayChangePct", "sma20", "sma50", "volumeAvg20", "relativeVolume20", "rsi14", "atr14")
@@ -49,6 +51,11 @@ US_EQUITY_INSTRUMENTS = tuple(
         ("XNYS", "KO", "Coca-Cola"),
     )
 )
+
+
+def last_completed_equity_session(calendar: ExchangeCalendar, now: datetime) -> date:
+    prior_day = now.astimezone(NEW_YORK).date() - timedelta(days=1)
+    return calendar.date_to_session(prior_day.isoformat(), direction="previous").date()
 
 
 @dataclass(frozen=True)

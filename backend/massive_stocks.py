@@ -7,15 +7,14 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 from typing import Self
-from zoneinfo import ZoneInfo
 
 from exchange_calendars import get_calendar
 from pydantic import ValidationError
 from urllib3.exceptions import HTTPError
 
 from .market import (
-    DISPLAY_SESSIONS, HISTORY_SESSIONS, NEWS_WINDOW, US_EQUITY_INSTRUMENTS, WILDER_PERIOD,
-    MarketData, ProviderIndicator, ProviderIndicators, latest_news,
+    DISPLAY_SESSIONS, HISTORY_SESSIONS, NEW_YORK, NEWS_WINDOW, US_EQUITY_INSTRUMENTS, WILDER_PERIOD,
+    MarketData, ProviderIndicator, ProviderIndicators, last_completed_equity_session, latest_news,
 )
 from .massive_client import REQUEST_WINDOW, MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, indicator_values, massive_client
 from .models import DailyBar, Instrument, News, SourceMeta
@@ -23,7 +22,6 @@ from .stock_cache import CacheKey, CachedFeed, IndicatorPoint, StockCache
 
 
 SOURCE = "massive"
-NEW_YORK = ZoneInfo("America/New_York")
 NEWS_TTL = timedelta(hours=1)
 FEED_ERRORS = (MassiveUnavailable, HTTPError, OSError, TypeError, ValueError, OverflowError)
 STOCK_REQUEST_LIMIT = 5
@@ -65,14 +63,10 @@ class MassiveUsEquityProvider:
     def instruments(self) -> tuple[Instrument, ...]:
         return US_EQUITY_INSTRUMENTS
 
-    def _available_session(self, now: datetime) -> date:
-        prior_day = now.astimezone(NEW_YORK).date() - timedelta(days=1)
-        return self._calendar.date_to_session(prior_day.isoformat(), direction="previous").date()
-
     def _bars_current(self, cache: CachedFeed[DailyBar], expected: date) -> bool:
         if cache.rows:
             return cache.rows[-1].sessionDate == expected
-        return self._available_session(cache.fetched_at) == expected
+        return last_completed_equity_session(self._calendar, cache.fetched_at) == expected
 
     def _load_bars(self, symbol: str, expected: date) -> list[DailyBar]:
         start = expected - timedelta(days=540)
@@ -189,26 +183,27 @@ class MassiveUsEquityProvider:
             self._retry_after[key] = self._ticks() + REQUEST_WINDOW
         return updated
 
-    def snapshot(self, instrument_id: str) -> MarketData:
+    def snapshot(self, instrument_id: str, *, include_bars: bool = True) -> MarketData:
         symbol = self._instruments[instrument_id].symbol
         with self._lock, self._cache.connect() as db:
             now = self._clock().astimezone(UTC)
-            expected = self._available_session(now)
+            expected = last_completed_equity_session(self._calendar, now) if include_bars else None
 
             def news_current(feed: CachedFeed[News]) -> bool:
                 return now - feed.fetched_at < NEWS_TTL
 
+            market = None
             provider_indicators: ProviderIndicators = {}
             try:
-                market = self._refresh(
-                    db, (instrument_id, "bars"), DailyBar, now,
-                    lambda feed: self._bars_current(feed, expected),
-                    lambda: self._load_bars(symbol, expected),
-                )
+                if expected is not None:
+                    market = self._refresh(
+                        db, (instrument_id, "bars"), DailyBar, now,
+                        lambda feed: self._bars_current(feed, expected), lambda: self._load_bars(symbol, expected),
+                    )
                 news = self._refresh(
                     db, (instrument_id, "news"), News, now, news_current, lambda: self._load_news(symbol, now),
                 )
-                if market and market.rows:
+                if expected is not None and market and market.rows:
                     provider_indicators = self._price_indicators(db, instrument_id, symbol, market, expected, now)
             except MassiveAccessDenied:
                 self._cache.clear(db)
@@ -224,7 +219,7 @@ class MassiveUsEquityProvider:
                 news=articles,
                 market_meta=_source_meta(
                     market.fetched_at if market else None, market_through,
-                    market is not None and self._bars_current(market, expected),
+                    market is not None and expected is not None and self._bars_current(market, expected),
                 ),
                 news_meta=_source_meta(
                     news.fetched_at if news else None, articles[0].publishedAt if articles else None,

@@ -190,8 +190,10 @@ function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open, equit
         edges = valueHeaders.map((cell) => {
           const { left, right } = cell.getBoundingClientRect();
           if (right <= start || left >= end) return null;
-          if (left < start) return 'start';
-          return right > end ? 'end' : null;
+          // 用去掉单元格内边距后的内容区判定裁切。
+          const { paddingLeft, paddingRight } = getComputedStyle(cell);
+          if (left + Number.parseFloat(paddingLeft) < start) return 'start';
+          return right - Number.parseFloat(paddingRight) > end ? 'end' : null;
         });
       }
       setClipping((previous) => previous.overflows === overflows && previous.edges.length === edges.length

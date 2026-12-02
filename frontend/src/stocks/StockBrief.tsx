@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRevalidator } from 'react-router';
 import { generateBrief } from './api';
 import type { Brief, Evidence, Overview, StockNews } from './contract';
-import { metricLabels, newsHref } from './display';
+import { briefTarget, metricLabels, newsHref } from './display';
 
 type PriceEvidence = Exclude<Evidence, { kind: 'news' }>;
 
@@ -75,9 +75,9 @@ export function StockBrief({ overview, switching, onSelectEvidence }: {
   }
 
   return (
-    <section className="panel stock-brief" aria-labelledby="stock-brief-title">
+    <section className="panel stock-brief" aria-labelledby={briefTarget}>
       <div className="stock-panel-heading">
-        <h2 id="stock-brief-title">Agent 解读</h2>
+        <h2 id={briefTarget} tabIndex={-1}>Agent 解读</h2>
         {state.kind === 'stale' ? (
           <button className="secondary-button" type="button" disabled={refreshing} onClick={refresh}>
             {refreshing ? '正在刷新…' : '刷新数据'}

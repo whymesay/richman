@@ -7,6 +7,7 @@ export const metricLabels: Record<Metric, string> = {
 };
 export const indicatorTarget = (metric: Metric) => `stock-indicator-${metric}`;
 export const barTarget = 'stock-daily-reading';
+export const briefTarget = 'stock-brief-title';
 
 const sourceStatuses: Record<SourceMeta['status'], string> = {
   fresh: '可用',

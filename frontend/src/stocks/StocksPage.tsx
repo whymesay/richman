@@ -10,6 +10,7 @@ import { barsInRange } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
 import { stockPath } from './contract';
 import type { Evidence, Instrument, Overview } from './contract';
+import { InstrumentPicker } from './InstrumentPicker';
 import { StockBrief, useStockBrief } from './StockBrief';
 import { StockDaily, StockQuote } from './StockDaily';
 import { SourceNote, barTarget, briefTarget, indicatorTarget, newsHref } from './display';
@@ -29,29 +30,13 @@ export function StockLayout() {
   const navigate = useNavigate();
   const selected = instruments.find(({ id }) => stockPath(id) === navigation.location?.pathname)
     ?? instruments.find(({ id }) => id === activeInstrument);
-  const groups = [
-    { label: '美股', items: instruments.filter(({ assetClass }) => assetClass !== 'crypto') },
-    { label: '加密货币', items: instruments.filter(({ assetClass }) => assetClass === 'crypto') },
-  ];
 
   return (
     <>
       <header className="stock-toolbar">
         <h1 tabIndex={-1}>行情研究</h1>
         {instruments.length > 0 && (
-          <label className="stock-field stock-picker">
-            <span>选择标的</span>
-            <select value={selected?.id ?? ''} onChange={(event) => void navigate(stockPath(event.currentTarget.value))}>
-              {!selected && <option value="" disabled>选择标的</option>}
-              {groups.map(({ label, items }) => items.length > 0 && (
-                <optgroup key={label} label={label}>
-                  {items.map(({ id, symbol, name, assetClass }) => (
-                    <option key={id} value={id}>{assetClass === 'crypto' || symbol === name ? symbol : `${symbol} · ${name}`}</option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>
+          <InstrumentPicker instruments={instruments} selected={selected} onSelect={(id) => void navigate(stockPath(id))} />
         )}
       </header>
       <Outlet context={instruments} />

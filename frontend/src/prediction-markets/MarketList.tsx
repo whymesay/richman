@@ -99,6 +99,12 @@ export function MarketListPage() {
       {visibleMarkets.length > 0 ? (
         <div className="market-table-wrap">
           <table className="market-table" role="table" aria-label="预测市场列表">
+            <colgroup>
+              <col className="market-cell-title" />
+              <col className="market-cell-outcomes" />
+              <col className="market-cell-status" />
+              <col className="market-cell-date" />
+            </colgroup>
             <thead className="sr-only" role="rowgroup">
               <tr role="row">
                 <th role="columnheader" scope="col">市场</th>

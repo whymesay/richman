@@ -1,4 +1,4 @@
-import type { MarketDetail, QuoteMethod, QuoteReason, ResolutionStatus, TradingStatus } from './contract';
+import type { QuoteMethod, QuoteReason, ResolutionStatus, TradingStatus } from './contract';
 
 export const tradingLabels: Record<TradingStatus, string> = {
   open: '交易中',
@@ -35,13 +35,8 @@ const statusDetails = {
   disputed: { label: resolutionLabels.disputed, icon: '!' },
   settled: { label: resolutionLabels.settled, icon: '✓' },
   unknown: { label: tradingLabels.unknown, icon: '—' },
+  unavailable: { label: resolutionLabels.unavailable, icon: '—' },
 };
-
-export function detailStatus({ tradingStatus, resolutionStatus }: MarketDetail): keyof typeof statusDetails {
-  if (resolutionStatus === 'settled' || resolutionStatus === 'disputed') return resolutionStatus;
-  if (tradingStatus === 'closed' && resolutionStatus === 'pending') return 'pending';
-  return tradingStatus;
-}
 
 export function StatusBadge({ status }: { status: keyof typeof statusDetails }) {
   const { label, icon } = statusDetails[status];

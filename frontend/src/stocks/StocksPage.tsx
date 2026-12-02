@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import {
   Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
@@ -118,22 +118,44 @@ function StockNewsPanel({ instrument, news, newsMeta }: Pick<Overview, 'instrume
   );
 }
 
-function StockOverview({ overview, panel, onSelectPanel }: {
+function focusAndScroll(target: HTMLElement | null, block: ScrollLogicalPosition) {
+  if (!target?.isConnected || target.hidden) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block });
+}
+
+function StockOverview({ overview, panel, onSelectPanel, refreshed, setRefreshed }: {
   overview: Overview;
   panel: ResearchPanel;
   onSelectPanel: (panel: ResearchPanel) => void;
+  refreshed: boolean;
+  setRefreshed: (refreshed: boolean) => void;
 }) {
   const switching = useNavigation().state !== 'idle';
   const { instrument, bars, indicators, marketMeta, news, newsMeta } = overview;
   const quoteCurrency = instrument.quote ?? instrument.currency;
   const [view, setView] = useState<DailyView>({ range: '3m' });
   const [hoverDate, setHoverDate] = useState<string | null>(null);
+  const [citation, setCitation] = useState<{ targetId: string; source: HTMLButtonElement } | null>(null);
+  const returnFocus = useRef<HTMLButtonElement | null>(null);
   const briefPanel = useRef<HTMLDivElement>(null);
   const brief = useStockBrief(overview, switching);
   const rangeBars = useMemo(() => barsInRange(bars, view.range), [bars, view.range]);
   const indicatorsByDate = useMemo(() => new Map(indicators.map((row) => [row.sessionDate, row])), [indicators]);
   const selectedBar = rangeBars.find(({ sessionDate }) => sessionDate === view.date) ?? rangeBars.at(-1);
   const reading = rangeBars.find(({ sessionDate }) => sessionDate === hoverDate) ?? selectedBar;
+
+  useLayoutEffect(() => {
+    const target = citation ? document.getElementById(citation.targetId) : returnFocus.current;
+    returnFocus.current = null;
+    focusAndScroll(target, 'center');
+  }, [citation]);
+
+  useLayoutEffect(() => {
+    if (refreshed && brief.state.kind === 'idle' && !switching) {
+      focusAndScroll(briefPanel.current, 'nearest');
+    }
+  }, [refreshed, brief.state.kind, switching]);
 
   function selectRange(range: ChartRange) {
     setHoverDate(null);
@@ -147,25 +169,35 @@ function StockOverview({ overview, panel, onSelectPanel }: {
     setView({ range: view.range, date });
   }
 
-  function selectEvidence(evidence: Exclude<Evidence, { kind: 'news' }>) {
+  function selectEvidence(evidence: Exclude<Evidence, { kind: 'news' }>, source: HTMLButtonElement) {
     const date = evidence.sessionDate;
     setHoverDate(null);
     setView({ range: rangeBars.some(({ sessionDate }) => sessionDate === date) ? view.range : 'all', date });
-    requestAnimationFrame(() => {
-      const target = document.getElementById(evidence.kind === 'bar' ? barTarget : indicatorTarget(evidence.metric));
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: 'center' });
-    });
+    setCitation({ targetId: evidence.kind === 'bar' ? barTarget : indicatorTarget(evidence.metric), source });
+  }
+
+  function returnToCitation() {
+    if (!citation) return;
+    returnFocus.current = citation.source;
+    setCitation(null);
+  }
+
+  function selectPanel(next: ResearchPanel) {
+    if (next === 'news') setCitation(null);
+    onSelectPanel(next);
   }
 
   function openBrief() {
+    setCitation(null);
+    setRefreshed(false);
     onSelectPanel('brief');
     void brief.generate();
-    requestAnimationFrame(() => {
-      const target = briefPanel.current;
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: 'nearest' });
-    });
+    requestAnimationFrame(() => focusAndScroll(briefPanel.current, 'nearest'));
+  }
+
+  async function refreshBrief() {
+    await brief.refresh();
+    setRefreshed(true);
   }
 
   function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
@@ -173,9 +205,18 @@ function StockOverview({ overview, panel, onSelectPanel }: {
     event.preventDefault();
     const index = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : panel === 'news' ? 1 : 0;
     const tab = researchTabs[index];
-    onSelectPanel(tab.name);
+    selectPanel(tab.name);
     document.getElementById(tab.id)?.focus();
   }
+
+  const citationReturn = citation && panel === 'brief' && !switching && brief.state.kind === 'ready' ? {
+    targetId: citation.targetId,
+    button: (
+      <button className="stock-citation stock-citation-return" type="button" onClick={returnToCitation}>
+        <span aria-hidden="true">←</span> 返回引用
+      </button>
+    ),
+  } : null;
 
   return (
     <>
@@ -185,6 +226,7 @@ function StockOverview({ overview, panel, onSelectPanel }: {
         quoteCurrency={quoteCurrency}
         reading={reading}
         values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
+        citationReturn={citationReturn}
         action={(
           <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
             {brief.state.kind === 'loading' ? '正在生成…' : brief.state.kind === 'ready' ? '重新生成解读' : brief.state.kind === 'stale' ? '查看解读状态' : '生成解读'}
@@ -201,6 +243,7 @@ function StockOverview({ overview, panel, onSelectPanel }: {
           view={view}
           selectedBar={selectedBar}
           reading={reading}
+          citationReturn={citationReturn}
           onSelectRange={selectRange}
           onSelectDate={selectDate}
           onHover={setHoverDate}
@@ -209,15 +252,15 @@ function StockOverview({ overview, panel, onSelectPanel }: {
           <div className="stock-tabs" role="tablist" aria-label="研究面板" onKeyDown={navigateTabs}>
             {researchTabs.map((tab) => (
               <button key={tab.name} id={tab.id} type="button" role="tab" aria-controls={tab.target} aria-selected={panel === tab.name}
-                tabIndex={panel === tab.name ? 0 : -1} onClick={() => onSelectPanel(tab.name)}>{tab.label}</button>
+                tabIndex={panel === tab.name ? 0 : -1} onClick={() => selectPanel(tab.name)}>{tab.label}</button>
             ))}
           </div>
           <div id={researchTabs[0].target} role="tabpanel" aria-labelledby={researchTabs[0].id} hidden={panel !== 'news'} tabIndex={0}>
             <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} />
           </div>
           <div id={briefTarget} ref={briefPanel} role="tabpanel" aria-labelledby={researchTabs[1].id} hidden={panel !== 'brief'} tabIndex={0}>
-            <StockBrief overview={overview} state={brief.state} switching={switching} refreshing={brief.refreshing}
-              onGenerate={openBrief} onRefresh={brief.refresh} onSelectEvidence={selectEvidence} />
+            <StockBrief overview={overview} state={brief.state} switching={switching} refreshing={brief.refreshing} refreshed={refreshed}
+              onGenerate={openBrief} onRefresh={() => void refreshBrief()} onSelectEvidence={selectEvidence} />
           </div>
         </div>
       </div>
@@ -227,7 +270,12 @@ function StockOverview({ overview, panel, onSelectPanel }: {
 
 function InstrumentResearch({ overview }: { overview: Overview }) {
   const [panel, setPanel] = useState<ResearchPanel>('news');
-  return <StockOverview key={overview.snapshotId} overview={overview} panel={panel} onSelectPanel={setPanel} />;
+  // 数据刷新会重新挂载 StockOverview，刷新反馈跟随当前标的。
+  const [refreshed, setRefreshed] = useState(false);
+  return (
+    <StockOverview key={overview.snapshotId} overview={overview} panel={panel} onSelectPanel={setPanel}
+      refreshed={refreshed} setRefreshed={setRefreshed} />
+  );
 }
 
 export function StockDetailPage() {

@@ -6,6 +6,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
 
+from .aihot import AIHotNews
 from .alpaca_stocks import us_equity_provider_from_env
 from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
 from .crypto import CryptoMarketProvider
@@ -37,6 +38,7 @@ def create_app(
     interpreter = interpret if interpret is not None else OpenAIBrief.from_env() or demo_brief
     providers = (market_provider,) if crypto_provider is None else (market_provider, crypto_provider)
     instruments = {instrument.id: (instrument, feed) for feed in providers for instrument in feed.instruments()}
+    aihot = AIHotNews.from_env()
     not_found = {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."}
 
     def current_overview(instrument_id: str) -> Overview:
@@ -44,7 +46,10 @@ def create_app(
         if entry is None:
             raise HTTPException(status_code=404, detail="instrument_not_found")
         instrument, feed = entry
-        return overview_for(instrument, feed.snapshot(instrument_id))
+        data = feed.snapshot(instrument_id)
+        if aihot is not None:
+            data = aihot.apply(instrument_id, data)
+        return overview_for(instrument, data)
 
     @app.get("/api/v1/instruments", tags=["Research"], summary="List supported instruments")
     def list_instruments() -> list[Instrument]:

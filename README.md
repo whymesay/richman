@@ -27,6 +27,8 @@ curl -fsS http://127.0.0.1:5173/api/v1/instruments
 | `RICHMAN_POLYMARKET_MODE` | 默认 `demo`，启用官方公共 API 时设为 `live`。 |
 | `RICHMAN_POLYMARKET_WEBHOOK_URL` | `live` 模式的机会通知地址，留空时不发送。 |
 | `RICHMAN_POLYMARKET_ALERTS_DB` | 通知去重库，容器内默认 `/var/cache/richman/polymarket-alerts.sqlite3`。自定义时使用 `/var/cache/richman/` 下的绝对路径以保留去重状态。 |
+| `RICHMAN_AIHOT_URL` | 可选的 AIHOT 实例地址，需与查询词一起配置。 |
+| `RICHMAN_AIHOT_QUERIES` | JSON 对象，将标的 ID 映射到 AIHOT 搜索词。 |
 | `OPENAI_API_KEY` | 启用云端解读。 |
 | `OPENAI_MODEL` | 云端解读模型，默认 `gpt-4.1-mini`。 |
 | `RICHMAN_BRIEF_NOTIFICATION_URLS` | 解读完成后推送到以空白分隔的 Apprise 地址，默认空值。 |
@@ -146,6 +148,27 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 | `okx` | USDT 备选 | OKX Spot 官方公共现货行情，无 Key，使用 `1Dutc`。 |
 
 例如 `RICHMAN_CRYPTO_SOURCES=massive,coinbase` 启用 USD 主备。启用多源时，优先使用覆盖最近已收盘 UTC 日且可预热 SMA50 的完整连续序列。回退后根据所选来源的整段行情重算指标，短历史只计算有足够样本的值。加密行情缓存保存在服务进程内，真实证据留在本机。
+
+## AIHOT 新闻
+
+在独立的 AIHOT 实例中启用采集和模型处理，配置所需信源并将参与方式设为 `editorial`。richman 读取 AIHOT 公开 API 中已进入「全部动态」搜索范围的文章。信源格式见 [AIHOT 信源文档](https://github.com/KKKKhazix/AIHOT/blob/a4af5ac64660284ed91c29a45bc66125fadf2b98/docs/sources.md)。
+
+同时设置以下变量并重启 richman 后端。使用 Docker Compose 时可把两项写入 `.env`。实例地址需能从 backend 容器访问，例如 Docker Desktop 上宿主机的 `http://host.docker.internal:3000`。
+
+```sh
+export RICHMAN_AIHOT_URL=http://127.0.0.1:3000
+export RICHMAN_AIHOT_QUERIES='{"XNAS:AAPL":"Apple","CRYPTO:BTC-USD":"Bitcoin"}'
+```
+
+映射中的标的以 AIHOT 为新闻源。每次请求读取最近七天按原始发布时间排序的首批最多 100 条搜索结果，经 richman 去重后展示最多 20 条。概览中的 `newsMeta.source` 为 `aihot`，新闻包含标题、发布方、发布时间和原文链接。AIHOT 响应异常时，新闻显示暂不可用，行情仍来自该标的的行情源。
+
+复验时可用一条标题含 `Apple`、`pubDate` 在七天内的 RSS 新闻。使用本机 RSS 服务时，在 AIHOT 的 `PRIVATE_FEED_HOSTS` 加入该服务的主机名。采集并处理后，先确认 AIHOT 公开接口能搜到条目，再确认 richman 概览中的新闻和证据引用。
+
+```sh
+curl -fsS --get "$RICHMAN_AIHOT_URL/api/v1/items" \
+  --data 'mode=all&window=7d&by=published' --data-urlencode 'q=Apple'
+curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS%3AAAPL/overview
+```
 
 ## Polymarket 只读市场
 

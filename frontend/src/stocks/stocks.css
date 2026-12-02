@@ -136,7 +136,7 @@
 }
 
 .stock-table { margin-bottom: 10px; }
-.stock-table-hint { display: none; margin-bottom: 4px; color: var(--muted); font-size: 0.78rem; }
+.stock-table-hint { margin-bottom: 4px; color: var(--muted); font-size: 0.78rem; }
 .stock-table-scroll { max-height: 24rem; overflow: auto; overscroll-behavior-inline: contain; border: 1px solid var(--border); }
 .stock-table table {
   width: 100%;
@@ -154,6 +154,19 @@
 .stock-table th:first-child { border-inline-end: 1px solid var(--border); text-align: left; }
 .stock-table .stock-table-current > * { background: var(--accent-soft); }
 .stock-table tbody tr:last-child > * { border-bottom: 0; }
+.stock-table td[data-clipped] { position: relative; }
+.stock-table [data-clipped] > .stock-table-cell-value { opacity: 0; }
+.stock-table [data-clipped]::after {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 6px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  content: '…';
+  content: '…' / '';
+  pointer-events: none;
+}
+.stock-table [data-clipped='end']::after { inset-inline: 6px auto; }
 
 .stock-brief, .stock-news { border-top: 2px solid var(--accent); }
 .stock-brief h2 { scroll-margin-top: 14px; }
@@ -220,7 +233,6 @@
   .stock-date-field span { position: absolute; inset-block-start: 4px; inset-inline-start: 9px; pointer-events: none; }
   .stock-date-field select { min-height: var(--control-height); padding-block: 14px 2px; font-size: 0.84rem; }
   .stock-daily-reading { grid-template-columns: minmax(0, 1fr); padding-inline: 8px; }
-  .stock-table-hint { display: block; }
   .stock-citation { min-height: var(--control-height); }
 }
 

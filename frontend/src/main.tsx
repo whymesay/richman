@@ -2,14 +2,16 @@ import { StrictMode, useEffect, useRef } from 'react';
 import type { PropsWithChildren } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Link, NavLink, Outlet, createBrowserRouter, isRouteErrorResponse, redirect, useLocation, useNavigation,
-  useRevalidator, useRouteError,
+  Link, NavLink, Outlet, ScrollRestoration, createBrowserRouter, isRouteErrorResponse, matchPath, redirect,
+  useLocation, useNavigation, useNavigationType, useRevalidator, useRouteError,
 } from 'react-router';
+import type { Location } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { loadMarketDetail, loadMarketList } from './prediction-markets/api';
 import { marketListPath } from './prediction-markets/contract';
 import { MarketDetailPage } from './prediction-markets/MarketDetail';
 import { MarketListPage } from './prediction-markets/MarketList';
+import { MarketBackLink, restoreMarketListFocus } from './prediction-markets/navigation';
 import { loadInstruments, loadOverview } from './stocks/api';
 import { stocksPath } from './stocks/contract';
 import './styles.css';
@@ -17,14 +19,25 @@ import './styles.css';
 const stockPages = () => import('./stocks/StocksPage');
 
 function TerminalLayout({ children }: PropsWithChildren) {
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   const navigation = useNavigation();
+  const navigationType = useNavigationType();
   const main = useRef<HTMLElement>(null);
+  const previousLocation = useRef<Location | null>(null);
 
   useEffect(() => {
-    window.scrollTo(0, 0);
+    if (children) return;
+    const from = previousLocation.current;
+    previousLocation.current = location;
+    if (from?.pathname === pathname) return;
+    if (matchPath(marketListPath, pathname)) {
+      if (from && navigationType === 'POP' && restoreMarketListFocus(from, location)) return;
+    } else {
+      window.scrollTo(0, 0);
+    }
     main.current?.querySelector('h1')?.focus({ preventScroll: true });
-  }, [pathname]);
+  }, [children, location, navigationType, pathname]);
 
   return (
     <>
@@ -47,6 +60,7 @@ function TerminalLayout({ children }: PropsWithChildren) {
         )}
         {children ?? <Outlet />}
       </main>
+      <ScrollRestoration />
     </>
   );
 }
@@ -69,7 +83,7 @@ function MarketRouteError({ detail = false }: { detail?: boolean }) {
             {revalidator.state === 'idle' ? '重试' : '正在重试…'}
           </button>
         )}
-        {detail && <Link className="text-link" to={marketListPath}>返回预测市场</Link>}
+        {detail && <MarketBackLink />}
       </div>
     </section>
   );

@@ -191,6 +191,8 @@ h1[tabindex='-1']:focus { outline: none; }
   color: var(--ink);
 }
 .market-search input::placeholder { color: var(--muted); opacity: 1; }
+.market-search-scope { margin-bottom: 10px; color: var(--muted); font-size: 0.82rem; }
+.market-id-link { margin-bottom: 10px; }
 .search-icon {
   position: absolute;
   top: calc(50% - 7px);
@@ -232,7 +234,8 @@ h1[tabindex='-1']:focus { outline: none; }
   font: 700 clamp(1.18rem, 2vw, 1.65rem)/1.22 var(--heading-font);
   text-decoration: none;
 }
-.market-link:hover, .market-link:focus-visible { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.market-link:hover, .market-link:focus { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.market-link:focus, .market-id-link:focus { outline: 2px solid var(--accent); outline-offset: 3px; }
 .market-arrow { margin-inline-start: 10px; color: var(--accent); }
 .market-context, .market-field-label { color: var(--muted); font-size: 0.78rem; }
 .market-context { margin-top: 4px; }

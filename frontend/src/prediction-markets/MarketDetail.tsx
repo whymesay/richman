@@ -1,9 +1,9 @@
 import { useRef } from 'react';
 import type { Ref } from 'react';
-import { Link, useLoaderData, useLocation } from 'react-router';
+import { useLoaderData } from 'react-router';
 import type { loadMarketDetail } from './api';
-import { marketListPath } from './contract';
 import type { MarketDetail, OutcomeQuote } from './contract';
+import { MarketBackLink } from './navigation';
 import {
   FixtureBadge, MarketTime, StatusBadge, formatPercent, formatPrice,
   quoteMethodLabels, quoteReasonLabels, safeSourceUrl,
@@ -116,9 +116,7 @@ function RulesPanel({ market, headingRef }: { market: MarketDetail; headingRef: 
 
 export function MarketDetailPage() {
   const market = useLoaderData<typeof loadMarketDetail>();
-  const { state } = useLocation();
   const rulesHeading = useRef<HTMLHeadingElement>(null);
-  const listSearch = typeof state?.listSearch === 'string' && state.listSearch ? `?${state.listSearch}` : '';
   const officialUrl = safeSourceUrl(market.marketUrl);
 
   function jumpToRules() {
@@ -128,7 +126,7 @@ export function MarketDetailPage() {
 
   return (
     <article aria-labelledby="market-question">
-      <Link className="back-link" to={{ pathname: marketListPath, search: listSearch }}><span aria-hidden="true">←</span> 返回预测市场</Link>
+      <MarketBackLink />
       <header className="page-heading detail-heading">
         <h1 id="market-question" tabIndex={-1}>{market.question}</h1>
         {(market.eventTitle || market.source === 'demo') && (

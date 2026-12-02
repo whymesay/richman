@@ -24,10 +24,12 @@ curl -fsS http://127.0.0.1:5173/api/v1/instruments
 | `MASSIVE_API_KEY` | 启用 Massive 美股源。 |
 | `RICHMAN_CRYPTO_SOURCES` | 逗号分隔的加密货币行情源，配置值见下文。 |
 | `RICHMAN_POLYMARKET_MODE` | 默认 `demo`，启用官方公共 API 时设为 `live`。 |
+| `RICHMAN_POLYMARKET_WEBHOOK_URL` | `live` 模式的机会通知地址，留空时不发送。 |
+| `RICHMAN_POLYMARKET_ALERTS_DB` | 通知去重库，容器内默认 `/var/cache/richman/polymarket-alerts.sqlite3`。自定义时使用 `/var/cache/richman/` 下的绝对路径以保留去重状态。 |
 | `OPENAI_API_KEY` | 启用云端解读。 |
 | `OPENAI_MODEL` | 云端解读模型，默认 `gpt-4.1-mini`。 |
 
-`docker compose down` 停止服务。Massive 的 SQLite 缓存保存在 `massive-cache` 命名卷中，停止或重建容器后仍会保留。
+`docker compose down` 停止服务。Massive 的 SQLite 缓存和 Polymarket 通知去重库默认保存在 `massive-cache` 命名卷中，停止或重建容器后仍会保留。
 
 ## 本地联调
 
@@ -125,6 +127,14 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 从列表打开两个样例，核对标题旁的「本地样例」和上述结果。可直接访问 `/prediction-markets/<conditionId>` 复验详情。后端离线样例的来源为合成机构。官方子市场及判定来源链接、缺失行情、争议和均分兑付可用 `backend/tests/test_polymarket.py` 的固定模拟上游用例复跑。
 
 默认使用 `RICHMAN_POLYMARKET_MODE=demo`。在目标运行地确认官方公共 API 的可用性与用途许可后，可将该变量设为 `live`，再直接启动后端服务。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
+
+### 新事件机会通知
+
+在实时模式下设置 `RICHMAN_POLYMARKET_WEBHOOK_URL` 为获准接收行情摘要的 HTTP(S) Webhook，再启动后端。服务启动时扫描一次，每轮结束 60 秒后再次检查，按创建时间翻页覆盖最近一小时内仍开放的事件。
+
+同一二元市场的两种结果各买至少 10 份，同时满足盘口的最小订单份数和每边 1 美元的最低买入额。按两边的卖盘逐档计算买入成本和市场适用的 taker 手续费。只有两边都能买足，且每对 1 美元的兑付扣除成本和手续费后仍为正，才发送通知。超过两分钟的盘口、未知费率及不支持的费率曲线会被跳过。
+
+Webhook 接收 JSON，包含事件链接、子市场条件 ID、每边成交均价和最差报价、预计总手续费及净收益。首次成功通知后，同一事件 ID 在并发或重启后仍会跳过。去重状态默认保存在 `~/.cache/richman/polymarket-alerts.sqlite3`，可通过 `RICHMAN_POLYMARKET_ALERTS_DB` 指定本机文件。多个后端进程需共享同一文件。接收端可用 `Idempotency-Key` 对超时或进程中断后的重试去重。盘口随时会变化，估算仅计入交易手续费。
 
 ## 云端解读
 

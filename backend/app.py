@@ -6,11 +6,11 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
 
+from .alpaca_stocks import us_equity_provider_from_env
 from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
 from .crypto import CryptoMarketProvider
 from .demo import DemoUsEquityProvider, demo_brief
 from .market import MarketDataProvider, overview_for
-from .massive_stocks import MassiveUsEquityProvider
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, Overview
 from .notifications import brief_notifier_from_env, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
@@ -104,7 +104,7 @@ def create_app(
 
 
 app = create_app(
-    provider=MassiveUsEquityProvider.from_env(),
+    provider=us_equity_provider_from_env(),
     crypto_provider=CryptoMarketProvider.from_env(),
     brief_notifier=brief_notifier_from_env(),
 )

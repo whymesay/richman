@@ -2,6 +2,8 @@ services:
   backend:
     build: ./backend
     environment:
+      APCA_API_KEY_ID: ${APCA_API_KEY_ID:-}
+      APCA_API_SECRET_KEY: ${APCA_API_SECRET_KEY:-}
       MASSIVE_API_KEY: ${MASSIVE_API_KEY:-}
       RICHMAN_CRYPTO_SOURCES: ${RICHMAN_CRYPTO_SOURCES:-}
       RICHMAN_POLYMARKET_MODE: ${RICHMAN_POLYMARKET_MODE:-demo}

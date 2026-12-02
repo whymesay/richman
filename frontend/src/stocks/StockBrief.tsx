@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRevalidator } from 'react-router';
 import { generateBrief } from './api';
 import type { Brief, Evidence, Overview, StockNews } from './contract';
-import { briefTarget, metricLabels, newsHref } from './display';
+import { metricLabels, newsHref } from './display';
 
 type PriceEvidence = Exclude<Evidence, { kind: 'news' }>;
 
@@ -31,22 +31,22 @@ function Citation({ evidence, article, onSelect }: {
   ) : <span className="stock-citation citation-missing">引用暂不可用</span>;
 }
 
-export function StockBrief({ overview, switching, onSelectEvidence }: {
-  overview: Overview;
-  switching: boolean;
-  onSelectEvidence: (evidence: PriceEvidence) => void;
-}) {
+export function useStockBrief(overview: Overview, switching: boolean) {
   const [state, setState] = useState<BriefState>({ kind: 'idle' });
   const activeRequest = useRef<AbortController | null>(null);
   const revalidator = useRevalidator();
   const refreshing = revalidator.state === 'loading';
-  const byEvidenceId = new Map(overview.evidence.map((evidence) => [evidence.id, evidence]));
-  const byNewsId = new Map(overview.news.map((article) => [article.id, article]));
 
-  useEffect(() => () => activeRequest.current?.abort(), []);
+  useEffect(() => {
+    if (switching) setState({ kind: 'idle' });
+    return () => {
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    };
+  }, [switching]);
 
   async function generate() {
-    if (switching || refreshing || activeRequest.current) return;
+    if (switching || refreshing || state.kind === 'stale' || activeRequest.current) return;
     const request = new AbortController();
     activeRequest.current = request;
     setState({ kind: 'loading' });
@@ -65,7 +65,7 @@ export function StockBrief({ overview, switching, onSelectEvidence }: {
         setState({ kind: 'error', message });
       }
     } finally {
-      activeRequest.current = null;
+      if (activeRequest.current === request) activeRequest.current = null;
     }
   }
 
@@ -74,26 +74,41 @@ export function StockBrief({ overview, switching, onSelectEvidence }: {
     setState({ kind: 'idle' });
   }
 
+  return { state, generate, refresh, refreshing };
+}
+
+export function StockBrief({ overview, state, switching, refreshing, onGenerate, onRefresh, onSelectEvidence }: {
+  overview: Overview;
+  state: BriefState;
+  switching: boolean;
+  refreshing: boolean;
+  onGenerate: () => void;
+  onRefresh: () => void;
+  onSelectEvidence: (evidence: PriceEvidence) => void;
+}) {
+  const byEvidenceId = new Map(overview.evidence.map((evidence) => [evidence.id, evidence]));
+  const byNewsId = new Map(overview.news.map((article) => [article.id, article]));
+
   return (
-    <section className="panel stock-brief" aria-labelledby={briefTarget}>
-      <div className="stock-panel-heading">
-        <h2 id={briefTarget} tabIndex={-1}>Agent 解读</h2>
-        {state.kind === 'stale' ? (
-          <button className="secondary-button" type="button" disabled={refreshing} onClick={refresh}>
-            {refreshing ? '正在刷新…' : '刷新数据'}
-          </button>
-        ) : (
-          <button className="stock-primary-button" type="button" onClick={generate} disabled={switching || refreshing || state.kind === 'loading'}>
-            {state.kind === 'loading' ? '正在生成…' : state.kind === 'ready' ? '重新生成解读' : '生成解读'}
-          </button>
-        )}
-      </div>
+    <div className="panel stock-brief">
       {state.kind === 'idle' && (
         <p className="panel-note">{switching ? '所选标的行情加载后可生成解读。' : '基于当前快照生成观察、风险和下一步核查建议。'}</p>
       )}
       {state.kind === 'loading' && <p className="panel-note" role="status">正在生成当前标的的解读。</p>}
-      {state.kind === 'stale' && <p className="stock-feedback" role="alert">数据快照已更新。刷新数据后可重新生成解读。</p>}
-      {state.kind === 'error' && <p className="stock-feedback" role="alert">{state.message}</p>}
+      {state.kind === 'stale' && (
+        <div className="stock-brief-recovery">
+          <p className="stock-feedback" role="alert">数据快照已更新。刷新数据后可重新生成解读。</p>
+          <button className="secondary-button" type="button" disabled={switching || refreshing} onClick={onRefresh}>
+            {refreshing ? '正在刷新…' : '刷新数据'}
+          </button>
+        </div>
+      )}
+      {state.kind === 'error' && (
+        <div className="stock-brief-recovery">
+          <p className="stock-feedback" role="alert">{state.message}</p>
+          <button className="secondary-button" type="button" disabled={switching || refreshing} onClick={onGenerate}>重试</button>
+        </div>
+      )}
       {state.kind === 'ready' && (
         <div className="stock-brief-result" aria-live="polite">
           {sections.map(([key, heading]) => state.brief[key].length > 0 && (
@@ -121,6 +136,6 @@ export function StockBrief({ overview, switching, onSelectEvidence }: {
           )}
         </div>
       )}
-    </section>
+    </div>
   );
 }

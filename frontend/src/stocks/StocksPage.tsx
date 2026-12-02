@@ -1,18 +1,26 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import {
   Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
   useRevalidator, useRouteError,
 } from 'react-router';
 import { UtcTime } from '../shared/display';
 import type { loadInstruments, loadOverview } from './api';
+import { barsInRange } from './chartRange';
+import type { ChartRange, DailyView } from './chartRange';
 import { stockPath } from './contract';
 import type { Evidence, Instrument, Overview } from './contract';
-import { StockBrief } from './StockBrief';
-import { StockDaily } from './StockDaily';
-import { SourceNote, barTarget, indicatorTarget, newsHref } from './display';
+import { StockBrief, useStockBrief } from './StockBrief';
+import { StockDaily, StockQuote } from './StockDaily';
+import { SourceNote, barTarget, briefTarget, indicatorTarget, newsHref } from './display';
 import './stocks.css';
 
 const sentiments = { positive: '正面', negative: '负面', neutral: '中性' };
+const researchTabs = [
+  { name: 'news', label: '新闻', id: 'stock-news-tab', target: 'stock-news-panel' },
+  { name: 'brief', label: 'Agent 解读', id: 'stock-brief-tab', target: briefTarget },
+] as const;
+type ResearchPanel = typeof researchTabs[number]['name'];
 
 export function StockLayout() {
   const instruments = useLoaderData<typeof loadInstruments>();
@@ -110,41 +118,119 @@ function StockNewsPanel({ instrument, news, newsMeta }: Pick<Overview, 'instrume
   );
 }
 
-function StockOverview({ overview }: { overview: Overview }) {
+function StockOverview({ overview, panel, onSelectPanel }: {
+  overview: Overview;
+  panel: ResearchPanel;
+  onSelectPanel: (panel: ResearchPanel) => void;
+}) {
   const switching = useNavigation().state !== 'idle';
-  const { instrument, bars, news, newsMeta } = overview;
+  const { instrument, bars, indicators, marketMeta, news, newsMeta } = overview;
   const quoteCurrency = instrument.quote ?? instrument.currency;
-  const [selection, setSelection] = useState({ date: bars.at(-1)?.sessionDate });
+  const [view, setView] = useState<DailyView>({ range: '3m' });
+  const [hoverDate, setHoverDate] = useState<string | null>(null);
+  const briefPanel = useRef<HTMLDivElement>(null);
+  const brief = useStockBrief(overview, switching);
+  const rangeBars = useMemo(() => barsInRange(bars, view.range), [bars, view.range]);
+  const indicatorsByDate = useMemo(() => new Map(indicators.map((row) => [row.sessionDate, row])), [indicators]);
+  const selectedBar = rangeBars.find(({ sessionDate }) => sessionDate === view.date) ?? rangeBars.at(-1);
+  const reading = rangeBars.find(({ sessionDate }) => sessionDate === hoverDate) ?? selectedBar;
+
+  function selectRange(range: ChartRange) {
+    setHoverDate(null);
+    const date = barsInRange(bars, range).some(({ sessionDate }) => sessionDate === selectedBar?.sessionDate)
+      ? selectedBar?.sessionDate : undefined;
+    setView({ range, date });
+  }
 
   function selectDate(date: string) {
-    setSelection({ date });
+    setHoverDate(null);
+    setView({ range: view.range, date });
   }
 
   function selectEvidence(evidence: Exclude<Evidence, { kind: 'news' }>) {
-    const target = document.getElementById(evidence.kind === 'bar' ? barTarget : indicatorTarget(evidence.metric));
-    selectDate(evidence.sessionDate);
+    const date = evidence.sessionDate;
+    setHoverDate(null);
+    setView({ range: rangeBars.some(({ sessionDate }) => sessionDate === date) ? view.range : 'all', date });
     requestAnimationFrame(() => {
+      const target = document.getElementById(evidence.kind === 'bar' ? barTarget : indicatorTarget(evidence.metric));
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: 'center' });
     });
   }
 
+  function openBrief() {
+    onSelectPanel('brief');
+    void brief.generate();
+    requestAnimationFrame(() => {
+      const target = briefPanel.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : panel === 'news' ? 1 : 0;
+    const tab = researchTabs[index];
+    onSelectPanel(tab.name);
+    document.getElementById(tab.id)?.focus();
+  }
+
   return (
-    <div className="stock-grid">
-      <StockDaily overview={overview} quoteCurrency={quoteCurrency} selection={selection} onSelectDate={selectDate} />
-      {/* 切换开始时卸载旧面板，取消正在生成的解读。 */}
-      <StockBrief
-        key={switching ? 'switching' : 'active'}
-        overview={overview}
-        switching={switching}
-        onSelectEvidence={selectEvidence}
+    <>
+      <StockQuote
+        instrument={instrument}
+        marketMeta={marketMeta}
+        quoteCurrency={quoteCurrency}
+        reading={reading}
+        values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
+        action={(
+          <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
+            {brief.state.kind === 'loading' ? '正在生成…' : brief.state.kind === 'ready' ? '重新生成解读' : brief.state.kind === 'stale' ? '查看解读状态' : '生成解读'}
+          </button>
+        )}
       />
-      <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} />
-    </div>
+      <div className="stock-grid">
+        <StockDaily
+          bars={rangeBars}
+          indicators={indicatorsByDate}
+          instrument={instrument}
+          marketMeta={marketMeta}
+          quoteCurrency={quoteCurrency}
+          view={view}
+          selectedBar={selectedBar}
+          reading={reading}
+          onSelectRange={selectRange}
+          onSelectDate={selectDate}
+          onHover={setHoverDate}
+        />
+        <div className="stock-sidebar">
+          <div className="stock-tabs" role="tablist" aria-label="研究面板" onKeyDown={navigateTabs}>
+            {researchTabs.map((tab) => (
+              <button key={tab.name} id={tab.id} type="button" role="tab" aria-controls={tab.target} aria-selected={panel === tab.name}
+                tabIndex={panel === tab.name ? 0 : -1} onClick={() => onSelectPanel(tab.name)}>{tab.label}</button>
+            ))}
+          </div>
+          <div id={researchTabs[0].target} role="tabpanel" aria-labelledby={researchTabs[0].id} hidden={panel !== 'news'} tabIndex={0}>
+            <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} />
+          </div>
+          <div id={briefTarget} ref={briefPanel} role="tabpanel" aria-labelledby={researchTabs[1].id} hidden={panel !== 'brief'} tabIndex={0}>
+            <StockBrief overview={overview} state={brief.state} switching={switching} refreshing={brief.refreshing}
+              onGenerate={openBrief} onRefresh={brief.refresh} onSelectEvidence={selectEvidence} />
+          </div>
+        </div>
+      </div>
+    </>
   );
+}
+
+function InstrumentResearch({ overview }: { overview: Overview }) {
+  const [panel, setPanel] = useState<ResearchPanel>('news');
+  return <StockOverview key={overview.snapshotId} overview={overview} panel={panel} onSelectPanel={setPanel} />;
 }
 
 export function StockDetailPage() {
   const overview = useLoaderData<typeof loadOverview>();
-  return <StockOverview key={`${overview.instrument.id}/${overview.snapshotId}`} overview={overview} />;
+  return <InstrumentResearch key={overview.instrument.id} overview={overview} />;
 }

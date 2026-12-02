@@ -229,9 +229,8 @@
   .stock-snapshot { margin-block: 9px 12px; }
   .stock-chart-header { gap: 7px; }
   .stock-chart-controls { gap: 6px 9px; }
-  .stock-date-field { position: relative; font-size: 0.72rem; }
-  .stock-date-field span { position: absolute; inset-block-start: 4px; inset-inline-start: 9px; pointer-events: none; }
-  .stock-date-field select { min-height: var(--control-height); padding-block: 14px 2px; font-size: 0.84rem; }
+  .stock-date-field { flex-direction: column; align-items: flex-start; gap: 2px; font-size: 0.72rem; }
+  .stock-date-field select { font-size: 0.84rem; }
   .stock-daily-reading { grid-template-columns: minmax(0, 1fr); padding-inline: 8px; }
   .stock-citation { min-height: var(--control-height); }
 }

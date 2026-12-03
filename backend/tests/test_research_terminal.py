@@ -157,6 +157,62 @@ class ResearchTerminalTest(TestCase):
             self.assertEqual(restarted.get(f"{ROOT}/history/{report['id']}").json(), report)
             self.assertEqual(restarted.get(f"{thesis_url}/history").json(), [updated.json(), thesis])
 
+    def test_default_rules_match_issuer_prefixed_facts_with_or_without_source_mapping(self):
+        condition = "官方公告确认产能翻倍"
+        paraphrase = "正式披露：产能已增至原来的两倍"
+        exact_fact = "试产已经完成"
+        matching = {
+            "mapped-generic": (condition, ["XNAS:MU"]),
+            "mapped-name": (f"美光{paraphrase}", ["XNAS:MU"]),
+            "mapped-symbol": (f"MU：{condition}", ["XNAS:MU"]),
+            "unmapped-name": (f"美光{paraphrase}", []),
+            "unmapped-symbol": (f"ＭＵ {paraphrase}", []),
+            "unmapped-name-exact": (f"美光科技（MU）：{condition}。", []),
+            "mapped-name-exact": (f"Micron Technology (MU)：{condition}", ["XNAS:MU"]),
+            "mapped-symbol-paraphrase": (f"XNAS:MU {paraphrase}", ["XNAS:MU"]),
+            "unmapped-symbol-exact": (f"MU：{condition}。", []),
+        }
+        controls = {
+            "unmapped-generic": (condition, []),
+            "other-mapped": (f"美光：{condition}", ["XNAS:WDC"]),
+            "other-name": (f"西部数据{paraphrase}", []),
+            "other-symbol": (f"WDC {paraphrase}", []),
+            "other-issuer": (f"WDC：{condition}", ["XNAS:MU"]),
+            "denial": ("美光否认产能已增至原来的两倍", []),
+            "negative-fact": ("MU 正式披露：产能没有翻倍", []),
+            "question": (f"MU {paraphrase}？", []),
+            "rumor": (f"美光正式披露：{condition}", ["XNAS:MU"]),
+            "other-metric": ("MU 正式披露：营收已增至原来的两倍", []),
+            "third-party": ("美光正式披露：供应商产能已增至原来的两倍", []),
+        }
+        documents = [
+            SourceDocument(id=slug, title=title, publisher="样本", url=f"https://news.example/{slug}", publishedAt=NOW,
+                           kind="rumor" if slug == "rumor" else "official", source=f"rss:{slug}", instruments=assets)
+            for slug, (title, assets) in {**matching, **controls, "exact-fact": (f"美光（MU）：{exact_fact}。", [])}.items()
+        ]
+        app = self.make_app()
+        app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=documents))
+        with TestClient(app) as client:
+            response = client.post(f"{ROOT}/theses", json={
+                "title": "美光供给", "instruments": ["XNAS:MU"], "status": "supported",
+                "hypotheses": [{"text": "供给继续收紧", "status": "supported", "invalidation": [condition, exact_fact]}],
+            })
+            self.assertEqual(response.status_code, 201)
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201)
+            report = response.json()
+            self.assertEqual(report["method"], "rules")
+            evidence = {item["source"]: item["id"] for item in report["evidence"] if item["source"].startswith("rss:")}
+            self.assertEqual(set(evidence), {item.source for item in documents})
+            review, = report["theses"]
+            hypothesis, = review["hypothesisReviews"]
+            self.assertNotIn(evidence["rss:other-issuer"], review["evidenceIds"])
+            self.assertEqual((hypothesis["text"], hypothesis["savedStatus"]), ("供给继续收紧", "supported"))
+            self.assertEqual({claim["text"]: set(claim["evidenceIds"]) for claim in hypothesis["invalidationMatches"]}, {
+                condition: {evidence[f"rss:{slug}"] for slug in matching},
+                exact_fact: {evidence["rss:exact-fact"]},
+            })
+
     def test_thesis_review_ignores_other_instrument_in_same_archived_event(self):
         first_at = NOW.replace(day=7)
         second_at = first_at + timedelta(days=1)

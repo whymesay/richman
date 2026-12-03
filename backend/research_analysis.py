@@ -34,6 +34,7 @@ TOPICS = {
     "财报与公告": ("10-k", "10-q", "8-k", "财报", "earnings", "guidance"),
 }
 MACRO_NAMES = {"CPIAUCSL": "美国 CPI（季调）", "UNRATE": "美国失业率", "DGS10": "美国 10 年期国债收益率", "DTWEXBGS": "广义美元指数"}
+COMPANY_ALIASES = {"XNAS:MU": ("美光科技", "美光", "Micron"), "XNAS:WDC": ("西部数据",)}
 
 
 def key(*parts: object) -> str:
@@ -41,13 +42,13 @@ def key(*parts: object) -> str:
 
 
 def assets_for(title: str, candidates: dict[str, str], *, include_sector_aliases: bool = True) -> list[str]:
+    title = normalize("NFKC", title)
     aliases = {INDEX_ID: ("纳斯达克", "纳指", "nasdaq 100"), BTC_ID: ("BTC", "Bitcoin", "比特币"),
                ETH_ID: ("ETH", "Ethereum", "以太坊"), SECTOR_ID: ("半导体", "semiconductors"),
-               BOND_ID: ("美债", "国债 ETF"),
-               "XNAS:MU": ("美光", "存储板块") if include_sector_aliases else ("美光",),
-               "XNAS:WDC": ("西部数据", "存储板块") if include_sector_aliases else ("西部数据",)}
+               BOND_ID: ("美债", "国债 ETF"), **COMPANY_ALIASES}
     return [instrument for instrument, name in candidates.items()
-            if any(_mentions(title, term) for term in (name, instrument.split(":", 1)[-1], *aliases.get(instrument, ())))]
+            if any(_mentions(title, term) for term in (name, instrument.split(":", 1)[-1], *aliases.get(instrument, ())))
+            or (include_sector_aliases and instrument in COMPANY_ALIASES and _mentions(title, "存储板块"))]
 
 
 def _mentions(text: str, term: str) -> bool:
@@ -406,8 +407,10 @@ _DENIED_TITLE = re.compile(
     r"否认|辟谣|不实|未(?:能|达|确认|披露|增|翻|扩|提|上)|没有|不会|并不|"
     r"\b(?:no|not|never|den(?:y|ies|ied)|didn['’]t|hasn['’]t|isn['’]t)\b", re.IGNORECASE,
 )
+_DISCLOSURE_PREFIX = re.compile(
+    r"^(?:公司(?:正式|官方)?确认|(?:公司|官方)?(?:正式|官方)?(?:公告|披露|宣布)(?:确认|称)?)\s*:?\s*"
+)
 _DOUBLED = re.compile(
-    r"(?:(?:官方(?:公告|披露)(?:确认|称)?|公司(?:正式|官方)?(?:公告|披露|宣布|确认))\s*:?\s*)?"
     r"(?P<metric>[\w\- ]{1,80}?)\s*(?:已经|已)?\s*"
     r"(?:翻倍|翻(?:了)?(?:一|1)?番|(?:增加|增长|提高|提升|扩大)(?:了)?(?:一|1)倍|"
     r"(?:增至|增加至|提高至|提升至|扩大到|达到|达)(?:原来|原先|原有|此前)的?(?:两|二|2)倍)"
@@ -415,13 +418,29 @@ _DOUBLED = re.compile(
 ThesisStatement = tuple[str, int, str]
 
 
-def _statement(text: str) -> str:
+def _issuer_prefix(asset: str, name: str) -> re.Pattern[str]:
+    symbol = re.escape(asset.split(":", 1)[-1].casefold())
+    code = rf"(?:{re.escape(asset.casefold())}|\$?{symbol})"
+    terms = {normalize("NFKC", term).casefold() for term in (name, *COMPANY_ALIASES.get(asset, ())) if term}
+    aliases = "|".join([*(re.escape(term) for term in sorted(terms, key=len, reverse=True)), code])
+    return re.compile(rf"^(?:{aliases})(?![a-z0-9])(?:\s*\(\s*{code}\s*\))?\s*:?\s*")
+
+
+def _statement(text: str, prefixes: dict[str, re.Pattern[str]]) -> tuple[str | None, str]:
     text = " ".join(normalize("NFKC", text).casefold().split()).removesuffix("。").removesuffix(".")
+    text = _DISCLOSURE_PREFIX.sub("", text, count=1)
+    issuer = None
+    for asset, prefix in prefixes.items():
+        if match := prefix.match(text):
+            issuer = asset
+            text = _DISCLOSURE_PREFIX.sub("", text[match.end():], count=1)
+            break
+
     # shortcut: 离线仅归一明确的数量翻倍表述，其他同义关系交给已配置的本地模型。
     if (match := _DOUBLED.fullmatch(text)) and not _DENIED_TITLE.search(text):
         metric = match["metric"].strip()
-        return f"{'产能' if metric == '生产能力' else metric}翻倍"
-    return text
+        return issuer, f"{'产能' if metric == '生产能力' else metric}翻倍"
+    return issuer, text
 
 
 def thesis_statements(
@@ -447,41 +466,52 @@ def review_theses(
 ) -> list[ThesisReview]:
     reviews = []
     symbol_counts = Counter(asset.split(":", 1)[-1] for asset in names)
+    issuer_prefixes = {}
+    if any(thesis.instruments for thesis in theses):
+        issuer_prefixes = {asset: _issuer_prefix(asset, name) for asset, name in names.items()}
     for thesis in theses:
         scoped_names = {asset: names.get(asset, asset) for asset in thesis.instruments}
-        mapped_ids = set(scoped_names)
+        prefixes = issuer_prefixes if scoped_names else {}
+        mapped_ids = {asset: asset for asset in scoped_names}
         for asset in scoped_names:
             symbol = asset.split(":", 1)[-1]
             if symbol_counts[symbol] == 1:
-                mapped_ids.add(symbol)
-
-        def belongs(item: EvidenceItem) -> bool:
-            if not scoped_names:
-                return any(_mentions(item.title, term) for term in thesis.keywords)
-            if item.instruments:
-                return any(asset.upper() in mapped_ids for asset in item.instruments)
-            return bool(assets_for(item.title, scoped_names, include_sector_aliases=False))
+                mapped_ids[symbol] = asset
 
         linked = []
-        new: dict[str, EvidenceItem] = {}
+        new: dict[str, tuple[EvidenceItem, str, list[str]]] = {}
         for event in events:
             matched = False
             for item in event.evidence:
-                if not belongs(item):
+                if scoped_names:
+                    assets = ([mapped_ids[code] for code in map(str.upper, item.instruments) if code in mapped_ids]
+                              if item.instruments else assets_for(item.title, scoped_names, include_sector_aliases=False))
+                    if not assets:
+                        continue
+                elif any(_mentions(item.title, term) for term in thesis.keywords):
+                    assets = []
+                else:
                     continue
+                issuer, fact = _statement(item.title, prefixes)
+                if issuer is not None:
+                    if issuer not in assets:
+                        continue
+                    assets = [issuer]
                 matched = True
                 if last_at is None or (item.observedAt is not None and item.observedAt > last_at):
-                    new[item.id] = item
+                    new[item.id] = item, fact, assets
             if matched:
                 linked.append(event.id)
-        titles: dict[str, list[str]] = {}
-        for item in new.values():
-            if item.source != "demo" and item.nature in ("official", "report") and not _UNCERTAIN_TITLE.search(item.title):
-                titles.setdefault(_statement(item.title), []).append(item.id)
+        titles: dict[str, list[tuple[str, list[str]]]] = {}
+        for item, fact, assets in new.values():
+            if fact and item.source != "demo" and item.nature in ("official", "report") and not _UNCERTAIN_TITLE.search(item.title):
+                titles.setdefault(fact, []).append((item.id, assets))
 
         def matching_ids(index: int, text: str) -> list[str]:
-            exact = titles.get(_statement(text), [])
+            issuer, fact = _statement(text, prefixes)
+            exact = [ref for ref, assets in titles.get(fact, ()) if issuer is None or issuer in assets]
             if equivalents and (extra := equivalents.get((thesis.id, index, text))):
+                extra = [ref for ref in extra if ref in new and (issuer is None or issuer in new[ref][2])]
                 return list(dict.fromkeys([*exact, *extra]))[:12]
             return exact[:12]
 

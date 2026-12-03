@@ -18,9 +18,9 @@ from .research_metrics import (
     PredictionStats, analyze_portfolio, event_study, summarize_predictions,
 )
 from .research_models import (
-    EvidenceItem, FinancialEvent, Input, Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput, ReportSummary,
-    ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest, SourceSettings, Thesis, ThesisDraft,
-    ThesisEdit, WorkspaceResult,
+    EvidenceItem, FinancialEvent, Input, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput,
+    ReportSummary, ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest, SourceSettings, Thesis,
+    ThesisDraft, ThesisEdit, WorkspaceResult,
 )
 from .research_sources import CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ResearchConflict
@@ -195,6 +195,11 @@ def runs(engine: Engine) -> list[RunRecord]:
 @router.get("/settings")
 def settings(engine: Engine) -> SourceSettings:
     return engine.settings()
+
+
+@router.post("/settings/model-test")
+async def test_model(engine: Engine) -> ModelDiagnostic:
+    return await engine.test_model()
 
 
 class MacroView(BaseModel):

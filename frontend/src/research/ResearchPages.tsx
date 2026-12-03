@@ -6,12 +6,12 @@ import type { Instrument } from '../stocks/contract';
 import type { loadEvents, loadMacro, loadMonitors, loadSettings, loadTheses } from './api';
 import { readResearch, writeResearch } from './api';
 import type {
-  Evidence, Hypothesis, MacroSeries, Monitor, MonitorDraft, Period, Report, Stance, Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
+  Evidence, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period, Report, Stance, Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel, PageHeading,
-  Panel, SourcesTable, ThesisReviewDetails, formatNumber, natureLabel, periodLabel, thesisLabel, triggerLabel, useResearchAction,
+  Panel, SourcesTable, ThesisReviewDetails, formatNumber, modelDiagnosticLabel, natureLabel, periodLabel, thesisLabel, triggerLabel, useResearchAction,
 } from './ui';
 
 const splitLines = (value: string) => value.split(/[\n,，]/).map((line) => line.trim()).filter(Boolean);
@@ -334,12 +334,29 @@ export function SourcesPage() {
 
 export function SettingsPage() {
   const settings = useLoaderData<typeof loadSettings>();
+  const [modelTest, setModelTest] = useState<ModelDiagnostic | null>(null);
+  const task = useResearchAction();
   return <><PageHeading title="系统设置" />
-    <Panel title="运行配置"><dl className="research-facts">
-      <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div><div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
-      <div><dt>研究解读</dt><dd>{settings.localModel ? `本地模型 · ${settings.localModel}` : '本地规则'}</dd></div>
-      <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
-      <div><dt>更改配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
-    </dl></Panel>
+    <div className="research-stack">
+      <Panel title="运行配置"><dl className="research-facts">
+        <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div><div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
+        <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
+        <div><dt>更改配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
+      </dl></Panel>
+      <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" disabled={task.busy}
+        onClick={() => void task.execute(async () => {
+          setModelTest(null);
+          setModelTest(await writeResearch<ModelDiagnostic>('/settings/model-test'));
+        })}>{task.busy ? '正在测试…' : '测试连接与输出'}</button>}>
+        <dl className="research-facts">
+          <div><dt>自部署模型</dt><dd>{settings.localModel ?? (settings.modelConfigError
+            ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</>
+            : '未配置，使用本地规则。')}</dd></div>
+        </dl>
+        <p className="research-note">设置 <code>RICHMAN_LOCAL_MODEL_URL</code> 和 <code>RICHMAN_LOCAL_MODEL</code> 可启用研究报告和工作台的模型解读。<code>OPENAI_API_KEY</code> 仅控制单标的云端解读。</p>
+        {modelTest && <p className="research-feedback" role="status">{modelDiagnosticLabel(modelTest)}</p>}
+        <Feedback {...task} />
+      </Panel>
+    </div>
   </>;
 }

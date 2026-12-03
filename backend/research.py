@@ -26,10 +26,11 @@ from .research_analysis import (
 )
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
-from .research_model import LocalResearchModel, ModelReading
+from .research_model import LocalResearchModel, ModelReadError, ModelReading
 from .research_models import (
-    Claim, ConditionId, EventConclusion, EvidenceItem, MarketMark, Monitor, MonitorDraft, PolymarketAssociation, Reading,
-    ResearchPeriod, ResearchReport, Signal, SourceSettings, StoredEventAnalysis, StoredRun, ToolFinding, WorkspaceResult,
+    Claim, ConditionId, EventConclusion, EvidenceItem, MarketMark, ModelDiagnostic, Monitor, MonitorDraft,
+    PolymarketAssociation, Reading, ResearchPeriod, ResearchReport, Signal, SourceSettings, StoredEventAnalysis,
+    StoredRun, ToolFinding, WorkspaceResult,
 )
 from .research_query import research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch
@@ -94,7 +95,7 @@ class ResearchEngine:
         self.automatic = automatic
         self.sources = sources or ResearchSources.from_env()
         self.now = clock or (lambda: datetime.now(UTC))
-        self.local_model = LocalResearchModel.from_env()
+        self.local_model, self.model_config_error = LocalResearchModel.from_env()
         self.notification_channels = research_notifiers_from_env()
         self.report_base_url = research_report_base_url()
         self.model_lock = asyncio.Lock()
@@ -124,6 +125,7 @@ class ResearchEngine:
         }
         latest = self.store.latest()
         return SourceSettings(automatic=self.automatic, localModel=self.local_model.name if self.local_model else None,
+                              modelConfigError=self.model_config_error,
                               notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
                               instruments=self.assets, conditionId=self.condition, statuses=latest.sources if latest else [])
 
@@ -252,16 +254,25 @@ class ResearchEngine:
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
         *, findings: list[ToolFinding] | None = None,
         hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
-    ) -> ModelReading | None:
-        if self.local_model is None or self.model_lock.locked() or not evidence:
-            return None
+    ) -> tuple[ModelReading | None, ModelDiagnostic]:
+        model = self.local_model
+        if model is None:
+            return None, ModelDiagnostic(status="invalid_config" if self.model_config_error else "not_configured")
+        if self.model_lock.locked():
+            return None, ModelDiagnostic(status="busy", model=model.name)
         async with self.model_lock:
             try:
-                async with asyncio.timeout(35):
-                    return await self.local_model.read(evidence, question, events, findings=findings,
-                                                       hypothesis_statements=hypothesis_statements)
-            except TimeoutError:
-                return None
+                reading = await model.read(evidence, question, events, findings=findings, hypothesis_statements=hypothesis_statements)
+            except ModelReadError as error:
+                return None, ModelDiagnostic(status=error.status, model=model.name, httpStatus=error.http_status)
+        return reading, ModelDiagnostic(status="ok", model=model.name)
+
+    async def test_model(self) -> ModelDiagnostic:
+        sample = EvidenceItem(id="model-test-quote", kind="price", title="诊断样例报价", source="demo", value=100, unit="USD")
+        reading, diagnostic = await self._synthesize([sample], "连接与结构化输出测试。请在 summary 中复述样例报价并引用该证据。")
+        if reading is not None and not reading.reading.summary:
+            return diagnostic.model_copy(update={"status": "invalid_citations"})
+        return diagnostic
 
     async def run(
         self, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None = None, *, scheduled: bool = False,
@@ -443,7 +454,7 @@ class ResearchEngine:
             question += "盘中延迟行情请注明时点和前收盘基准，完整日线状态请注明对应交易日。"
         if monitor and monitor.prompt:
             question += f" 任务要求：{monitor.prompt}"
-        synthesis = await self._synthesize(
+        synthesis, model_diagnostic = await self._synthesize(
             [article_ids[ref] for ref in prioritized if ref in article_ids], question, event_refs,
             hypothesis_statements={alias: (statement[2], statements[statement]) for alias, statement in statement_keys.items()},
         )
@@ -471,8 +482,6 @@ class ResearchEngine:
                 equivalents = {statement_keys[alias]: refs for alias, refs in synthesis.hypothesisMatches.items()}
                 reviews = review_theses(theses, events, last_report_at, names=names, equivalents=equivalents)
                 signals[thesis_signal_slice] = thesis_signals(reviews)
-        elif model is not None:
-            limits.append("本地模型暂不可用或返回缺少有效引用，本轮市场综述使用本地规则。")
         displayed_events = [with_event_analysis(event, analysis, versions[event.id])
                             if (analysis := analyses.get(event.id)) else event for event in report_events]
         for event in displayed_events:
@@ -515,7 +524,7 @@ class ResearchEngine:
         report = ResearchReport(
             id=run.id, period=period, createdAt=created_at, previousId=prior.id if prior else None,
             taskId=monitor.id if monitor else None, method="local_model" if synthesis else "rules",
-            model=model.name if synthesis and model else None, statusLabel=status_label,
+            model=model_diagnostic.model if synthesis else None, modelDiagnostic=model_diagnostic, statusLabel=status_label,
             focus=list(dict.fromkeys(topic for event in events[:8] for topic in event.topics))[:4], marks=marks, changes=changes,
             evidence=evidence, sources=sources, events=displayed_events, signals=signals, relationships=relations, analogues=analogues,
             theses=reviews, calendar=batch.calendar[:40], limitations=limits, reading=reading,
@@ -586,7 +595,7 @@ class ResearchEngine:
         matches = list({item.id: item for item in [*tool_items, *relevant]}.values())[:36 if sec_evidence else 22]
         if not matches:
             matches = [item for item in report.evidence if item.kind != "news"][:8]
-        synthesis = await self._synthesize(matches, question, findings=tools)
+        synthesis, _ = await self._synthesize(matches, question, findings=tools)
         reading = synthesis.reading if synthesis else Reading(
             headline="与问题相关的本地证据", risks=[], nextChecks=[],
             summary=[Claim(text=item.title + (f"，{item.value:.2f} {item.unit}" if item.value is not None else ""),

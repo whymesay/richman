@@ -19,7 +19,7 @@ from backend.polymarket import PredictionMarkets, get_prediction_markets
 from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket
 from backend.research import ResearchConflict
 from backend.research_analysis import collect_news, key
-from backend.research_model import LocalResearchModel
+from backend.research_model import LocalResearchModel, ModelReadError
 from backend.research_models import EvidenceItem, FinancialEvent, MonitorDraft
 from backend.models import DailyBar, SourceMeta
 from backend.research_sources import (
@@ -1327,9 +1327,11 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
             entry = await tool.read([source], "研究市场")
             self.assertEqual(entry.reading.summary[0].evidenceIds, ["price"])
             ref = "E404"
-            self.assertIsNone(await tool.read([source], "研究市场"))
+            with self.assertRaisesRegex(ModelReadError, "^invalid_citations$"):
+                await tool.read([source], "研究市场")
             ref, match = "E1", "E2"
-            self.assertIsNone(await tool.read([source, unrelated], "研究市场", hypothesis_statements={"H1": ("相关陈述", [source.id])}))
+            with self.assertRaisesRegex(ModelReadError, "^invalid_citations$"):
+                await tool.read([source, unrelated], "研究市场", hypothesis_statements={"H1": ("相关陈述", [source.id])})
         self.assertTrue(all("tools" not in body and body["max_tokens"] == 1400 for body in seen))
 
 

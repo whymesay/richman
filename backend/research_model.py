@@ -1,13 +1,17 @@
+import asyncio
 import ipaddress
 import json
+from math import isfinite
 from os import getenv
-from typing import Annotated
-from urllib.parse import urlsplit
+from typing import Annotated, Self
 
 import httpx
 from pydantic import Field, ValidationError
 
-from .research_models import EvidenceItem, Input, Reading, Text, ToolFinding
+from .research_models import EvidenceItem, Input, ModelStatus, Reading, Text, ToolFinding
+
+DEFAULT_TIMEOUT = 25.0
+DEFAULT_MAX_TOKENS = 1400
 
 
 class EventReading(Input):
@@ -36,33 +40,67 @@ def _local_host(host: str) -> bool:
         return False
 
 
+class ModelReadError(Exception):
+    def __init__(self, status: ModelStatus, http_status: int | None = None):
+        super().__init__(status)
+        self.status = status
+        self.http_status = http_status
+
+
 class LocalResearchModel:
-    def __init__(self, url: str, name: str):
+    def __init__(self, url: str | httpx.URL, name: str, *, api_key: str = "", timeout: float = DEFAULT_TIMEOUT,
+                 max_tokens: int = DEFAULT_MAX_TOKENS):
         self.url = url
         self.name = name
+        self.api_key = api_key
+        self.timeout = timeout
+        self.max_tokens = max_tokens
 
     @classmethod
-    def from_env(cls) -> "LocalResearchModel | None":
-        url = getenv("RICHMAN_LOCAL_MODEL_URL", "").strip().rstrip("/")
+    def from_env(cls) -> tuple[Self | None, str | None]:
+        url = getenv("RICHMAN_LOCAL_MODEL_URL", "").strip()
         name = getenv("RICHMAN_LOCAL_MODEL", "").strip()
-        if not url or not name:
-            return None
+        api_key = getenv("RICHMAN_LOCAL_MODEL_API_KEY", "").strip()
+        hosts = getenv("RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS", "").strip()
+        timeout_setting = getenv("RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS", "").strip()
+        tokens_setting = getenv("RICHMAN_LOCAL_MODEL_MAX_TOKENS", "").strip()
+        if not any((url, name, api_key, hosts, timeout_setting, tokens_setting)):
+            return None, None
+        trusted_hosts = {host.strip().lower() for host in hosts.split(",")}
         try:
-            parsed = urlsplit(url)
-            local = _local_host(parsed.hostname or "")
-            if parsed.scheme not in {"http", "https"} or not local or parsed.username is not None or parsed.query or parsed.fragment:
-                return None
+            endpoint = httpx.URL(url)
+            if (endpoint.scheme not in {"http", "https"} or not endpoint.host or endpoint.userinfo
+                    or any(char in url for char in "?#\\") or endpoint.port is not None and not 1 <= endpoint.port <= 65_535
+                    or not (_local_host(endpoint.host) or endpoint.host in trusted_hosts)):
+                return None, "RICHMAN_LOCAL_MODEL_URL"
+            endpoint = endpoint.copy_with(raw_path=endpoint.raw_path.rstrip(b"/") + b"/chat/completions")
+        except (httpx.InvalidURL, ValueError):
+            return None, "RICHMAN_LOCAL_MODEL_URL"
+        if not name or len(name) > 120:
+            return None, "RICHMAN_LOCAL_MODEL"
+        if any(not "!" <= char <= "~" for char in api_key):
+            return None, "RICHMAN_LOCAL_MODEL_API_KEY"
+        try:
+            timeout = float(timeout_setting) if timeout_setting else DEFAULT_TIMEOUT
         except ValueError:
-            return None
-        return cls(f"{url}/chat/completions", name[:120])
+            return None, "RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS"
+        if not isfinite(timeout) or timeout <= 0:
+            return None, "RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS"
+        try:
+            max_tokens = int(tokens_setting) if tokens_setting else DEFAULT_MAX_TOKENS
+        except ValueError:
+            return None, "RICHMAN_LOCAL_MODEL_MAX_TOKENS"
+        if max_tokens <= 0:
+            return None, "RICHMAN_LOCAL_MODEL_MAX_TOKENS"
+        return cls(endpoint, name, api_key=api_key, timeout=timeout, max_tokens=max_tokens), None
 
     async def read(
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
         *, findings: list[ToolFinding] | None = None,
         hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
-    ) -> ModelReading | None:
+    ) -> ModelReading:
         if not evidence:
-            return None
+            raise ModelReadError("no_evidence")
         by_alias = {f"E{index}": item.id for index, item in enumerate(evidence[:36], 1)}
         alias_by_id = {value: alias for alias, value in by_alias.items()}
         model_evidence = []
@@ -104,29 +142,46 @@ class LocalResearchModel:
                 "只有标题明确陈述同一事实，且主体、口径、时间和幅度均相符，才可使用该陈述所列的 refs。"
                 "否认、疑问、传闻、预计或仅有关联都不匹配。无法确认时略过该陈述。"
             )
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(25, connect=2), trust_env=False) as client:
-                response = await client.post(self.url, json={
-                    "model": self.name, "max_tokens": 1400, "temperature": 0.2,
+            async with asyncio.timeout(self.timeout), httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
+                response = await client.post(self.url, headers=headers, json={
+                    "model": self.name, "max_tokens": self.max_tokens, "temperature": 0.2,
                     "response_format": {"type": "json_object"},
                     "messages": [{"role": "system", "content": system},
                                  {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
                 })
                 response.raise_for_status()
-                content = response.json()["choices"][0]["message"]["content"]
-            if not isinstance(content, str) or len(content) > 22_000:
-                return None
+        except (httpx.TimeoutException, TimeoutError):
+            raise ModelReadError("timeout") from None
+        except httpx.HTTPStatusError as error:
+            raise ModelReadError("http_error", error.response.status_code) from None
+        except httpx.RequestError:
+            raise ModelReadError("connection_failed") from None
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except (ValueError, RecursionError):
+            raise ModelReadError("invalid_json") from None
+        except (KeyError, IndexError, TypeError):
+            raise ModelReadError("invalid_output") from None
+        if not isinstance(content, str) or len(content) > 22_000:
+            raise ModelReadError("invalid_output")
+        try:
             answer = ModelReading.model_validate_json(content)
+        except ValidationError as error:
+            detail = error.errors(include_url=False, include_context=False, include_input=False)[0]
+            raise ModelReadError("invalid_json" if detail["type"] == "json_invalid" else "invalid_output") from None
+        try:
             for claim in (*answer.reading.summary, *answer.reading.risks, *answer.reading.nextChecks):
                 claim.evidenceIds = [by_alias[alias] for alias in claim.evidenceIds]
             for assessment in answer.events:
                 assessment.evidenceIds = [by_alias[alias] for alias in assessment.evidenceIds]
                 if not set(assessment.evidenceIds) <= set((events or {})[assessment.id]):
-                    return None
+                    raise ModelReadError("invalid_citations")
             for check, refs in answer.hypothesisMatches.items():
                 if not set(refs) <= set(statements[check]["refs"]):
-                    return None
+                    raise ModelReadError("invalid_citations")
                 answer.hypothesisMatches[check] = [by_alias[alias] for alias in refs]
-            return answer
-        except (httpx.HTTPError, ValidationError, KeyError, ValueError, IndexError, TypeError):
-            return None
+        except KeyError:
+            raise ModelReadError("invalid_citations") from None
+        return answer

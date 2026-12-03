@@ -17,6 +17,10 @@ Nature = Literal["official", "report", "rumor"]
 ThesisStatus = Literal["watch", "supported", "challenged", "invalidated"]
 Stance = Literal["support", "oppose", "unclassified"]
 MarkStatus = Literal["fresh", "stale", "empty", "unavailable"]
+ModelStatus = Literal[
+    "ok", "not_configured", "invalid_config", "busy", "no_evidence", "connection_failed", "timeout",
+    "http_error", "invalid_json", "invalid_output", "invalid_citations",
+]
 
 
 class Input(BaseModel):
@@ -226,6 +230,12 @@ class ThesisReview(BaseModel):
     hypothesisReviews: list[HypothesisReview] = Field(default_factory=list)
 
 
+class ModelDiagnostic(BaseModel):
+    status: ModelStatus
+    model: str | None = None
+    httpStatus: int | None = None
+
+
 class ResearchReport(BaseModel):
     id: str
     period: ResearchPeriod
@@ -234,6 +244,7 @@ class ResearchReport(BaseModel):
     taskId: str | None
     method: Literal["rules", "local_model"]
     model: str | None
+    modelDiagnostic: ModelDiagnostic | None = None
     statusLabel: str
     focus: list[str]
     marks: list[MarketMark]
@@ -329,6 +340,7 @@ class StoredRun(RunRecord):
 class SourceSettings(BaseModel):
     automatic: bool
     localModel: str | None
+    modelConfigError: str | None = None
     notify: bool
     configured: list[str]
     instruments: list[str]

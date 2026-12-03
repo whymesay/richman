@@ -7,6 +7,12 @@ export type ThesisStatus = 'watch' | 'supported' | 'challenged' | 'invalidated';
 export type Stance = 'support' | 'oppose' | 'unclassified';
 export type Unit = 'percent' | 'pp' | 'points';
 export type Method = 'rules' | 'local_model';
+export interface ModelDiagnostic {
+  status: 'ok' | 'not_configured' | 'invalid_config' | 'busy' | 'no_evidence' | 'connection_failed' | 'timeout' |
+    'http_error' | 'invalid_json' | 'invalid_output' | 'invalid_citations';
+  model: string | null;
+  httpStatus: number | null;
+}
 
 export interface Evidence {
   id: string; kind: 'price' | 'news' | 'macro' | 'probability' | 'derivative' | 'fundamental' | 'calculation'; title: string; source: string;
@@ -72,6 +78,7 @@ export interface ThesisReview {
 
 export interface Report {
   id: string; period: Period; createdAt: string; previousId: string | null; taskId: string | null; method: Method; model: string | null;
+  modelDiagnostic: ModelDiagnostic | null;
   statusLabel: string; focus: string[]; marks: Mark[]; changes: Change[]; evidence: Evidence[]; sources: SourceMeta[];
   events: FinancialEvent[]; signals: Signal[]; relationships: Relationship[]; analogues: Analogue[]; theses: ThesisReview[];
   calendar: CalendarRelease[]; limitations: string[]; reading: Reading;
@@ -95,7 +102,7 @@ export interface Run {
     nextAttemptAt: string | null; sentAt: string | null }[];
 }
 export interface Settings {
-  automatic: boolean; localModel: string | null; notify: boolean; configured: string[];
+  automatic: boolean; localModel: string | null; modelConfigError: string | null; notify: boolean; configured: string[];
   instruments: string[]; conditionId: string | null; statuses: SourceMeta[];
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }

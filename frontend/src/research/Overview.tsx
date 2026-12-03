@@ -6,7 +6,7 @@ import { writeResearch } from './api';
 import type { Evidence, Mark, Period, Report, Signal } from './contract';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
-  PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol, periodLabel, signed, sourceLabel, useResearchAction,
+  PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol, modelDiagnosticLabel, periodLabel, signed, sourceLabel, useResearchAction,
 } from './ui';
 
 const kinds: Record<string, string> = {
@@ -86,8 +86,12 @@ function ReportContent({ report }: { report: Report }) {
     <section className="research-lead" aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
         <div className="research-meta"><span>{periodLabel[report.period]}报告</span><MethodLabel method={report.method} />
+          {report.model && <span>{report.model}</span>}
           {report.marks.some((mark) => mark.source === 'demo') && <FixtureBadge />}</div>
         <h2 id="research-lead-title">{report.reading.headline}</h2>
+        {report.method === 'rules' && report.modelDiagnostic && <p className="research-muted">
+          {report.modelDiagnostic.model && <>{report.modelDiagnostic.model} · </>}{modelDiagnosticLabel(report.modelDiagnostic)}
+        </p>}
         <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} />
       </div>
       <dl className="research-lead-aside">

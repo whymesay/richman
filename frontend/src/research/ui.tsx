@@ -4,7 +4,7 @@ import { Link, useRevalidator, useRouteError, isRouteErrorResponse } from 'react
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
-import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, Nature, Period, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
+import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, ModelDiagnostic, Nature, Period, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
 import { describeFredSource } from './macroSources';
 
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
@@ -17,6 +17,12 @@ export const sourceLabel: Record<string, string> = {
   demo: '本地样例', alpaca: 'Alpaca', massive: 'Massive', aihot: 'AIHOT', polymarket: 'Polymarket', coinbase: 'Coinbase',
   binance: 'Binance', 'binance-futures': 'Binance 合约', okx: 'OKX', none: '未接入', fresh: '可用', stale: '已过期', empty: '暂无数据', unavailable: '暂不可用',
   calculation: '本地计算',
+};
+const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
+  ok: '连接成功，结构化输出和引用有效。', not_configured: '未配置研究模型。', invalid_config: '研究模型配置无效。',
+  busy: '研究模型正在处理另一项请求。', no_evidence: '本轮没有可供模型分析的证据。',
+  connection_failed: '研究模型连接失败。', timeout: '研究模型请求超时。', http_error: '研究模型返回 HTTP 错误',
+  invalid_json: '研究模型返回无效 JSON。', invalid_output: '研究模型输出不符合要求的结构。', invalid_citations: '研究模型引用无效。',
 };
 const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -43,7 +49,10 @@ export function labelSymbol(value: string) {
   return value.split(':').at(-1) ?? value;
 }
 export function MethodLabel({ method }: { method: Method }) {
-  return <span className="research-tag">{method === 'local_model' ? '本地 AI' : '本地规则'}</span>;
+  return <span className="research-tag">{method === 'local_model' ? '自部署模型' : '本地规则'}</span>;
+}
+export function modelDiagnosticLabel({ status, httpStatus }: ModelDiagnostic) {
+  return httpStatus === null ? modelStatusLabel[status] : `${modelStatusLabel[status]}（${httpStatus}）。`;
 }
 export function LocalTime({ value }: { value: string | null }) {
   return value ? <time dateTime={value} title={new Date(value).toISOString()}>{dateFormat.format(new Date(value))}</time> : <span>—</span>;

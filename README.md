@@ -53,13 +53,18 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | `RICHMAN_SEC_USER_AGENT`、`RICHMAN_SEC_CIKS` | 启用 SEC EDGAR。用带联系邮箱的 User-Agent。CIK 为标的 ID 到 SEC CIK 的 JSON 对象，例如 `{"XNAS:MU":"723125"}`。省略映射时使用 AAPL 和 MU。 |
 | `RICHMAN_RESEARCH_RSS` | JSON 数组，每项包含 `name`、`url`、`nature`，可带 `instruments`。`nature` 取 `official`、`report` 或 `rumor`，用于标记官方 IR、媒体和传闻来源。 |
 | `RICHMAN_RESEARCH_CALENDARS` | JSON 数组，每项包含官方 ICS 的 `name`、`url` 和可选的 `instruments`。带标的的条目进入相关持仓的风险日历。 |
-| `RICHMAN_LOCAL_MODEL_URL`、`RICHMAN_LOCAL_MODEL` | 可选的本地 OpenAI 兼容服务和模型名。地址含 `/v1`，例如 `http://127.0.0.1:11434/v1`，Docker Desktop 可用 `http://host.docker.internal:11434/v1`。模型需支持 JSON 输出。 |
+| `RICHMAN_LOCAL_MODEL_URL`、`RICHMAN_LOCAL_MODEL` | 一起设置 OpenAI 兼容服务的 API 基础地址和模型名，例如 `http://127.0.0.1:11434/v1`。Docker Desktop 可用 `http://host.docker.internal:11434/v1`。模型需支持 Chat Completions JSON 输出。 |
+| `RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS` | 额外受信任的主机名或 IP，以逗号分隔，填写主机部分。使用 `http://ollama:11434/v1`、`http://10.10.10.20:11434/v1` 或 `https://models.internal/llm/v1` 时，将对应的 `ollama`、`10.10.10.20` 或 `models.internal` 加入列表。 |
+| `RICHMAN_LOCAL_MODEL_API_KEY` | 可选，作为 Bearer 凭据发送给所配模型服务。网关使用 HTTPS 时校验服务端证书。 |
+| `RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS`、`RICHMAN_LOCAL_MODEL_MAX_TOKENS` | 可选。请求总超时（正数秒，默认 25）和生成上限（正整数 token，默认 1400）。 |
 
 例如，BTC 价格条件可配置 `{"instruments":["CRYPTO:BTC-USD"],"topic":"加密货币","reason":"以 Coinbase BTC-USD 的指定时点价格结算","status":"confirmed"}`，用该市场的完整条件 ID 作键。利率决议可填写利率主题和选定的标的，公司监管审批可填写相关公司及行业。报价证据保存配置依据、确认状态、市场截止时间及判定规则。
 
 自动任务失败后每 5 分钟重试，最多重试 3 次，且每次重试都安排在下一次例行运行前。任务页分别显示最近成功、计划重试和通知状态。通知包含标的、信号变化与关注理由、相关主题以及原报告链接。失败渠道每 5 分钟补发，服务重启后从 SQLite 接续。通知接收端已收到但本地未能确认时，重试可能产生重复消息。
 
-研究模型只调用回环地址或 Docker 的宿主机别名，按本轮证据引用生成解读。外部材料以不可信数据传递，模型没有执行工具或凭据。`OPENAI_API_KEY` 仅控制单标的云端解读，其合成证据限制见下文。启用实际来源前应核对用途许可、本机存储和模型访问权限。
+研究模型向配置的服务发送本轮证据。连接仅接受 HTTP(S)，默认信任回环和 Docker 宿主机别名。额外主机由部署者显式信任，模型凭据单独配置。`OPENAI_API_KEY` 仅控制单标的云端解读，其合成证据限制见下文。启用实际来源前应核对用途许可、本机存储和模型访问权限。
+
+重启服务后，可在「系统设置」中用合成样例测试连接、结构化输出和引用。无模型配置或模型请求失败时，本轮报告使用本地规则，首页显示该报告的解读方式和回退原因。
 
 投资主题报告按新公告复核假设及失效条件，并引用对应标题和原文。指定标的的主题逐条核对证据的来源映射，缺少映射时从该条标题识别标的。内置规则按公告中的事实表述匹配同文或明确表示数量翻倍的同义表述。配置本地模型后，可核对更多同义的官方公告。报告给出待核对的线索，主题判断和修订由用户保存。
 
@@ -86,7 +91,9 @@ python3.13 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
 env -u APCA_API_KEY_ID -u APCA_API_SECRET_KEY -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
   -u RICHMAN_AIHOT_URL -u FRED_API_KEY -u RICHMAN_SEC_USER_AGENT -u RICHMAN_RESEARCH_RSS \
-  -u RICHMAN_RESEARCH_CALENDARS -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL \
+  -u RICHMAN_RESEARCH_CALENDARS -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL -u RICHMAN_LOCAL_MODEL \
+  -u RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS -u RICHMAN_LOCAL_MODEL_API_KEY \
+  -u RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS -u RICHMAN_LOCAL_MODEL_MAX_TOKENS \
   -u OPENAI_API_KEY -u RICHMAN_BRIEF_NOTIFICATION_URLS -u RICHMAN_RESEARCH_NOTIFICATION_URLS \
   RICHMAN_POLYMARKET_MODE=demo RICHMAN_RESEARCH_AUTO=1 RICHMAN_RESEARCH_DB="$PWD/.venv/research-demo.sqlite3" \
   .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000

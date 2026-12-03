@@ -1086,6 +1086,27 @@
         }
       }
     },
+    "/api/v1/research/settings/model-test": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Test Model",
+        "operationId": "test_model_api_v1_research_settings_model_test_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelDiagnostic"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/macro": {
       "get": {
         "tags": [
@@ -3536,6 +3557,54 @@
           "evidenceId"
         ],
         "title": "MarketMark"
+      },
+      "ModelDiagnostic": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_configured",
+              "invalid_config",
+              "busy",
+              "no_evidence",
+              "connection_failed",
+              "timeout",
+              "http_error",
+              "invalid_json",
+              "invalid_output",
+              "invalid_citations"
+            ],
+            "title": "Status"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "httpStatus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Httpstatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ModelDiagnostic"
       },
       "Monitor": {
         "properties": {
@@ -6000,6 +6069,16 @@
             ],
             "title": "Model"
           },
+          "modelDiagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelDiagnostic"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "statusLabel": {
             "type": "string",
             "title": "Statuslabel"
@@ -6506,6 +6585,17 @@
               }
             ],
             "title": "Localmodel"
+          },
+          "modelConfigError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modelconfigerror"
           },
           "notify": {
             "type": "boolean",

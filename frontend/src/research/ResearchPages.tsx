@@ -382,7 +382,7 @@ export function SourcesPage() {
       <Panel title="CPI 公告事件研究" action={<Link className="text-link" to="/lab">前往历史回放</Link>}>
         <p className="research-note">公告索引随应用提供，运行回放时使用 Kibot 访客接口取数。无需账号或 API Key。{' '}
           <a className="text-link" href="https://www.kibot.com/license.html" target="_blank" rel="noreferrer">Kibot 使用许可</a></p>
-        <SourcesTable items={settings.cpiStudySources} />
+        <SourcesTable items={settings.cpiStudySources} caption="CPI 公告事件研究来源状态" />
         {settings.cpiStudySources.map((source) => source.missingSessions ? <p key={source.source} className="research-note">
           {sourceLabel[source.source]} 缺少 {source.missingSessions} 个窗口交易日。</p> : null)}
       </Panel>

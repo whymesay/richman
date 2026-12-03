@@ -209,8 +209,8 @@ export function CalendarList({ releases }: { releases: CalendarRelease[] }) {
   ))}</ul> : <p className="research-muted">暂无已接入的官方发布日期。</p>;
 }
 
-export function SourcesTable({ items }: { items: SourceMeta[] }) {
-  return items.length ? <DataTable caption="来源和时效" labels={['来源', '状态', '范围', '数据截止', '最近获取']}>
+export function SourcesTable({ items, caption = '来源和时效' }: { items: SourceMeta[]; caption?: string }) {
+  return items.length ? <DataTable caption={caption} labels={['来源', '状态', '范围', '数据截止', '最近获取']}>
     {items.map((item, index) => {
       const fred = describeFredSource(item);
       const pending = item.source.startsWith('kibot:') && item.status === 'empty' && !item.fetchedAt;

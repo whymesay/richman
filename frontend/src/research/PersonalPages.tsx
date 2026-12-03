@@ -162,6 +162,10 @@ export function LabPage() {
             {replayMode === 'cpi' && replay.busy ? '正在获取复权日线…' : replayMode === 'cpi' ? '运行 CPI 公告事件研究' : '运行回测'}
           </button></div><Feedback {...replay} />
         </form>
+          {replayMode === 'cpi' && <div role="status" aria-atomic="true">
+            {replay.busy ? <span className="sr-only">正在获取复权日线。</span>
+              : cpiStudy && <p className="research-note">完整样本 {cpiStudy.samples.length}/{cpiStudy.expectedSamples} 期</p>}
+          </div>}
           {cpiStudy && replayMode === 'cpi' && <CpiStudyResult study={cpiStudy} />}
           {study && (replayMode === 'event' || replayMode === 'macro') && <div className="research-subsection">
             <div className="research-row-title">

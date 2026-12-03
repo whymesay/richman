@@ -132,6 +132,8 @@ async def _kibot_closes(
         content = bytearray()
         async with asyncio.timeout(20), client.stream("GET", _KIBOT_URL, params=params) as response:
             response.raise_for_status()
+            if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                return None
             async for chunk in response.aiter_bytes():
                 if len(content) + len(chunk) > _MAX_BYTES:
                     return None
@@ -169,7 +171,7 @@ class CpiReplay:
         ]
         start, end = windows[0][0], windows[-1][-1]
         sessions = {session.date() for session in calendar.sessions_in_range(start, end)}
-        async with AsyncClient(timeout=12, headers={"Accept": "text/csv,text/plain"}) as client:
+        async with AsyncClient(timeout=12, headers={"Accept": "text/csv,text/plain", "Accept-Encoding": "identity"}) as client:
             quotes = await asyncio.gather(*(_kibot_closes(client, symbol, start, end, sessions) for symbol in _SYMBOLS))
 
         required = {session for window in windows for session in window}

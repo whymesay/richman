@@ -12,7 +12,6 @@ export function CpiStudyResult({ study }: { study: CpiStudy }) {
   const count = study.samples.length;
   return <section className="research-subsection" aria-label="CPI 公告事件研究结果">
     <h3>SOXX 相对 QQQ</h3>
-    <p role="status">完整样本 {count}/{study.expectedSamples} 期</p>
     {unavailable.length > 0 ? <p className="research-feedback is-error" role="alert">
       {unavailable.map(({ source }) => sourceLabel[source] ?? source).join('、')} 取数失败。请重试或<Link className="text-link" to="/sources">查看数据源</Link>。
     </p> : study.missingQuoteMonths.length > 0 && <details className="research-details">

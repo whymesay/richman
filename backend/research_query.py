@@ -1,13 +1,77 @@
 import re
+from datetime import datetime
+from math import isfinite
 
-from .research_analysis import BENCHMARK_ID, MACRO_NAMES, relationships
+from .research_analysis import BENCHMARK_ID, MACRO_NAMES, key, relationships
 from .research_metrics import analyze_portfolio, event_study, summarize_predictions
-from .research_models import ResearchReport, ToolFinding
+from .research_models import CalculationTrace, EvidenceItem, ResearchReport, ToolFinding
+from .research_sources import FundamentalFact
 from .research_store import ResearchStore
 
 
 def _percent(value: float | None) -> str:
     return "暂无样本" if value is None else f"{value * 100:.2f}%"
+
+
+def _net_margin(facts: list[FundamentalFact]) -> tuple[FundamentalFact, FundamentalFact, float] | None:
+    revenues = {(fact.start, fact.end, fact.unit): fact for fact in facts
+                if fact.field == "RevenueFromContractWithCustomerExcludingAssessedTax"}
+    for income in facts:
+        if income.field != "NetIncomeLoss" or income.start is None:
+            continue
+        revenue = revenues.get((income.start, income.end, income.unit))
+        if revenue is not None:
+            if revenue.value <= 0:
+                return None
+            value = income.value / revenue.value * 100
+            return (income, revenue, value) if isfinite(value) else None
+    return None
+
+
+def _fiscal_period(fact: FundamentalFact) -> str:
+    return f"{fact.start} 至 {fact.end}" if fact.start else f"截至 {fact.end}"
+
+
+def sec_findings(
+    asset: str, facts: list[FundamentalFact], now: datetime, *, include_margin: bool,
+) -> tuple[list[ToolFinding], dict[str, EvidenceItem]]:
+    evidence: dict[str, EvidenceItem] = {}
+
+    def record_fact(fact: FundamentalFact) -> EvidenceItem:
+        evidence_id = key("sec_fact", asset, fact.cik, fact.accession, fact.form, fact.field,
+                          fact.start, fact.end, fact.filed, fact.unit, fact.value)
+        if evidence_id not in evidence:
+            evidence[evidence_id] = EvidenceItem(
+                id=evidence_id, kind="fundamental", title=f"{asset} · {fact.title}", source=f"sec:{fact.cik}",
+                observedAt=now, eventDate=fact.end, value=fact.value, unit=fact.unit, url=str(fact.url),
+                instruments=[asset], nature="official", filing=fact,
+            )
+        return evidence[evidence_id]
+
+    findings = []
+    if include_margin:
+        title = f"{asset} · 净利率"
+        if result := _net_margin(facts):
+            income, revenue, value = result
+            inputs = [record_fact(income).id, record_fact(revenue).id]
+            formula = "净利润 ÷ 营业收入 × 100"
+            evidence_id = key("sec_net_margin", *inputs)
+            evidence[evidence_id] = EvidenceItem(
+                id=evidence_id, kind="calculation", title=title, source="calculation", value=value, unit="%",
+                observedAt=now, eventDate=income.end, instruments=[asset], detail=f"会计期间 {_fiscal_period(income)}",
+                calculation=CalculationTrace(formula=formula, inputEvidenceIds=inputs),
+            )
+            findings.append(ToolFinding(title=title, text=f"{_fiscal_period(income)}，净利率 {value:.2f}%。",
+                                        evidenceIds=[evidence_id]))
+        else:
+            findings.append(ToolFinding(title=title, text="缺少同一会计期间、同币种的净利润和正数营业收入。"))
+
+    for fact in {item.field: item for item in reversed(facts)}.values():
+        item = record_fact(fact)
+        value = f"{fact.value:,}".removesuffix(".0")
+        findings.append(ToolFinding(title=item.title, text=f"{_fiscal_period(fact)}，{value} {fact.unit}，申报日 {fact.filed}。",
+                                    evidenceIds=[item.id], url=item.url))
+    return findings, evidence
 
 
 def research_tools(question: str, assets: list[str], report: ResearchReport, store: ResearchStore) -> list[ToolFinding]:

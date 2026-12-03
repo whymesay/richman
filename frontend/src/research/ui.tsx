@@ -16,6 +16,7 @@ export const thesisLabel: Record<ThesisStatus, string> = { watch: '跟踪中', s
 export const sourceLabel: Record<string, string> = {
   demo: '本地样例', alpaca: 'Alpaca', massive: 'Massive', aihot: 'AIHOT', polymarket: 'Polymarket', coinbase: 'Coinbase',
   binance: 'Binance', 'binance-futures': 'Binance 合约', okx: 'OKX', none: '未接入', fresh: '可用', stale: '已过期', empty: '暂无数据', unavailable: '暂不可用',
+  calculation: '本地计算',
 };
 const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -87,6 +88,7 @@ export function EvidenceLinks({ ids, evidence = [], reportId }: { ids: string[];
 export function EvidenceRow({ item }: { item: Evidence }) {
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
+  const conceptUrl = safeSourceUrl(item.filing?.conceptUrl);
   return (
     <li className="research-list-item">
       <div className="research-row-title">
@@ -97,7 +99,16 @@ export function EvidenceRow({ item }: { item: Evidence }) {
       </div>
       <p className="research-muted">{sourceLabel[item.source] ?? item.source} {item.eventDate && `· ${item.eventDate}`} {item.publishedAt && <>· 发布 <UtcTime value={item.publishedAt} /></>}</p>
       {item.observedAt && <p className="research-muted">采集 <UtcTime value={item.observedAt} /></p>}
+      {item.filing && <>
+        <p>会计期间 {item.filing.start ? `${item.filing.start} 至 ` : '截至 '}{item.filing.end}</p>
+        <p>申报日期 {item.filing.filed} · {item.filing.form} · 文件编号 {item.filing.accession}</p>
+        {conceptUrl && <p><a className="text-link" href={conceptUrl} target="_blank" rel="noreferrer">us-gaap:{item.filing.field} ↗</a></p>}
+      </>}
       {item.detail && <p>{item.detail}</p>}
+      {item.calculation && <>
+        <p>计算公式 {item.calculation.formula}</p>
+        <p>计算输入（按公式顺序）<EvidenceLinks ids={item.calculation.inputEvidenceIds} /></p>
+      </>}
     </li>
   );
 }

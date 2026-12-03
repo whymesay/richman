@@ -85,6 +85,11 @@ def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
     return [model.model_validate_json(row[0]) for row in cursor]
 
 
+def _archive_evidence(db: sqlite3.Connection, items: list[EvidenceItem]) -> None:
+    db.executemany("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)",
+                   ((item.id, item.model_dump_json()) for item in items))
+
+
 def _archive_macro(db: sqlite3.Connection, batch: SourceBatch, at: datetime) -> None:
     observed = _iso(at)
     statuses = {status.source: status.status for status in batch.statuses}
@@ -222,8 +227,7 @@ class ResearchStore:
                     archive_id = sha256(serialized.encode()).hexdigest()
                     db.execute("INSERT OR IGNORE INTO market_snapshot VALUES (?, ?)", (archive_id, serialized))
                     db.execute("INSERT INTO report_snapshot VALUES (?, ?, ?, ?)", (report.id, instrument, archive_id, _iso(now)))
-                db.executemany("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)",
-                               [(item.id, item.model_dump_json()) for item in report.evidence])
+                _archive_evidence(db, report.evidence)
                 _archive_macro(db, batch, report.createdAt)
                 db.executemany("""
                     INSERT INTO financial_event VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET
@@ -317,6 +321,10 @@ class ResearchStore:
             """, (snapshot.instrument.id, snapshot.marketMeta.source))
             archives = ((datetime.fromisoformat(observed), Overview.model_validate_json(data)) for observed, data in rows)
             return backtest_direction(snapshot, horizon, lookback, archives=archives)
+
+    def save_evidence(self, items: list[EvidenceItem]) -> None:
+        with self.connect() as db:
+            _archive_evidence(db, items)
 
     def evidence(self, ids: list[str], *, report_id: str | None = None) -> list[EvidenceItem]:
         if not ids:

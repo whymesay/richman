@@ -65,17 +65,25 @@ class LocalResearchModel:
             return None
         by_alias = {f"E{index}": item.id for index, item in enumerate(evidence[:36], 1)}
         alias_by_id = {value: alias for alias, value in by_alias.items()}
+        model_evidence = []
+        for alias, item in zip(by_alias, evidence):
+            row = dict(ref=alias, title=item.title[:220], source=item.source, kind=item.kind,
+                       nature=item.nature, observedDate=str(item.eventDate or item.publishedAt or item.observedAt),
+                       value=item.value, unit=item.unit, detail=(item.detail or "")[:270])
+            if item.filing is not None:
+                row.update(filing=item.filing.model_dump(mode="json"), url=item.url)
+            if item.calculation is not None:
+                row.update(formula=item.calculation.formula,
+                           inputRefs=[alias_by_id[ref] for ref in item.calculation.inputEvidenceIds if ref in alias_by_id])
+            model_evidence.append(row)
         payload = {
             "question": question[:400],
             "events": {event_id: [alias_by_id[item] for item in ids if item in alias_by_id]
                        for event_id, ids in (events or {}).items()},
-            "calculations": [dict(title=item.title[:150], result=item.text[:300],
+            "calculations": [dict(title=item.title[:150], result=item.text[:300], url=item.url,
                                   refs=[alias_by_id[ref] for ref in item.evidenceIds if ref in alias_by_id])
                              for item in (findings or [])[:12]],
-            "evidence": [dict(ref=alias, title=item.title[:220], source=item.source, kind=item.kind,
-                              nature=item.nature, observedDate=str(item.eventDate or item.publishedAt or item.observedAt),
-                              value=item.value, unit=item.unit, detail=(item.detail or "")[:270])
-                         for alias, item in zip(by_alias, evidence)],
+            "evidence": model_evidence,
         }
         statements = {check: {"text": text, "refs": refs} for check, (text, ids) in (hypothesis_statements or {}).items()
                       if (refs := [alias_by_id[ref] for ref in ids if ref in alias_by_id])}

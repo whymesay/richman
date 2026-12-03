@@ -27,7 +27,7 @@ from .research_models import (
     Claim, EventConclusion, EvidenceItem, MarketMark, Monitor, MonitorDraft, Reading, ResearchPeriod, ResearchReport,
     RunRecord, Signal, SourceSettings, StoredEventAnalysis, ToolFinding, WorkspaceResult,
 )
-from .research_query import research_tools
+from .research_query import research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch
 from .research_store import ResearchConflict, ResearchStore
 
@@ -477,16 +477,27 @@ class ResearchEngine:
         known.update({item.id: item for item in report.evidence})
         matched_assets = assets_for(question, {asset: instrument.name for asset, instrument in self.instruments.items()})
         tools = await run_in_threadpool(research_tools, question, matched_assets, report, self.store)
-        if matched_assets and any(term in question for term in ("基本面", "财报", "存货", "库存", "资本开支", "收入", "净利润")):
-            as_of = self.now().astimezone(NEW_YORK).date() - timedelta(days=1)
+        sec_tools: list[ToolFinding] = []
+        sec_evidence: dict[str, EvidenceItem] = {}
+        wants_margin = any(term in question for term in ("净利率", "净利润率"))
+        financial_question = any(term in question for term in ("基本面", "财报", "存货", "库存", "资本开支", "收入", "净利润"))
+        if matched_assets and (wants_margin or financial_question):
+            now = self.now()
+            as_of = now.astimezone(NEW_YORK).date() - timedelta(days=1)
             for asset in matched_assets[:3]:
                 facts = await run_in_threadpool(self.sources.fundamentals_at, asset, as_of)
-                for fact in {item.field: item for item in reversed(facts)}.values():
-                    period = f"{fact.start} 至 {fact.end}" if fact.start else str(fact.end)
-                    tools.append(ToolFinding(title=f"{asset} · {fact.title}", text=f"{period}，{fact.value:,.0f} {fact.unit}，申报日 {fact.filed}。",
-                                             url=str(fact.url)))
-        tool_refs = list(dict.fromkeys(ref for item in tools for ref in item.evidenceIds))
-        known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, tool_refs) if item.id not in known})
+                findings, evidence = sec_findings(asset, facts, now, include_margin=wants_margin)
+                sec_tools.extend(findings)
+                sec_evidence.update(evidence)
+            if sec_evidence:
+                await run_in_threadpool(self.store.save_evidence, list(sec_evidence.values()))
+        tool_refs = list(dict.fromkeys([
+            *(ref for item in sec_tools for ref in item.evidenceIds), *sec_evidence,
+            *(ref for item in tools for ref in item.evidenceIds),
+        ]))
+        tools = sec_tools + tools
+        missing = [ref for ref in tool_refs if ref not in known]
+        known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, missing)})
         assets = set(matched_assets)
         terms = re.findall(r"[A-Za-z0-9]+|[㐀-鿿]{2,}", question.lower())
         terms.extend(question[index:index + 2] for index in range(len(question) - 1) if re.fullmatch(r"[㐀-鿿]{2}", question[index:index + 2]))
@@ -494,7 +505,8 @@ class ResearchEngine:
             text = item.title.lower() + " " + (item.detail or "").lower()
             return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in set(terms))
         relevant = sorted((item for item in known.values() if relevance(item)), key=relevance, reverse=True)
-        matches = list({item.id: item for item in [*(known[ref] for ref in tool_refs if ref in known), *relevant]}.values())[:22]
+        tool_items = (known[ref] for ref in tool_refs if ref in known)
+        matches = list({item.id: item for item in [*tool_items, *relevant]}.values())[:36 if sec_evidence else 22]
         if not matches:
             matches = [item for item in report.evidence if item.kind != "news"][:8]
         synthesis = await self._synthesize(matches, question, findings=tools)

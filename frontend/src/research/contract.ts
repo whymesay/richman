@@ -9,9 +9,11 @@ export type Unit = 'percent' | 'pp' | 'points';
 export type Method = 'rules' | 'local_model';
 
 export interface Evidence {
-  id: string; kind: 'price' | 'news' | 'macro' | 'probability' | 'derivative'; title: string; source: string;
+  id: string; kind: 'price' | 'news' | 'macro' | 'probability' | 'derivative' | 'fundamental' | 'calculation'; title: string; source: string;
   publishedAt: string | null; observedAt: string | null; eventDate: string | null; url: string | null;
   instruments: string[]; value: number | null; unit: string | null; detail: string | null; nature: Nature | null;
+  filing: { field: string; start: string | null; end: string; filed: string; cik: string; accession: string; form: string; conceptUrl: string } | null;
+  calculation: { formula: string; inputEvidenceIds: string[] } | null;
 }
 
 export interface Mark {

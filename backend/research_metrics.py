@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
-from itertools import combinations, pairwise
+from itertools import chain, combinations, pairwise
 from math import fsum, isclose
 from statistics import correlation, fmean
 from typing import Annotated, Literal
@@ -416,28 +416,68 @@ def summarize_predictions(predictions: list[Prediction], evaluations: dict[str, 
     )
 
 
-@validate_call
-def backtest_direction(overview: Overview, horizon: _Horizon, lookback: _Lookback) -> BacktestResult:
-    history = _observations(overview)
-    samples = []
-    for signal in range(lookback, len(history) - horizon - 1):
-        closes = [row.bar.close for row in history[signal - lookback:signal + 1]]
-        if all(previous < current for previous, current in pairwise(closes)):
-            direction = "bullish"
-        elif all(previous > current for previous, current in pairwise(closes)):
-            direction = "bearish"
-        else:
-            continue
+def _signal_direction(window: list[_Observation]) -> _Direction | None:
+    if all(previous.bar.close < current.bar.close for previous, current in pairwise(window)):
+        return "bullish"
+    if all(previous.bar.close > current.bar.close for previous, current in pairwise(window)):
+        return "bearish"
+    return None
 
-        window = history[signal - lookback:signal + horizon + 2]
+
+@validate_call
+def backtest_direction(
+    overview: Overview, horizon: _Horizon, lookback: _Lookback, *, archives: Iterable[tuple[datetime, Overview]] = (),
+) -> BacktestResult:
+    history = _observations(overview)
+    entries = {row.previous_date: index for index, row in enumerate(history[:-horizon]) if row.previous_date is not None}
+    decisions: dict[date, tuple[_Direction | None, bool]] = {}
+    if entries:
+        versions = ((max(at, snapshot.marketMeta.fetchedAt or at), _observations(snapshot)) for at, snapshot in archives)
+        has_archive = False
+        for known_at, observed in chain(versions, ((None, history),)):
+            if known_at is None and has_archive:
+                break
+            if not observed:
+                continue
+            for signal in range(lookback, len(observed)):
+                row = observed[signal]
+                if known_at is not None and row.close_at > known_at:
+                    break
+                day = row.bar.sessionDate
+                entry = entries.get(day)
+                if entry is None or day in decisions:
+                    continue
+                retrospective = known_at is None or known_at >= history[entry].close_at
+                # 仅首次归档可为采集开始前的信号提供回溯样本。
+                if retrospective and has_archive:
+                    continue
+                window = observed[signal - lookback:signal + 1]
+                if _contiguous(window):
+                    decisions[day] = (_signal_direction(window), retrospective)
+            has_archive = True
+            if len(decisions) == len(entries):
+                break
+
+    samples = []
+    retrospective_count = 0
+    for day, entry in entries.items():
+        direction, retrospective = decisions.get(day, (None, False))
+        if direction is None:
+            continue
+        window = history[entry:entry + horizon + 1]
         if _contiguous(window):
-            outcome = _outcome(direction, window[lookback + 1:])
-            samples.append(BacktestSample(**outcome.model_dump(), signalDate=history[signal].bar.sessionDate))
+            outcome = _outcome(direction, window)
+            samples.append(BacktestSample(**outcome.model_dump(), signalDate=day))
+            retrospective_count += retrospective
+    signal_basis = "信号使用下一交易日收盘前首次归档的完整日线。"
+    if retrospective_count:
+        signal_basis += f" 有 {retrospective_count} 个回溯样本缺少时点归档，使用首次归档或当前可用日线。"
     return BacktestResult(
         instrumentId=overview.instrument.id, source=overview.marketMeta.source, horizon=horizon, lookback=lookback,
         rule=f"连续 {lookback} 个收盘涨幅为正则看涨，为负则看跌。下一交易日收盘入场，第 {horizon} 个后续交易日收盘离场。",
         limitations=[
-            "仅用所给日线回放价格规则，缺口使窗口失效。当前历史日线可能经过复权或修订。",
+            signal_basis,
+            "日线缺口使窗口失效。收益使用当前可用的日线，可能经过复权或修订。",
             "持有窗口可能重叠。方向收益为看涨的标的收益或看跌的标的收益取反，未计费用、股息和实际成交约束。",
             "这些样本是历史规则信号，独立于已发布预测的统计。",
         ],

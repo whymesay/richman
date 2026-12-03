@@ -11,7 +11,8 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from .models import Overview
-from .research_metrics import PortfolioPosition, Prediction, PredictionEvaluation
+from .research_analysis import macro_evidence
+from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, ReportSummary,
     ResearchPeriod, ResearchReport, RunRecord, Thesis, ThesisDraft, ThesisEdit,
@@ -39,9 +40,11 @@ CREATE TABLE IF NOT EXISTS report_snapshot (
 );
 CREATE INDEX IF NOT EXISTS instrument_snapshots ON report_snapshot(instrument_id, observed DESC);
 CREATE TABLE IF NOT EXISTS research_evidence (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS macro_observation (
-    series TEXT NOT NULL, observed TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(series, observed)
+CREATE TABLE IF NOT EXISTS macro_vintage (
+    series TEXT NOT NULL, period TEXT NOT NULL, observed TEXT NOT NULL, value REAL NOT NULL,
+    evidence_id TEXT REFERENCES research_evidence(id), PRIMARY KEY(series, period, observed)
 );
+CREATE INDEX IF NOT EXISTS macro_replay ON macro_vintage(series, observed DESC, period DESC) WHERE evidence_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS prediction_observation (
     series TEXT NOT NULL, mark_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(series, mark_id)
 );
@@ -75,6 +78,29 @@ def _row(row: sqlite3.Row | None, model: type[Model]) -> Model | None:
 
 def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
     return [model.model_validate_json(row[0]) for row in cursor]
+
+
+def _archive_macro(db: sqlite3.Connection, batch: SourceBatch, at: datetime) -> None:
+    observed = _iso(at)
+    statuses = {status.source: status.status for status in batch.statuses}
+    for series in batch.macro:
+        if statuses.get(f"fred:{series.id}", "fresh") != "fresh":
+            continue
+        # 每个观察期内的 observed 唯一。SQLite 取 MAX 所在行的 value。
+        known = {period: value for period, value, _ in db.execute("""
+            SELECT period, value, MAX(observed) FROM macro_vintage WHERE series = ? GROUP BY period
+        """, (series.id,))}
+        for point in series.observations:
+            period = point.date.isoformat()
+            if known.get(period) == point.value:
+                continue
+            evidence_id = None
+            if known:
+                item = macro_evidence(series, point, at)
+                evidence_id = item.id
+                db.execute("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)", (item.id, item.model_dump_json()))
+            db.execute("INSERT OR IGNORE INTO macro_vintage VALUES (?, ?, ?, ?, ?)",
+                       (series.id, period, observed, point.value, evidence_id))
 
 
 class ResearchConflict(Exception):
@@ -121,6 +147,16 @@ class ResearchStore:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
                 db.executescript(SCHEMA)
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                        reports = db.execute("""
+                            SELECT sources, created FROM research_report WHERE json_array_length(sources, '$.macro') > 0
+                            ORDER BY created, rowid
+                        """)
+                        for data, created in reports:
+                            _archive_macro(db, SourceBatch.model_validate_json(data), datetime.fromisoformat(created))
+                        db.execute("PRAGMA user_version = 1")
             finally:
                 if self.keeper is None:
                     db.close()
@@ -182,14 +218,7 @@ class ResearchStore:
                     db.execute("INSERT INTO report_snapshot VALUES (?, ?, ?, ?)", (report.id, instrument, archive_id, _iso(now)))
                 db.executemany("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)",
                                [(item.id, item.model_dump_json()) for item in report.evidence])
-                for mark in report.marks:
-                    if mark.category == "macro" and mark.status == "fresh":
-                        previous = _row(db.execute("""
-                            SELECT data FROM macro_observation WHERE series = ? ORDER BY observed DESC LIMIT 1
-                        """, (mark.id,)).fetchone(), MarketMark)
-                        if previous is None or (mark.date, mark.value) != (previous.date, previous.value):
-                            db.execute("INSERT OR IGNORE INTO macro_observation VALUES (?, ?, ?)",
-                                       (mark.id, _iso(report.createdAt), mark.model_dump_json()))
+                _archive_macro(db, batch, report.createdAt)
                 db.executemany("""
                     INSERT INTO financial_event VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                     published = excluded.published, data = excluded.data
@@ -226,13 +255,12 @@ class ResearchStore:
     def macro_updates(self, series: str) -> list[tuple[str, str, datetime]]:
         with self.connect() as db:
             rows = db.execute("""
-                SELECT data, observed FROM macro_observation WHERE series = ? ORDER BY observed DESC LIMIT 401
-            """, (series,)).fetchall()
-        updates = []
-        for data, observed in rows[:-1]:
-            mark = MarketMark.model_validate_json(data)
-            updates.append((f"{mark.name} · {mark.date} · {mark.value:g} {mark.unit}", mark.evidenceId, datetime.fromisoformat(observed)))
-        return updates
+                SELECT json_extract(e.data, '$.title'), v.period, v.value, json_extract(e.data, '$.unit'), v.evidence_id, v.observed
+                FROM macro_vintage v JOIN research_evidence e ON e.id = v.evidence_id
+                WHERE v.series = ? AND v.evidence_id IS NOT NULL ORDER BY v.observed DESC, v.period DESC LIMIT 400
+            """, (series,))
+            return [(f"{title} · {period} · {value:g} {unit}", evidence_id, datetime.fromisoformat(observed))
+                    for title, period, value, unit, evidence_id, observed in rows]
 
     def history(self, limit: int) -> list[ReportSummary]:
         with self.connect() as db:
@@ -268,6 +296,16 @@ class ResearchStore:
                 SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
                 WHERE instrument_id = ? ORDER BY observed DESC LIMIT 1
             """, (instrument_id,)).fetchone(), Overview)
+
+    def price_replay(self, snapshot: Overview, horizon: int, lookback: int) -> BacktestResult:
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT MIN(r.observed), s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
+                WHERE r.instrument_id = ? AND json_extract(s.data, '$.marketMeta.source') = ?
+                GROUP BY r.snapshot_id ORDER BY MIN(r.observed), r.snapshot_id
+            """, (snapshot.instrument.id, snapshot.marketMeta.source))
+            archives = ((datetime.fromisoformat(observed), Overview.model_validate_json(data)) for observed, data in rows)
+            return backtest_direction(snapshot, horizon, lookback, archives=archives)
 
     def evidence(self, ids: list[str]) -> list[EvidenceItem]:
         if not ids:

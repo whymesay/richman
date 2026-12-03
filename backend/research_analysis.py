@@ -13,7 +13,7 @@ from .research_models import (
     Analogue, Change, Claim, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, Nature, Reading, Relationship,
     ResearchPeriod, Signal, Thesis, ThesisReview,
 )
-from .research_sources import SourceBatch
+from .research_sources import MacroPoint, MacroSeries, SourceBatch
 
 
 INDEX_ID = "XNAS:QQQ"
@@ -210,6 +210,15 @@ def intraday_marks(
     return marks, evidence
 
 
+def macro_evidence(series: MacroSeries, point: MacroPoint, observed_at: datetime | None) -> EvidenceItem:
+    return EvidenceItem(
+        id=key("macro", series.id, point.date, point.vintageDate, point.value), kind="macro",
+        title=MACRO_NAMES.get(series.id, series.title), source=f"fred:{series.id}", eventDate=point.date,
+        observedAt=observed_at, url=str(series.url), value=point.value, unit="%" if series.unit == "Percent" else "指数点",
+        detail=f"ALFRED 查询版本 {point.vintageDate.isoformat()}。",
+    )
+
+
 def macro_marks(batch: SourceBatch, now: datetime) -> tuple[list[MarketMark], list[EvidenceItem]]:
     marks, evidence = [], []
     statuses = {status.source: status for status in batch.statuses}
@@ -218,19 +227,12 @@ def macro_marks(batch: SourceBatch, now: datetime) -> tuple[list[MarketMark], li
             continue
         newest = series.observations[-1]
         movement = newest.value - series.observations[-2].value if len(series.observations) > 1 else None
-        source = f"fred:{series.id}"
-        state = statuses.get(source)
-        unit = "%" if series.unit == "Percent" else "指数点"
-        name = MACRO_NAMES.get(series.id, series.title)
-        item = EvidenceItem(
-            id=key("macro", series.id, newest.date, newest.vintageDate, newest.value), kind="macro", title=name,
-            source=source, eventDate=newest.date, observedAt=state.fetchedAt if state else now, url=str(series.url),
-            value=newest.value, unit=unit, detail=f"ALFRED 查询版本 {newest.vintageDate.isoformat()}。",
-        )
+        state = statuses.get(f"fred:{series.id}")
+        item = macro_evidence(series, newest, state.fetchedAt if state else now)
         evidence.append(item)
-        marks.append(MarketMark(id=series.id, name=name, category="macro", value=newest.value, unit=unit,
-                                move=movement, moveUnit="pp" if unit == "%" else "points", date=newest.date,
-                                asOf=None, source=source, status=state.status if state else "fresh", evidenceId=item.id))
+        marks.append(MarketMark(id=series.id, name=item.title, category="macro", value=newest.value, unit=item.unit,
+                                move=movement, moveUnit="pp" if item.unit == "%" else "points", date=newest.date,
+                                asOf=None, source=item.source, status=state.status if state else "fresh", evidenceId=item.id))
     return marks, evidence
 
 

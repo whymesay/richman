@@ -1,7 +1,7 @@
 import re
 
 from .research_analysis import BENCHMARK_ID, MACRO_NAMES, relationships
-from .research_metrics import analyze_portfolio, backtest_direction, event_study, summarize_predictions
+from .research_metrics import analyze_portfolio, event_study, summarize_predictions
 from .research_models import ResearchReport, ToolFinding
 from .research_store import ResearchStore
 
@@ -60,9 +60,9 @@ def research_tools(question: str, assets: list[str], report: ResearchReport, sto
         for asset in assets[:3]:
             snapshot = store.snapshot(asset)
             if snapshot:
-                result = backtest_direction(snapshot, horizon, 3)
+                result = store.price_replay(snapshot, horizon, 3)
                 findings.append(ToolFinding(title=f"{snapshot.instrument.symbol} · 连续同向价格规则",
-                                            text=f"{result.sampleCount} 个样本，{horizon} 个交易日方向命中率 {_percent(result.hitRate)}。来源 {result.source}。",
+                                            text=f"{result.sampleCount} 个样本，{horizon} 个交易日方向命中率 {_percent(result.hitRate)}。来源 {result.source}。{result.limitations[0]}",
                                             evidenceIds=[by_id[asset].evidenceId] if asset in by_id else []))
     if "预测" in question and any(term in question for term in ("验证", "表现", "命中", "准确", "校准")):
         predictions, evaluations = store.predictions()

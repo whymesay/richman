@@ -12,10 +12,10 @@ from .market import NEW_YORK
 from .models import SourceMeta
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .research import ResearchEngine, next_run
-from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES
+from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
-    PredictionStats, analyze_portfolio, backtest_direction, event_study, summarize_predictions,
+    PredictionStats, analyze_portfolio, event_study, summarize_predictions,
 )
 from .research_models import (
     EvidenceItem, FinancialEvent, Input, Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput, ReportSummary,
@@ -276,7 +276,7 @@ def backtest(engine: Engine, instrument: str, horizon: Annotated[int, Query(ge=1
              lookback: Annotated[int, Query(ge=1, le=30)] = 3) -> BacktestResult:
     _instrument(engine, instrument)
     snapshot = engine.store.snapshot(instrument) or engine.overview(instrument)
-    return backtest_direction(snapshot, horizon, lookback)
+    return engine.store.price_replay(snapshot, horizon, lookback)
 
 
 @router.get("/lab/event-study")
@@ -286,12 +286,14 @@ def historical_events(
 ) -> EventStudy:
     _instrument(engine, instrument)
     snapshot = engine.store.snapshot(instrument) or engine.overview(instrument)
+    names = {instrument: engine.instruments[instrument].name}
     evidence = []
     for event in engine.store.events(250):
         sources = [(max(item.publishedAt, item.observedAt), item.id, item.title) for item in event.evidence
-                   if instrument in item.instruments and item.publishedAt is not None and item.observedAt is not None
+                   if item.publishedAt is not None and item.observedAt is not None
                    and (not q or q.casefold() in item.title.casefold())
-                   and (item.source == "demo") == (snapshot.marketMeta.source == "demo")]
+                   and (item.source == "demo") == (snapshot.marketMeta.source == "demo")
+                   and (instrument in item.instruments or assets_for(item.title, names))]
         if sources:
             available, evidence_id, title = min(sources)
             evidence.append((title, evidence_id, available))

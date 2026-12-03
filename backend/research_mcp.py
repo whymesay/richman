@@ -6,7 +6,6 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .research import research_database_path
-from .research_metrics import backtest_direction
 from .research_store import ResearchStore
 
 
@@ -63,10 +62,11 @@ def research_history(limit: Annotated[int, Field(ge=1, le=30)] = 10) -> list[dic
 def price_replay(instrument_id: Annotated[str, Field(max_length=48)], horizon: Annotated[int, Field(ge=1, le=60)] = 5) -> dict[str, Any]:
     """用已归档行情回放连续三日的同向价格信号。"""
     store = _store()
-    snapshot = store.snapshot(instrument_id) if store else None
-    if snapshot is None or (snapshot.marketMeta.source != "demo" and not _local_data()):
+    if store is None or (snapshot := store.snapshot(instrument_id)) is None or (
+        snapshot.marketMeta.source != "demo" and not _local_data()
+    ):
         return {"status": "empty"}
-    return backtest_direction(snapshot, horizon, 3).model_dump(mode="json", exclude={"samples"})
+    return store.price_replay(snapshot, horizon, 3).model_dump(mode="json", exclude={"samples"})
 
 
 @server.tool(annotations=readonly)

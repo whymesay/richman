@@ -408,19 +408,22 @@ _DENIED_TITLE = re.compile(
     r"\b(?:no|not|never|den(?:y|ies|ied)|didn['’]t|hasn['’]t|isn['’]t)\b", re.IGNORECASE,
 )
 _DISCLOSURE_PREFIX = re.compile(
-    r"^(?:公司(?:正式|官方)?确认|(?:公司|官方)?(?:正式|官方)?(?:公告|披露|宣布)(?:确认|称)?)\s*:?\s*"
+    r"^(?:(?:公司|官方)\s*)?(?:(?:正式|官方)\s*)?"
+    r"(?:(?:公告|披露|宣布)(?:\s*(?:确认|称))?|确认)\s*[:,]?\s*"
 )
 _DOUBLED = re.compile(
     r"(?P<metric>[\w\- ]{1,80}?)\s*(?:已经|已)?\s*"
     r"(?:翻倍|翻(?:了)?(?:一|1)?番|(?:增加|增长|提高|提升|扩大)(?:了)?(?:一|1)倍|"
     r"(?:增至|增加至|提高至|提升至|扩大到|达到|达)(?:原来|原先|原有|此前)的?(?:两|二|2)倍)"
 )
+_EXCHANGE_QUALIFIERS = {"xnas": "xnas|nasdaq", "xnys": "xnys|nyse", "arcx": "arcx|nyse arca"}
 ThesisStatement = tuple[str, int, str]
 
 
 def _issuer_prefix(asset: str, name: str) -> re.Pattern[str]:
-    symbol = re.escape(asset.split(":", 1)[-1].casefold())
-    code = rf"(?:{re.escape(asset.casefold())}|\$?{symbol})"
+    mic, symbol = asset.casefold().split(":", 1)
+    exchange = _EXCHANGE_QUALIFIERS.get(mic) or re.escape(mic)
+    code = rf"(?:(?:{exchange})\s*:\s*)?\$?{re.escape(symbol)}"
     terms = {normalize("NFKC", term).casefold() for term in (name, *COMPANY_ALIASES.get(asset, ())) if term}
     aliases = "|".join([*(re.escape(term) for term in sorted(terms, key=len, reverse=True)), code])
     return re.compile(rf"^(?:{aliases})(?![a-z0-9])(?:\s*\(\s*{code}\s*\))?\s*:?\s*")

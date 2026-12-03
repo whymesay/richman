@@ -213,6 +213,54 @@ class ResearchTerminalTest(TestCase):
                 exact_fact: {evidence["rss:exact-fact"]},
             })
 
+    def test_report_matches_disclosure_variants_by_issuer_and_magnitude(self):
+        condition = "官方公告确认产能翻倍"
+        issuers = {
+            "XNAS:MU": ("美光", "MU", "美光科技"),
+            "XNAS:WDC": ("西部数据", "WDC", "Western Digital"),
+        }
+        cases = [
+            (asset, f"{prefix}{fact}", doubles)
+            for asset, (name, ticker, full_name) in issuers.items()
+            for prefix in (f"{name}确认:", f"{ticker} 确认:", f"{full_name}(Nasdaq: {ticker})正式披露:",
+                           f"{ticker} 正式确认，")
+            for fact, doubles in (("产能已增至原来的两倍", True), ("生产能力已经增长一倍", True),
+                                  ("产能已增至原来的1.5倍", False), ("产能已增至原来的三倍", False))
+        ]
+        documents = [
+            SourceDocument(id=f"release-{index}", title=title, publisher="样本",
+                           url=f"https://news.example/release-{index}", publishedAt=NOW,
+                           kind="official", source="rss:official", instruments=[])
+            for index, (_, title, _) in enumerate(cases)
+        ]
+        app = self.make_app()
+        app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=documents))
+        with TestClient(app) as client:
+            thesis_ids = {}
+            for asset, (name, _, _) in issuers.items():
+                created = client.post(f"{ROOT}/theses", json={
+                    "title": f"{name}供给", "instruments": [asset], "status": "supported",
+                    "hypotheses": [{"text": "供给继续收紧", "status": "supported", "invalidation": [condition]}],
+                })
+                self.assertEqual(created.status_code, 201)
+                thesis_ids[asset] = created.json()["id"]
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201)
+            report = response.json()
+        self.assertEqual(report["method"], "rules")
+        reviews = {review["thesisId"]: review for review in report["theses"]}
+        citations = {}
+        for asset, thesis_id in thesis_ids.items():
+            hypothesis, = reviews[thesis_id]["hypothesisReviews"]
+            match, = hypothesis["invalidationMatches"]
+            self.assertEqual((hypothesis["savedStatus"], match["text"]), ("supported", condition))
+            citations[asset] = set(match["evidenceIds"])
+        evidence = {item["title"]: item["id"] for item in report["evidence"] if item["source"] == "rss:official"}
+        for asset, title, doubles in cases:
+            with self.subTest(asset=asset, title=title):
+                self.assertEqual({scope for scope, ids in citations.items() if evidence[title] in ids},
+                                 {asset} if doubles else set())
+
     def test_thesis_review_ignores_other_instrument_in_same_archived_event(self):
         first_at = NOW.replace(day=7)
         second_at = first_at + timedelta(days=1)

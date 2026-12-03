@@ -45,6 +45,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | `RICHMAN_RESEARCH_AUTO` | 默认 `1`，设为 `0` 时由用户手动发起研究。 |
 | `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的标的 ID。默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。主题、持仓、待评估预测和任务也可纳入标的。 |
 | `RICHMAN_RESEARCH_POLYMARKET_CONDITION` | 实时模式下研究报告使用的完整二元市场条件 ID。个别监控任务可指定市场和 Yes／No 结果。 |
+| `RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS` | 按完整条件 ID 索引的 JSON 对象。每项填写 `instruments`（已注册的标的 ID）、`reason`、`status`（`confirmed` 或 `candidate`），可选填 `topic`。只有已确认且未到市场截止时间的配置给信号关联标的。未配置的市场仍可按条件 ID 监控概率。 |
 | `RICHMAN_RESEARCH_NOTIFICATION_URLS` | 以空白分隔的研究通知 Apprise 地址。通知提示用户打开本地机会雷达。 |
 | `RICHMAN_RESEARCH_DERIVATIVES` | 设为 `binance` 后读取 BTC、ETH 的 USDⓈ-M 永续标记价格、资金费率和未平仓量。 |
 | `FRED_API_KEY` | 启用 CPI、失业率、10 年期国债收益率、广义美元指数和发布日历。宏观页可按日期查询 ALFRED 历史版本。 |
@@ -52,6 +53,8 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | `RICHMAN_RESEARCH_RSS` | JSON 数组，每项包含 `name`、`url`、`nature`，可带 `instruments`。`nature` 取 `official`、`report` 或 `rumor`，用于标记官方 IR、媒体和传闻来源。 |
 | `RICHMAN_RESEARCH_CALENDARS` | JSON 数组，每项包含官方 ICS 的 `name`、`url` 和可选的 `instruments`。带标的的条目进入相关持仓的风险日历。 |
 | `RICHMAN_LOCAL_MODEL_URL`、`RICHMAN_LOCAL_MODEL` | 可选的本地 OpenAI 兼容服务和模型名。地址含 `/v1`，例如 `http://127.0.0.1:11434/v1`，Docker Desktop 可用 `http://host.docker.internal:11434/v1`。模型需支持 JSON 输出。 |
+
+例如，BTC 价格条件可配置 `{"instruments":["CRYPTO:BTC-USD"],"topic":"加密货币","reason":"以 Coinbase BTC-USD 的指定时点价格结算","status":"confirmed"}`，用该市场的完整条件 ID 作键。利率决议可填写利率主题和选定的标的，公司监管审批可填写相关公司及行业。报价证据保存配置依据、确认状态、市场截止时间及判定规则。
 
 研究模型只调用回环地址或 Docker 的宿主机别名，按本轮证据引用生成解读。外部材料以不可信数据传递，模型没有执行工具或凭据。`OPENAI_API_KEY` 仅控制单标的云端解读，其合成证据限制见下文。启用实际来源前应核对用途许可、本机存储和模型访问权限。
 

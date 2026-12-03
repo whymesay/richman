@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
@@ -14,7 +15,7 @@ from backend.alpaca_stocks import AlpacaUsEquityProvider
 from backend.app import create_app
 from backend.crypto import CryptoMarketProvider
 from backend.market import IntradayPrice, MarketData, overview_for
-from backend.polymarket import PredictionMarkets
+from backend.polymarket import PredictionMarkets, get_prediction_markets
 from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket
 from backend.research import ResearchConflict
 from backend.research_analysis import collect_news, key
@@ -1141,6 +1142,75 @@ class ResearchTerminalTest(TestCase):
                              ("2026-12-03T22:00:00Z", "2026-12-04", "2026-12-07"))
             self.assertEqual(client.get(f"{ROOT}/evidence/{sample['evidenceId']}").json()["value"], 321)
 
+    def test_probability_signal_uses_confirmed_condition_mapping(self):
+        btc, football, candidate, expiring = (f"0x{index:064x}" for index in range(3, 7))
+        expires = "2026-12-31T23:59:00Z"
+        price_rules = "Resolves Yes if Coinbase BTC-USD closes above 100,000 USD at 23:59 UTC on December 31, 2026."
+        football_rules = "Resolves Yes if the home team wins the final in regulation."
+        confirmed = {"instruments": ["CRYPTO:BTC-USD"], "topic": "加密货币", "reason": "以 Coinbase BTC-USD 的收盘价结算",
+                     "status": "confirmed"}
+        associations = {btc: confirmed, candidate: {**confirmed, "status": "candidate"}, expiring: confirmed}
+        instant = NOW
+
+        class Source(DemoPolymarket):
+            midpoint = Decimal("0.40")
+
+            async def markets(self, condition_id=None):
+                template, = await super().markets(DEMO_OPEN)
+                question = ("Will the home team win the Bitcoin (BTC) Price Cup football final?" if condition_id == football
+                            else "Will Bitcoin (BTC) price close above $100,000 on December 31?")
+                return [{**template, "conditionId": condition_id, "question": question, "endDate": expires,
+                         "description": football_rules if condition_id == football else price_rules}]
+
+            async def book(self, condition_id, asset_id):
+                half_spread = Decimal("0.02")
+                return Book(self.midpoint - half_spread, self.midpoint + half_spread)
+
+        with patch.dict("os.environ", {"RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS": json.dumps(associations)}):
+            app = self.make_app()
+        engine = app.state.research
+        engine.now = lambda: instant
+        source = Source()
+        markets = PredictionMarkets(source, now=engine.now, elapsed=lambda: instant.timestamp())
+        app.dependency_overrides[get_prediction_markets] = lambda: markets
+
+        with TestClient(app) as client:
+            for condition, assets in ((btc, ["CRYPTO:BTC-USD"]), (football, []), (candidate, []), (expiring, [])):
+                with self.subTest(condition=condition):
+                    engine.condition = condition
+                    if condition == expiring:
+                        instant = datetime.fromisoformat(expires) - timedelta(minutes=1)
+                    source.midpoint = Decimal("0.40")
+                    before = client.post(f"{ROOT}/run", json={"period": "intraday"})
+                    self.assertEqual(before.status_code, 201, before.text)
+                    older_mark = next(mark for mark in before.json()["marks"] if mark["category"] == "probability")
+                    instant += timedelta(minutes=1)
+                    source.midpoint = Decimal("0.55")
+                    response = client.post(f"{ROOT}/run", json={"period": "intraday"})
+                    self.assertEqual(response.status_code, 201, response.text)
+                    report = response.json()
+                    self.assertTrue({"XNAS:QQQ", "XNAS:SOXX", "CRYPTO:BTC-USD", "CRYPTO:ETH-USD"}
+                                    <= {mark["id"] for mark in report["marks"] if mark["status"] == "fresh"})
+                    signal, = (item for item in report["signals"] if item["kind"] == "probability")
+                    self.assertEqual(signal["instruments"], assets)
+                    change, = (change for change in report["changes"] if change["id"] == f"{condition}:Yes")
+                    self.assertAlmostEqual(change["delta"], 15)
+                    archive = client.get(f"{ROOT}/history/{report['id']}").json()
+                    self.assertIn(signal, archive["signals"])
+                    ref, previous_ref = signal["evidenceIds"]
+                    self.assertEqual(previous_ref, older_mark["evidenceId"])
+                    citation = client.get(f"{ROOT}/evidence/{ref}", params={"reportId": report["id"]})
+                    self.assertEqual(citation.status_code, 200, citation.text)
+                    evidence = citation.json()
+                    self.assertEqual(evidence["instruments"], assets)
+                    self.assertEqual(evidence["polymarket"], {"conditionId": condition, "marketEndUtc": expires,
+                                    "rulesText": football_rules if condition == football else price_rules,
+                                    "association": associations.get(condition)})
+                    if condition == expiring:
+                        previous = client.get(f"{ROOT}/evidence/{previous_ref}", params={"reportId": report["id"]})
+                        self.assertEqual(previous.json()["instruments"], ["CRYPTO:BTC-USD"])
+                    instant += timedelta(minutes=1)
+
     def test_natural_language_create_and_persist_schedule(self):
         with TestClient(self.make_app()) as client:
             plan = client.post(f"{ROOT}/monitors/plan", json={"prompt": "每 2 小时跟踪 MU 的库存并提醒"}).json()
@@ -1164,8 +1234,6 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
                 initial = await super().book(condition_id, asset_id)
                 return Book(initial.bid + self.midpoint, initial.ask + self.midpoint)
 
-        from decimal import Decimal
-
         with TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True):
             store = ResearchStore(Path(directory) / "test.db")
             app = create_app(research_store=store)
@@ -1188,6 +1256,7 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
             report = await engine.run("intraday", markets, first, scheduled=True)
             self.assertIsNotNone(report)
             signal = next(item for item in report.signals if item.kind == "probability")
+            self.assertEqual(signal.instruments, [])
             self.assertAlmostEqual(next(mark.delta for mark in report.changes if mark.id.endswith(":Yes")), 15)
             self.assertEqual(len(store.evidence(signal.evidenceIds)), 2)
 

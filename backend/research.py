@@ -9,6 +9,7 @@ from pathlib import Path
 
 from exchange_calendars import get_calendar
 from fastapi.concurrency import run_in_threadpool
+from pydantic import TypeAdapter, ValidationError
 
 from .market import NEW_YORK, IntradayPrice
 from .models import Instrument, Overview, SourceMeta
@@ -25,8 +26,8 @@ from .research_market_inputs import complete_set_signal, derivative_signals, der
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
 from .research_model import LocalResearchModel, ModelReading
 from .research_models import (
-    Claim, EventConclusion, EvidenceItem, MarketMark, Monitor, MonitorDraft, Reading, ResearchPeriod, ResearchReport,
-    RunRecord, Signal, SourceSettings, StoredEventAnalysis, ToolFinding, WorkspaceResult,
+    Claim, ConditionId, EventConclusion, EvidenceItem, MarketMark, Monitor, MonitorDraft, PolymarketAssociation, Reading,
+    ResearchPeriod, ResearchReport, RunRecord, Signal, SourceSettings, StoredEventAnalysis, ToolFinding, WorkspaceResult,
 )
 from .research_query import research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch
@@ -98,6 +99,13 @@ class ResearchEngine:
         self.condition = getenv("RICHMAN_RESEARCH_POLYMARKET_CONDITION", "").strip().lower() or None
         if self.condition and not WATCH_CONDITION.fullmatch(self.condition):
             self.condition = None
+        associations = getenv("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS", "").strip()
+        try:
+            self.polymarket_associations = TypeAdapter(dict[ConditionId, PolymarketAssociation]).validate_json(associations or "{}")
+        except ValidationError:
+            raise ValueError("Invalid RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS") from None
+        if any(asset not in instruments for association in self.polymarket_associations.values() for asset in association.instruments):
+            raise ValueError("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS contains an unknown instrument ID")
         configured_assets = [value.strip() for value in getenv("RICHMAN_RESEARCH_INSTRUMENTS", "").split(",")]
         self.assets = [asset for asset in (configured_assets if any(configured_assets) else DEFAULT_ASSETS) if asset in instruments]
         if not self.assets:
@@ -204,8 +212,10 @@ class ResearchEngine:
                 detail = await markets.detail(condition)
         except (UpstreamUnavailable, TimeoutError):
             return None
-        if detail is not None and (current := probability_mark(detail, outcome, self.now())) is not None:
-            return *current, detail
+        if detail is not None:
+            association = self.polymarket_associations.get(detail.conditionId)
+            if (current := probability_mark(detail, outcome, self.now(), association=association)) is not None:
+                return *current, detail
         return None
 
     async def _synthesize(
@@ -318,7 +328,8 @@ class ResearchEngine:
         evidence = list({item.id: item for item in evidence}.values())
         last_report_at = prior.createdAt if prior else None
         reviews = review_theses(theses, events, last_report_at, names=names)
-        signals = find_signals(marks, changes, snapshots, monitor.thresholdPp if monitor else 8)
+        signals = find_signals(marks, changes, snapshots, monitor.thresholdPp if monitor else 8,
+                               probability=probability[1] if probability else None)
         if arb:
             signals.insert(0, arb[0])
         thesis_signal_start = len(signals)

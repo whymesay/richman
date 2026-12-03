@@ -444,10 +444,7 @@ def relationships(
     return results, sorted(past, key=lambda item: item.similarity, reverse=True)[:3]
 
 
-def find_signals(
-    marks: list[MarketMark], changes: list[Change], snapshots: dict[str, Overview], threshold: float = 8,
-    *, probability: EvidenceItem | None = None,
-) -> list[Signal]:
+def find_signals(marks: list[MarketMark], snapshots: dict[str, Overview]) -> list[Signal]:
     signals = []
     by_id = {mark.id: mark for mark in marks if mark.status == "fresh"}
     for mark in by_id.values():
@@ -485,14 +482,20 @@ def find_signals(
         signals.append(Signal(id=key(kind, left.evidenceId, right.evidenceId), kind=kind, title=title,
                               detail=f"两者同一日期变动相差 {gap:+.2f} 个百分点，需结合各自收盘时间。",
                               instruments=[left_id, right_id], evidenceIds=[left.evidenceId, right.evidenceId]))
-    if probability is not None:
-        change = next((item for item in changes if item.evidenceId == probability.id), None)
-        if change is not None and abs(change.delta) >= threshold:
-            related = f" 关联标的：{'、'.join(probability.instruments)}。" if probability.instruments else ""
-            signals.append(Signal(id=key("probability_signal", change.evidenceId), kind="probability", title="预测市场隐含概率异动",
-                                  detail=f"{probability.title} 变动 {change.delta:+.2f} 个百分点。核对盘口、流动性与判定规则。{related}",
-                                  instruments=probability.instruments, evidenceIds=[change.evidenceId, change.previousEvidenceId]))
     return signals
+
+
+def probability_signal(evidence: EvidenceItem, changes: list[Change], threshold: float, at: datetime) -> Signal | None:
+    change = next((item for item in changes if item.evidenceId == evidence.id), None)
+    if change is None or abs(change.delta) < threshold:
+        return None
+    # Quote evidence keeps its capture-time association when publication crosses the deadline.
+    deadline = evidence.polymarket.marketEndUtc if evidence.polymarket else None
+    instruments = evidence.instruments if deadline is None or at < deadline else []
+    related = f" 关联标的：{'、'.join(instruments)}。" if instruments else ""
+    return Signal(id=key("probability_signal", change.evidenceId), kind="probability", title="预测市场隐含概率异动",
+                  detail=f"{evidence.title} 变动 {change.delta:+.2f} 个百分点。核对盘口、流动性与判定规则。{related}",
+                  instruments=instruments, evidenceIds=[change.evidenceId, change.previousEvidenceId])
 
 
 def thesis_signals(reviews: list[ThesisReview]) -> list[Signal]:

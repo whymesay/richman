@@ -1,0 +1,54 @@
+import { useState } from 'react';
+import { Link } from 'react-router';
+import { safeSourceUrl, UtcTime } from '../shared/display';
+import type { CpiHorizon, CpiStudy } from './contract';
+import { DataTable, ratio, signed, sourceLabel } from './ui';
+
+const horizonLabel = { 0: '公告日', 1: '公告后 1 个交易日', 5: '公告后 5 个交易日' };
+
+export function CpiStudyResult({ study }: { study: CpiStudy }) {
+  const [horizon, setHorizon] = useState<CpiHorizon>(0);
+  const unavailable = study.sources.filter((source) => source.status === 'unavailable');
+  const count = study.samples.length;
+  return <section className="research-subsection" aria-label="CPI 公告事件研究结果">
+    <h3>SOXX 相对 QQQ</h3>
+    <p role="status">完整样本 {count}/{study.expectedSamples} 期</p>
+    {unavailable.length > 0 ? <p className="research-feedback is-error" role="alert">
+      {unavailable.map(({ source }) => sourceLabel[source] ?? source).join('、')} 取数失败。请重试或<Link className="text-link" to="/sources">查看数据源</Link>。
+    </p> : study.missingQuoteMonths.length > 0 && <details className="research-details">
+      <summary>{study.missingQuoteMonths.length} 期缺少完整复权日线窗口</summary>
+      <p className="research-note">受影响的参考月为 {study.missingQuoteMonths.join('、')}。</p>
+    </details>}
+    <ul className="research-list" aria-label="BLS 公告缺期">
+      {study.excludedReleases.map((release) => <li className="research-note" key={release.referenceMonth}>
+        {release.referenceMonth} 缺期。{release.reason} <a className="text-link" href={safeSourceUrl(release.url) ?? undefined} target="_blank" rel="noreferrer">BLS 说明</a>
+      </li>)}
+    </ul>
+    {count > 0 && <>
+      <p className="research-muted">收益以公告前一交易日的复权收盘为基准。表中汇总逐期收益的中位数和 SOXX 跑赢 QQQ 的比例。</p>
+      <DataTable caption="CPI 公告窗口汇总" labels={['截至收盘', 'SOXX', 'QQQ', '收益差', '跑赢 QQQ']}>
+        {study.summaries.map((summary) => <tr key={summary.horizon}>
+          <th scope="row">{horizonLabel[summary.horizon]}</th><td>{ratio(summary.medianSoxxReturnRatio)}</td>
+          <td>{ratio(summary.medianQqqReturnRatio)}</td><td>{signed(summary.medianExcessReturnRatio * 100, 'pp')}</td>
+          <td>{summary.wins}/{count}（{ratio(summary.wins / count)}）</td>
+        </tr>)}
+      </DataTable>
+      <details className="research-details"><summary>逐期收益（{count} 期）</summary>
+        <label className="research-field"><span>查看期限</span><select value={horizon} onChange={(event) => setHorizon(Number(event.target.value) as CpiHorizon)}>
+          {study.summaries.map(({ horizon }) => <option key={horizon} value={horizon}>{horizonLabel[horizon]}</option>)}
+        </select></label>
+        <DataTable caption="CPI 公告逐期收益" labels={['参考月与公告', 'BLS 公布时间', '基准交易日', '目标交易日', 'SOXX', 'QQQ', '收益差']}>
+          {study.samples.map((sample) => {
+            const result = sample.returns.find((item) => item.horizon === horizon);
+            return <tr key={sample.referenceMonth}>
+              <th scope="row"><a className="text-link" href={safeSourceUrl(sample.url) ?? undefined} target="_blank" rel="noreferrer">{sample.referenceMonth}</a></th>
+              <td><UtcTime value={sample.releasedAt} /></td><td>{sample.sessionDates[0]}</td><td>{sample.sessionDates[horizon + 1]}</td>
+              <td>{ratio(result?.soxxReturnRatio)}</td><td>{ratio(result?.qqqReturnRatio)}</td>
+              <td>{signed(result ? result.excessReturnRatio * 100 : null, 'pp')}</td>
+            </tr>;
+          })}
+        </DataTable>
+      </details>
+    </>}
+  </section>;
+}

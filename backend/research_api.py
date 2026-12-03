@@ -14,6 +14,7 @@ from .models import ApiError, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .research import ResearchEngine, next_run
 from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for, current_mark_status
+from .research_cpi import CpiStudyResult
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
     PredictionStats, analyze_portfolio, event_study, summarize_predictions,
@@ -357,6 +358,11 @@ def historical_macro(
     snapshot = engine.store.snapshot(instrument) or engine.overview(instrument)
     updates = engine.store.macro_updates(series) if snapshot.marketMeta.source != "demo" else []
     return event_study(snapshot, horizon, updates, macro=True)
+
+
+@router.post("/lab/cpi-study")
+async def cpi_study(engine: Engine) -> CpiStudyResult:
+    return await engine.cpi_replay.run(engine.now)
 
 
 class Portfolio(BaseModel):

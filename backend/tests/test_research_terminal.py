@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
@@ -14,7 +15,7 @@ from backend.alpaca_stocks import AlpacaUsEquityProvider
 from backend.app import create_app
 from backend.crypto import CryptoMarketProvider
 from backend.market import IntradayPrice, MarketData, overview_for
-from backend.polymarket import PredictionMarkets
+from backend.polymarket import PredictionMarkets, get_prediction_markets
 from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket
 from backend.research import ResearchConflict
 from backend.research_analysis import collect_news, key
@@ -1141,6 +1142,119 @@ class ResearchTerminalTest(TestCase):
                              ("2026-12-03T22:00:00Z", "2026-12-04", "2026-12-07"))
             self.assertEqual(client.get(f"{ROOT}/evidence/{sample['evidenceId']}").json()["value"], 321)
 
+    def test_probability_signal_uses_confirmed_condition_mapping(self):
+        btc, football, candidate = (f"0x{index:064x}" for index in range(3, 6))
+        cutoff = datetime(2026, 12, 31, 23, 59, tzinfo=UTC)
+        expires = "2026-12-31T23:59:00Z"
+        before_cutoff = cutoff - timedelta(seconds=1)
+        price_rules = (
+            "Resolves Yes if Coinbase BTC-USD closes above 100,000 USD at 23:59 UTC on December 31, 2026.\n"
+            + "Use the published spot index at the end of the observation window. " * 7
+            + "Resolves No if the index is unavailable throughout the window."
+        )
+        football_rules = "Resolves Yes if the home team wins the final in regulation."
+        btc_assets = ["CRYPTO:BTC-USD"]
+        confirmed = {"instruments": btc_assets, "topic": "加密货币", "reason": "以 Coinbase BTC-USD 的收盘价结算",
+                     "status": "confirmed"}
+        associations = {btc: confirmed, candidate: {**confirmed, "status": "candidate"}}
+        older_at = before_cutoff - timedelta(minutes=1)
+        instant = older_at
+
+        class Source(DemoPolymarket):
+            midpoint = Decimal("0.40")
+
+            async def markets(self, condition_id=None):
+                template, = await super().markets(DEMO_OPEN)
+                question = ("Will the home team win the Bitcoin (BTC) Price Cup football final?" if condition_id == football
+                            else "Will Bitcoin (BTC) price close above $100,000 on December 31?")
+                return [{**template, "conditionId": condition_id, "question": question, "endDate": expires,
+                         "description": football_rules if condition_id == football else price_rules}]
+
+            async def book(self, condition_id, asset_id):
+                half_spread = Decimal("0.02")
+                return Book(self.midpoint - half_spread, self.midpoint + half_spread)
+
+        def respond(request):
+            nonlocal instant
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            quote = next(item for item in payload["evidence"]
+                         if item["kind"] == "probability" and item["observedDate"] == str(collected_at))
+            answer = {"reading": {"headline": "盘口观察", "summary": [
+                {"text": "盘口中点上升。", "evidenceIds": [quote["ref"]]},
+            ], "risks": [], "nextChecks": []}}
+            instant = generated_at
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
+
+        cases = (
+            (btc, before_cutoff, before_cutoff, btc_assets, btc_assets),
+            (btc, before_cutoff, cutoff, [], btc_assets),
+            (btc, before_cutoff, cutoff + timedelta(seconds=1), [], btc_assets),
+            (btc, cutoff, cutoff, [], []),
+            (football, before_cutoff, before_cutoff, [], []),
+            (candidate, before_cutoff, before_cutoff, [], []),
+        )
+        factory = httpx.AsyncClient
+        transport = httpx.MockTransport(respond)
+        boundary_quotes = []
+        for index, (condition, collected_at, generated_at, assets, quote_assets) in enumerate(cases):
+            with self.subTest(condition=condition, collected_at=collected_at, generated_at=generated_at):
+                self.database = Path(self.directory) / f"probability-{index}.sqlite3"
+                with patch.dict("os.environ", {"RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS": json.dumps(associations)}):
+                    app = self.make_app()
+                engine = app.state.research
+                instant = older_at
+                engine.now = lambda: instant
+                engine.condition = condition
+                source = Source()
+                markets = PredictionMarkets(source, now=engine.now, elapsed=lambda: instant.timestamp())
+                app.dependency_overrides[get_prediction_markets] = lambda: markets
+
+                with TestClient(app) as client:
+                    before = client.post(f"{ROOT}/run", json={"period": "intraday"})
+                    self.assertEqual(before.status_code, 201, before.text)
+                    older_mark = next(mark for mark in before.json()["marks"] if mark["category"] == "probability")
+                    instant = collected_at
+                    source.midpoint = Decimal("0.55")
+                    engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+                    with patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kw: factory(transport=transport, **kw)):
+                        response = client.post(f"{ROOT}/run", json={"period": "intraday"})
+                    self.assertEqual(response.status_code, 201, response.text)
+                    report = response.json()
+                    self.assertEqual(report["method"], "local_model")
+                    self.assertEqual(datetime.fromisoformat(report["createdAt"]), generated_at)
+                    self.assertTrue({"XNAS:QQQ", "XNAS:SOXX", "CRYPTO:BTC-USD", "CRYPTO:ETH-USD"}
+                                    <= {mark["id"] for mark in report["marks"] if mark["status"] == "fresh"})
+                    signal, = (item for item in report["signals"] if item["kind"] == "probability")
+                    self.assertEqual(signal["instruments"], assets)
+                    self.assertEqual("关联标的：CRYPTO:BTC-USD" in signal["detail"], bool(assets))
+                    change, = (change for change in report["changes"] if change["id"] == f"{condition}:Yes")
+                    self.assertAlmostEqual(change["delta"], 15)
+                    self.assertEqual(signal["evidenceIds"], [change["evidenceId"], older_mark["evidenceId"]])
+                    self.assertEqual(report["reading"]["summary"][0]["evidenceIds"], [change["evidenceId"]])
+                    archive = client.get(f"{ROOT}/history/{report['id']}").json()
+                    self.assertIn(signal, archive["signals"])
+                    expected = {"conditionId": condition, "marketEndUtc": expires,
+                                "rulesText": football_rules if condition == football else price_rules,
+                                "association": associations.get(condition)}
+                    quotes = []
+                    for ref, observed_at, instruments in zip(
+                        signal["evidenceIds"], (collected_at, older_at), (quote_assets, btc_assets if condition == btc else []),
+                        strict=True,
+                    ):
+                        citation = client.get(f"{ROOT}/evidence/{ref}", params={"reportId": archive["id"]})
+                        self.assertEqual(citation.status_code, 200, citation.text)
+                        quote = citation.json()
+                        self.assertEqual(datetime.fromisoformat(quote["observedAt"]), observed_at)
+                        self.assertEqual(quote["instruments"], instruments)
+                        self.assertEqual(quote["polymarket"], expected)
+                        quotes.append(quote)
+                    if condition == btc and collected_at == before_cutoff:
+                        boundary_quotes.append(quotes)
+
+        before_quotes, at_quotes, after_quotes = boundary_quotes
+        self.assertEqual(before_quotes, at_quotes)
+        self.assertEqual(before_quotes, after_quotes)
+
     def test_natural_language_create_and_persist_schedule(self):
         with TestClient(self.make_app()) as client:
             plan = client.post(f"{ROOT}/monitors/plan", json={"prompt": "每 2 小时跟踪 MU 的库存并提醒"}).json()
@@ -1164,8 +1278,6 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
                 initial = await super().book(condition_id, asset_id)
                 return Book(initial.bid + self.midpoint, initial.ask + self.midpoint)
 
-        from decimal import Decimal
-
         with TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True):
             store = ResearchStore(Path(directory) / "test.db")
             app = create_app(research_store=store)
@@ -1188,6 +1300,7 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
             report = await engine.run("intraday", markets, first, scheduled=True)
             self.assertIsNotNone(report)
             signal = next(item for item in report.signals if item.kind == "probability")
+            self.assertEqual(signal.instruments, [])
             self.assertAlmostEqual(next(mark.delta for mark in report.changes if mark.id.endswith(":Yes")), 15)
             self.assertEqual(len(store.evidence(signal.evidenceIds)), 2)
 

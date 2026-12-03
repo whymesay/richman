@@ -9,6 +9,7 @@ from pathlib import Path
 
 from exchange_calendars import get_calendar
 from fastapi.concurrency import run_in_threadpool
+from pydantic import TypeAdapter, ValidationError
 
 from .market import NEW_YORK, IntradayPrice
 from .models import Instrument, Overview, SourceMeta
@@ -18,15 +19,15 @@ from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
 from .research_analysis import (
     BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, assets_for, collect_news, compare, current_mark_status,
     event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks,
-    price_marks, probability_mark, relationships, review_theses, rule_reading, thesis_signals, thesis_statements,
-    with_event_analysis,
+    price_marks, probability_mark, probability_signal, relationships, review_theses, rule_reading, thesis_signals,
+    thesis_statements, with_event_analysis,
 )
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
 from .research_model import LocalResearchModel, ModelReading
 from .research_models import (
-    Claim, EventConclusion, EvidenceItem, MarketMark, Monitor, MonitorDraft, Reading, ResearchPeriod, ResearchReport,
-    RunRecord, Signal, SourceSettings, StoredEventAnalysis, ToolFinding, WorkspaceResult,
+    Claim, ConditionId, EventConclusion, EvidenceItem, MarketMark, Monitor, MonitorDraft, PolymarketAssociation, Reading,
+    ResearchPeriod, ResearchReport, RunRecord, Signal, SourceSettings, StoredEventAnalysis, ToolFinding, WorkspaceResult,
 )
 from .research_query import research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch
@@ -98,6 +99,13 @@ class ResearchEngine:
         self.condition = getenv("RICHMAN_RESEARCH_POLYMARKET_CONDITION", "").strip().lower() or None
         if self.condition and not WATCH_CONDITION.fullmatch(self.condition):
             self.condition = None
+        associations = getenv("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS", "").strip()
+        try:
+            self.polymarket_associations = TypeAdapter(dict[ConditionId, PolymarketAssociation]).validate_json(associations or "{}")
+        except ValidationError:
+            raise ValueError("Invalid RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS") from None
+        if any(asset not in instruments for association in self.polymarket_associations.values() for asset in association.instruments):
+            raise ValueError("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS contains an unknown instrument ID")
         configured_assets = [value.strip() for value in getenv("RICHMAN_RESEARCH_INSTRUMENTS", "").split(",")]
         self.assets = [asset for asset in (configured_assets if any(configured_assets) else DEFAULT_ASSETS) if asset in instruments]
         if not self.assets:
@@ -204,8 +212,10 @@ class ResearchEngine:
                 detail = await markets.detail(condition)
         except (UpstreamUnavailable, TimeoutError):
             return None
-        if detail is not None and (current := probability_mark(detail, outcome, self.now())) is not None:
-            return *current, detail
+        if detail is not None:
+            association = self.polymarket_associations.get(detail.conditionId)
+            if (current := probability_mark(detail, outcome, self.now(), association=association)) is not None:
+                return *current, detail
         return None
 
     async def _synthesize(
@@ -305,9 +315,11 @@ class ResearchEngine:
         evidence.extend(extras[1])
         if arb:
             evidence.append(arb[1])
+        quote_evidence = None
         if probability:
-            marks.append(probability[0])
-            evidence.append(probability[1])
+            quote_mark, quote_evidence, _ = probability
+            marks.append(quote_mark)
+            evidence.append(quote_evidence)
         previous_marks = {mark.id: mark for mark in prior.marks} if prior else {}
         if quote_previous:
             previous_marks[quote_previous.id] = quote_previous
@@ -318,9 +330,11 @@ class ResearchEngine:
         evidence = list({item.id: item for item in evidence}.values())
         last_report_at = prior.createdAt if prior else None
         reviews = review_theses(theses, events, last_report_at, names=names)
-        signals = find_signals(marks, changes, snapshots, monitor.thresholdPp if monitor else 8)
+        threshold = monitor.thresholdPp if monitor else 8
+        signals = find_signals(marks, snapshots)
         if arb:
             signals.insert(0, arb[0])
+        probability_index = len(signals)
         thesis_signal_start = len(signals)
         signals.extend(thesis_signals(reviews))
         thesis_signal_slice = slice(thesis_signal_start, len(signals))
@@ -344,12 +358,19 @@ class ResearchEngine:
                 positions = await run_in_threadpool(self.store.positions)
                 watched.update(item.instrumentId for item in positions)
             theme_refs = {item.id for event in events if monitor.thesisId in event.thesisIds for item in event.evidence}
-            new_signal = any(signal.id not in known and (not watched or watched.intersection(signal.instruments) or
-                             theme_refs.intersection(signal.evidenceIds) or monitor.trigger == "probability" and signal.kind == "probability")
-                             for signal in signals)
+
+            def matches_watch(signal: Signal) -> bool:
+                return signal.id not in known and (
+                    not watched or not watched.isdisjoint(signal.instruments) or not theme_refs.isdisjoint(signal.evidenceIds)
+                    or (monitor.trigger == "probability" and signal.kind == "probability")
+                )
+
+            new_signal = any(matches_watch(signal) for signal in signals)
             if scheduled and monitor.trigger == "signal" and not new_signal:
-                await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="no_new_signal")
-                return None
+                possible = probability_signal(quote_evidence, changes, threshold, now) if quote_evidence else None
+                if possible is None or not matches_watch(possible):
+                    await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="no_new_signal")
+                    return None
         relations, analogues = relationships(snapshots)
         limits = ["美股日线在实际收盘满 20 分钟后更新。盘中报告有可用的 Alpaca 延迟分钟线时同时显示，相关性和历史对照仍以完整日线计算。",
                   "跨市场比较使用共同交易日期，各市场收盘时点不同。相似日期按同方向及涨跌幅接近程度匹配，因果关系待验证。"]
@@ -428,6 +449,13 @@ class ResearchEngine:
                     article_ids[item.id] = item
                     evidence.append(item)
         created_at = self.now()
+        if quote_evidence and (signal := probability_signal(quote_evidence, changes, threshold, created_at)) is not None:
+            signals.insert(probability_index, signal)
+            if monitor and not new_signal:
+                new_signal = matches_watch(signal)
+        if scheduled and monitor and monitor.trigger == "signal" and not new_signal:
+            await run_in_threadpool(self.store.finish, run, created_at, status="skipped", reason="no_new_signal")
+            return None
         for mark in marks:
             if (status := current_mark_status(mark, created_at, completed_equity=True)) is not None:
                 mark.status = status

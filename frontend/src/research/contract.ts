@@ -14,6 +14,10 @@ export interface Evidence {
   instruments: string[]; value: number | null; unit: string | null; detail: string | null; nature: Nature | null;
   filing: { field: string; start: string | null; end: string; filed: string; cik: string; accession: string; form: string; conceptUrl: string } | null;
   calculation: { formula: string; inputEvidenceIds: string[] } | null;
+  polymarket: {
+    conditionId: string; marketEndUtc: string | null; rulesText: string | null;
+    association: { instruments: string[]; topic: string | null; reason: string; status: 'candidate' | 'confirmed' } | null;
+  } | null;
 }
 
 export interface Mark {

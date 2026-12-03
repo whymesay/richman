@@ -2785,6 +2785,16 @@
                 "type": "null"
               }
             ]
+          },
+          "polymarket": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -4270,6 +4280,106 @@
           "prompt"
         ],
         "title": "PlanInput"
+      },
+      "PolymarketAssociation": {
+        "properties": {
+          "instruments": {
+            "items": {
+              "type": "string",
+              "maxLength": 48,
+              "pattern": "^[A-Z0-9]+:[A-Z0-9.\\-]+$"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "minItems": 1,
+            "title": "Instruments"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "candidate",
+              "confirmed"
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "instruments",
+          "reason",
+          "status"
+        ],
+        "title": "PolymarketAssociation"
+      },
+      "PolymarketEvidence": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{64}$",
+            "title": "Conditionid"
+          },
+          "marketEndUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketendutc"
+          },
+          "rulesText": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rulestext"
+          },
+          "association": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketAssociation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "marketEndUtc",
+          "rulesText",
+          "association"
+        ],
+        "title": "PolymarketEvidence"
       },
       "Portfolio": {
         "properties": {

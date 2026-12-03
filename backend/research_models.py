@@ -28,6 +28,20 @@ class CalculationTrace(BaseModel):
     inputEvidenceIds: list[str]
 
 
+class PolymarketAssociation(Input):
+    instruments: list[InstrumentId] = Field(min_length=1, max_length=12)
+    topic: Text | None = None
+    reason: Text
+    status: Literal["candidate", "confirmed"]
+
+
+class PolymarketEvidence(BaseModel):
+    conditionId: ConditionId
+    marketEndUtc: UtcDatetime | None
+    rulesText: str | None
+    association: PolymarketAssociation | None
+
+
 class EvidenceItem(BaseModel):
     id: str
     kind: Literal["price", "news", "macro", "probability", "derivative", "fundamental", "calculation"]
@@ -44,6 +58,7 @@ class EvidenceItem(BaseModel):
     nature: Nature | None = None
     filing: FilingReference | None = None
     calculation: CalculationTrace | None = None
+    polymarket: PolymarketEvidence | None = None
 
 
 class MarketMark(BaseModel):

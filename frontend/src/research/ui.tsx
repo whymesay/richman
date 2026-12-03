@@ -89,6 +89,7 @@ export function EvidenceRow({ item }: { item: Evidence }) {
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
   const conceptUrl = safeSourceUrl(item.filing?.conceptUrl);
+  const rules = item.polymarket?.rulesText;
   return (
     <li className="research-list-item">
       <div className="research-row-title">
@@ -105,6 +106,10 @@ export function EvidenceRow({ item }: { item: Evidence }) {
         {conceptUrl && <p><a className="text-link" href={conceptUrl} target="_blank" rel="noreferrer">us-gaap:{item.filing.field} ↗</a></p>}
       </>}
       {item.detail && <p>{item.detail}</p>}
+      {rules && !item.detail?.includes(rules) && <>
+        <h3>归档判定规则</h3>
+        <p className="source-text">{rules}</p>
+      </>}
       {item.calculation && <>
         <p>计算公式 {item.calculation.formula}</p>
         <p>计算输入（按公式顺序）<EvidenceLinks ids={item.calculation.inputEvidenceIds} /></p>

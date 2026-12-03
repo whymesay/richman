@@ -14,8 +14,9 @@ from .market import (
 from .models import Overview
 from .polymarket import PredictionDetail
 from .research_models import (
-    Analogue, Change, Claim, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, Nature, Reading, Relationship,
-    EventConclusion, MarkStatus, ResearchPeriod, Signal, StoredEventAnalysis, StoredFinancialEvent, Thesis, ThesisReview,
+    Analogue, Change, Claim, EventConclusion, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, MarkStatus,
+    Nature, PolymarketAssociation, PolymarketEvidence, Reading, Relationship, ResearchPeriod, Signal, StoredEventAnalysis,
+    StoredFinancialEvent, Thesis, ThesisReview,
 )
 from .research_sources import MacroPoint, MacroSeries, SourceBatch
 
@@ -111,7 +112,8 @@ _RULE_EVENT_CONCLUSION = EventConclusion(
 
 def event_evidence_versions(evidence: list[EvidenceItem]) -> dict[str, str]:
     # Preserve the archived news fingerprint across collection times and evidence schema changes.
-    return {item.id: key(item.model_dump_json(exclude={"observedAt", "url", "filing", "calculation"})) for item in evidence}
+    return {item.id: key(item.model_dump_json(exclude={"observedAt", "url", "filing", "calculation", "polymarket"}))
+            for item in evidence}
 
 
 def event_evidence_version(versions: dict[str, str]) -> str:
@@ -327,7 +329,9 @@ def macro_marks(batch: SourceBatch, now: datetime) -> tuple[list[MarketMark], li
     return marks, evidence
 
 
-def probability_mark(detail: PredictionDetail, outcome: str, now: datetime) -> tuple[MarketMark, EvidenceItem] | None:
+def probability_mark(
+    detail: PredictionDetail, outcome: str, now: datetime, *, association: PolymarketAssociation | None = None,
+) -> tuple[MarketMark, EvidenceItem] | None:
     selected = next((row for row in detail.outcomes if row.label.casefold() == outcome.casefold()), None)
     if selected is None or selected.impliedProbability is None or selected.asOf is None:
         return None
@@ -345,11 +349,25 @@ def probability_mark(detail: PredictionDetail, outcome: str, now: datetime) -> t
     elif detail.source != "demo":
         liquidity += "，盘口深度未确认"
     rule = (detail.rulesText or "判定规则暂不可用")[:380]
+    deadline = detail.marketEndUtc
+    context = PolymarketEvidence(conditionId=detail.conditionId, marketEndUtc=deadline, rulesText=detail.rulesText,
+                                 association=association)
+    instruments = []
+    attribution = ""
+    if association is not None:
+        in_scope = deadline is None or now < deadline
+        if in_scope and association.status == "confirmed":
+            instruments = list(dict.fromkeys(association.instruments))
+        state = "待确认" if association.status == "candidate" else "已确认" if in_scope else "已到期"
+        topic = f"（{association.topic}）" if association.topic else ""
+        attribution = f"资产关联{state}{topic}：{'、'.join(association.instruments)}。依据：{association.reason}。"
+    market_end = f"市场截止：{deadline:%Y-%m-%d %H:%M:%S} UTC。" if deadline else ""
     item = EvidenceItem(
-        id=key("probability", detail.conditionId, detail.source, selected.label, stamp, value, quality),
+        id=key("probability", detail.conditionId, detail.source, selected.label, stamp, value, quality,
+               context.model_dump_json(), bool(instruments)),
         kind="probability", title=name, source=detail.source, observedAt=stamp, value=value, unit="%",
-        url=f"/prediction-markets/{detail.conditionId}",
-        detail=f"{liquidity}。{'盘口中点' if selected.method == 'midpoint' else '最近成交价'}。判定规则：{rule}",
+        url=f"/prediction-markets/{detail.conditionId}", instruments=instruments, polymarket=context,
+        detail=f"{liquidity}。{'盘口中点' if selected.method == 'midpoint' else '最近成交价'}。{attribution}{market_end}判定规则：{rule}",
     )
     return MarketMark(id=f"{detail.conditionId}:{selected.label}", name=name, category="probability", value=value, unit="%",
                       move=None, moveUnit="pp", asOf=stamp, source=detail.source,
@@ -426,9 +444,7 @@ def relationships(
     return results, sorted(past, key=lambda item: item.similarity, reverse=True)[:3]
 
 
-def find_signals(
-    marks: list[MarketMark], changes: list[Change], snapshots: dict[str, Overview], threshold: float = 8,
-) -> list[Signal]:
+def find_signals(marks: list[MarketMark], snapshots: dict[str, Overview]) -> list[Signal]:
     signals = []
     by_id = {mark.id: mark for mark in marks if mark.status == "fresh"}
     for mark in by_id.values():
@@ -466,14 +482,20 @@ def find_signals(
         signals.append(Signal(id=key(kind, left.evidenceId, right.evidenceId), kind=kind, title=title,
                               detail=f"两者同一日期变动相差 {gap:+.2f} 个百分点，需结合各自收盘时间。",
                               instruments=[left_id, right_id], evidenceIds=[left.evidenceId, right.evidenceId]))
-    for change in changes:
-        mark = by_id.get(change.id)
-        if mark and mark.category == "probability" and abs(change.delta) >= threshold:
-            signals.append(Signal(id=key("probability_signal", change.evidenceId), kind="probability", title="预测市场隐含概率异动",
-                                  detail=f"{mark.name} 变动 {change.delta:+.2f} 个百分点。核对盘口、流动性与判定规则。",
-                                  instruments=[instrument for instrument in (INDEX_ID, SECTOR_ID, BTC_ID, ETH_ID) if instrument in by_id],
-                                  evidenceIds=[change.evidenceId, change.previousEvidenceId]))
     return signals
+
+
+def probability_signal(evidence: EvidenceItem, changes: list[Change], threshold: float, at: datetime) -> Signal | None:
+    change = next((item for item in changes if item.evidenceId == evidence.id), None)
+    if change is None or abs(change.delta) < threshold:
+        return None
+    # Quote evidence keeps its capture-time association when publication crosses the deadline.
+    deadline = evidence.polymarket.marketEndUtc if evidence.polymarket else None
+    instruments = evidence.instruments if deadline is None or at < deadline else []
+    related = f" 关联标的：{'、'.join(instruments)}。" if instruments else ""
+    return Signal(id=key("probability_signal", change.evidenceId), kind="probability", title="预测市场隐含概率异动",
+                  detail=f"{evidence.title} 变动 {change.delta:+.2f} 个百分点。核对盘口、流动性与判定规则。{related}",
+                  instruments=instruments, evidenceIds=[change.evidenceId, change.previousEvidenceId])
 
 
 def thesis_signals(reviews: list[ThesisReview]) -> list[Signal]:

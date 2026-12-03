@@ -2450,6 +2450,56 @@
         ],
         "title": "DailyIndicators"
       },
+      "EventAnalysis": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "evidenceVersion": {
+            "type": "string",
+            "title": "Evidenceversion"
+          },
+          "analyzedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Analyzedat"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "reportId": {
+            "type": "string",
+            "title": "Reportid"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidenceids"
+          },
+          "changedFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changedfields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "evidenceVersion",
+          "analyzedAt",
+          "model",
+          "reportId",
+          "evidenceIds",
+          "changedFields"
+        ],
+        "title": "EventAnalysis"
+      },
       "EventStudy": {
         "properties": {
           "instrumentId": {
@@ -2689,6 +2739,36 @@
       },
       "FinancialEvent": {
         "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "positive",
+              "negative",
+              "uncertain"
+            ],
+            "title": "Direction",
+            "default": "uncertain"
+          },
+          "horizon": {
+            "type": "string",
+            "title": "Horizon"
+          },
+          "reasoning": {
+            "type": "string",
+            "title": "Reasoning"
+          },
+          "counterpoint": {
+            "type": "string",
+            "title": "Counterpoint"
+          },
+          "expectation": {
+            "type": "string",
+            "title": "Expectation"
+          },
+          "nextCheck": {
+            "type": "string",
+            "title": "Nextcheck"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -2749,39 +2829,29 @@
             "type": "array",
             "title": "Thesisids"
           },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "positive",
-              "negative",
-              "uncertain"
-            ],
-            "title": "Direction",
-            "default": "uncertain"
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventAnalysis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "horizon": {
-            "type": "string",
-            "title": "Horizon"
-          },
-          "reasoning": {
-            "type": "string",
-            "title": "Reasoning"
-          },
-          "counterpoint": {
-            "type": "string",
-            "title": "Counterpoint"
-          },
-          "expectation": {
-            "type": "string",
-            "title": "Expectation"
-          },
-          "nextCheck": {
-            "type": "string",
-            "title": "Nextcheck"
+          "analysisPending": {
+            "type": "boolean",
+            "title": "Analysispending",
+            "default": false
           }
         },
         "type": "object",
         "required": [
+          "horizon",
+          "reasoning",
+          "counterpoint",
+          "expectation",
+          "nextCheck",
           "id",
           "title",
           "firstSeenAt",
@@ -2789,12 +2859,7 @@
           "publishedAt",
           "nature",
           "evidence",
-          "instruments",
-          "horizon",
-          "reasoning",
-          "counterpoint",
-          "expectation",
-          "nextCheck"
+          "instruments"
         ],
         "title": "FinancialEvent"
       },

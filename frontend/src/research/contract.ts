@@ -26,10 +26,16 @@ export interface Change {
   id: string; name: string; delta: number; unit: Unit; previousValue: number; previousEvidenceId: string; evidenceId: string;
 }
 
+interface EventAnalysis {
+  revision: number; evidenceVersion: string; analyzedAt: string; model: string; reportId: string;
+  evidenceIds: string[]; changedFields: string[];
+}
+
 export interface FinancialEvent {
   id: string; title: string; firstSeenAt: string; lastSeenAt: string; publishedAt: string; nature: Nature;
   evidence: Evidence[]; instruments: string[]; topics: string[]; thesisIds: string[]; direction: 'positive' | 'negative' | 'uncertain';
   horizon: string; reasoning: string; counterpoint: string; expectation: string; nextCheck: string;
+  analysis: EventAnalysis | null; analysisPending: boolean;
 }
 
 export interface Signal { id: string; kind: string; title: string; detail: string; instruments: string[]; evidenceIds: string[] }

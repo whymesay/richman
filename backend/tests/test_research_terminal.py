@@ -24,6 +24,10 @@ from backend.research_store import ResearchStore
 
 ROOT = "/api/v1/research"
 NOW = datetime(2026, 12, 2, 16, tzinfo=UTC)
+EVENT_CONCLUSION = {
+    "direction": "positive", "horizon": "一周", "reasoning": "减产可能支撑报价。",
+    "counterpoint": "需求也可能放缓。", "expectation": "此前预期产能稳定。", "nextCheck": "核对下周报价。",
+}
 
 
 class ResearchTerminalTest(TestCase):
@@ -37,12 +41,39 @@ class ResearchTerminalTest(TestCase):
         app.state.research.now = lambda: NOW
         return app
 
+    def make_event_app(self, clock, documents, assess):
+        app = self.make_app()
+        engine = app.state.research
+        engine.now = clock
+        engine.assets = []
+        engine.sources = Mock(collect=lambda _: SourceBatch(documents=documents))
+        engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+
+        def respond(request):
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            events = assess(payload["events"])
+            if events is None:
+                return httpx.Response(503)
+            answer = {"reading": {"headline": "产能观察", "summary": [], "risks": [], "nextChecks": []}, "events": events}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
+
+        transport = httpx.MockTransport(respond)
+        factory = httpx.AsyncClient
+        self.enterContext(patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kw: factory(transport=transport, **kw)))
+        return app
+
     def test_reports_theses_and_citations_survive_restart(self):
         with TestClient(self.make_app()) as client:
             self.assertIsNone(client.get(f"{ROOT}/overview").json())
             first = client.post(f"{ROOT}/run", json={"period": "premarket"})
             self.assertEqual(first.status_code, 201)
             report = first.json()
+            legacy_report = {**report, "events": [
+                {key: value for key, value in event.items() if key not in {"analysis", "analysisPending"}}
+                for event in report["events"]
+            ]}
+            with client.app.state.research.store.connect() as db:
+                db.execute("UPDATE research_report SET data = ? WHERE id = ?", (json.dumps(legacy_report), report["id"]))
             candidates = client.get(f"{ROOT}/events", params={"instrument": "XNAS:MU"}).json()
             self.assertTrue(candidates)
             source = candidates[0]["evidence"][0]
@@ -376,12 +407,15 @@ class ResearchTerminalTest(TestCase):
         legacy_event = FinancialEvent(
             id=legacy_id, title=title, firstSeenAt=observations[0], lastSeenAt=observations[-1],
             publishedAt=releases[-1].publishedAt, nature="official", evidence=evidence, instruments=["XNAS:MU"],
-            horizon="待核对", reasoning="", counterpoint="", expectation="", nextCheck="",
+            **EVENT_CONCLUSION,
         )
         with ResearchStore(self.database).connect() as db:
+            db.execute("DROP TABLE financial_event_analysis")
             db.execute("INSERT INTO financial_event VALUES (?, ?, ?)",
-                       (legacy_id, legacy_event.publishedAt.isoformat(timespec="microseconds"), legacy_event.model_dump_json()))
+                       (legacy_id, legacy_event.publishedAt.isoformat(timespec="microseconds"),
+                        legacy_event.model_dump_json(exclude={"analysis", "analysisPending"})))
             db.executemany("INSERT INTO research_evidence VALUES (?, ?)", [(item.id, item.model_dump_json()) for item in evidence])
+        self.assertEqual(ResearchStore(self.database, read_only=True).events(), [legacy_event])
 
         for day in (12, 13):
             with self.subTest(day=day):
@@ -394,11 +428,113 @@ class ResearchTerminalTest(TestCase):
                     group, = [event for event in response.json()["events"] if event["title"] == title]
                     self.assertEqual(group["id"], legacy_id)
                     self.assertEqual(group["firstSeenAt"], legacy_event.model_dump(mode="json")["firstSeenAt"])
+                    self.assertEqual({field: group[field] for field in EVENT_CONCLUSION}, EVENT_CONCLUSION)
+                    self.assertIsNone(group["analysis"])
                     self.assertEqual(group["evidence"], [item.model_dump(mode="json") for item in evidence])
                     all_events = client.get(f"{ROOT}/events", params={"instrument": "XNAS:MU"}).json()
                     owners = [event["id"] for event in all_events if any(item["id"] == first.id for item in event["evidence"])]
                     self.assertEqual(owners, [legacy_id])
                     self.assertEqual(client.get(f"{ROOT}/evidence/{first.id}").json(), first.model_dump(mode="json"))
+
+    def test_recollected_event_keeps_analysis_after_it_leaves_the_model_window(self):
+        documents = [SourceDocument(id="original", title="美光调整产能计划", publisher="美光", url="https://news.example/mu",
+                                    publishedAt=NOW, kind="official", source="rss:mu", instruments=["XNAS:MU"])]
+        item, = collect_news({}, SourceBatch(documents=documents), NOW)
+        event_id = key("event", item.id)
+        documents.extend(SourceDocument(id=f"news-{offset}", title=title, publisher="样本", url=f"https://news.example/{offset}",
+                                        publishedAt=NOW + timedelta(minutes=offset), kind="official", source="rss:latest", instruments=[])
+                         for offset, title in enumerate(("甲公司发布财报", "政策会议结束", "乙公司更新指引", "交易所公布安排"), 90))
+        instant = NOW
+        windows = []
+
+        def assess(window):
+            windows.append(window)
+            return [{**EVENT_CONCLUSION, "id": event_id, "evidenceIds": window[event_id]}] if event_id in window else []
+
+        reports = []
+        with TestClient(self.make_event_app(lambda: instant, documents, assess)) as client:
+            for instant in (NOW, NOW + timedelta(hours=1), NOW + timedelta(hours=2)):
+                response = client.post(f"{ROOT}/run", json={"period": "close"})
+                self.assertEqual(response.status_code, 201, response.text)
+                reports.append(response.json())
+
+        first, repeated, later = reports
+        self.assertEqual(set(windows[0]), {event_id})
+        self.assertEqual(windows[1], {})
+        self.assertEqual(len(windows[2]), 4)
+        self.assertNotIn(event_id, windows[2])
+        self.assertEqual(later["events"][4]["id"], event_id)
+        original = first["events"][0]
+        analysis = original["analysis"]
+        self.assertEqual((analysis["revision"], analysis["reportId"], analysis["evidenceIds"]), (1, first["id"], [item.id]))
+        self.assertEqual((analysis["analyzedAt"], analysis["model"]), (first["createdAt"], "local-example"))
+        self.assertEqual([report["method"] for report in reports], ["local_model"] * 3)
+        for report, event in ((repeated, repeated["events"][0]), (later, later["events"][4])):
+            self.assertEqual({field: event[field] for field in EVENT_CONCLUSION}, EVENT_CONCLUSION)
+            self.assertEqual(event["analysis"], analysis)
+            self.assertFalse(event["analysisPending"])
+            self.assertEqual(event["firstSeenAt"], original["firstSeenAt"])
+            self.assertEqual(event["lastSeenAt"], report["createdAt"])
+        with TestClient(self.make_app()) as restarted:
+            current, = restarted.get(f"{ROOT}/events", params={"q": documents[0].title}).json()
+            self.assertEqual(current, later["events"][4])
+            self.assertEqual(restarted.get(f"{ROOT}/history/{first['id']}").json(), first)
+
+    def test_event_analysis_keeps_last_success_until_changed_evidence_is_analyzed(self):
+        title = "美光披露产能变动"
+        documents = [SourceDocument(id="initial", title=title, publisher="样本", url="https://news.example/mu",
+                                    publishedAt=NOW, kind="report", source="rss:report", instruments=["XNAS:MU"])]
+        instant = NOW
+
+        def assess(window):
+            if instant == NOW + timedelta(hours=1):
+                return None
+            (event_id, refs), = window.items()
+            changed = {"direction": "negative", "reasoning": "官方更新显示产能回升。"} if instant > NOW else {}
+            return [{**EVENT_CONCLUSION, **changed, "id": event_id, "evidenceIds": refs}]
+
+        with TestClient(self.make_event_app(lambda: instant, documents, assess)) as client:
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201, response.text)
+            first = response.json()
+            original, = first["events"]
+            prior_analysis = original["analysis"]
+            prior_ref, = prior_analysis["evidenceIds"]
+
+            instant += timedelta(hours=1)
+            documents[0] = documents[0].model_copy(update={"id": "official", "publishedAt": instant, "kind": "official", "source": "rss:official"})
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201, response.text)
+            pending_report = response.json()
+            pending, = pending_report["events"]
+            updated_item, = pending["evidence"]
+            self.assertEqual((pending_report["method"], pending["id"], pending["direction"]), ("rules", original["id"], "positive"))
+            self.assertTrue(pending["analysisPending"])
+            self.assertNotEqual(updated_item["id"], prior_ref)
+            self.assertEqual(pending["analysis"], prior_analysis)
+            self.assertIn(original["evidence"][0], pending_report["evidence"])
+            self.assertEqual(client.get(f"{ROOT}/events", params={"q": title}).json(), [pending])
+            self.assertEqual(client.get(f"{ROOT}/evidence/{prior_ref}").json(), original["evidence"][0])
+
+            instant += timedelta(hours=1)
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201, response.text)
+            refreshed_report = response.json()
+            refreshed, = refreshed_report["events"]
+            self.assertEqual(refreshed["direction"], "negative")
+            self.assertFalse(refreshed["analysisPending"])
+            self.assertEqual(refreshed["analysis"], {
+                **prior_analysis, "revision": 2, "evidenceVersion": refreshed["analysis"]["evidenceVersion"],
+                "analyzedAt": refreshed_report["createdAt"], "reportId": refreshed_report["id"],
+                "evidenceIds": [updated_item["id"]], "changedFields": ["direction", "reasoning", "evidenceIds"],
+            })
+            self.assertNotEqual(refreshed["analysis"]["evidenceVersion"], prior_analysis["evidenceVersion"])
+            self.assertEqual(client.get(f"{ROOT}/history/{first['id']}").json(), first)
+            self.assertEqual(client.get(f"{ROOT}/history/{pending_report['id']}").json(), pending_report)
+            with client.app.state.research.store.connect() as db:
+                revisions = db.execute("SELECT revision FROM financial_event_analysis WHERE event_id = ? ORDER BY revision",
+                                       (original["id"],)).fetchall()
+                self.assertEqual(revisions, [(1,), (2,)])
 
     def test_thesis_review_ignores_other_instrument_in_same_archived_event(self):
         first_at = NOW.replace(day=7)

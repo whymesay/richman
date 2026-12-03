@@ -77,7 +77,31 @@ class Reading(Input):
     nextChecks: list[Claim] = Field(max_length=5)
 
 
-class FinancialEvent(BaseModel):
+class EventConclusion(BaseModel):
+    direction: Literal["positive", "negative", "uncertain"] = "uncertain"
+    horizon: str
+    reasoning: str
+    counterpoint: str
+    expectation: str
+    nextCheck: str
+
+
+class EventAnalysis(BaseModel):
+    revision: int
+    evidenceVersion: str
+    analyzedAt: UtcDatetime
+    model: str
+    reportId: str
+    evidenceIds: list[str]
+    changedFields: list[str]
+
+
+class StoredEventAnalysis(EventAnalysis):
+    conclusion: EventConclusion
+    evidenceVersions: dict[str, str]
+
+
+class FinancialEvent(EventConclusion):
     id: str
     title: str
     firstSeenAt: UtcDatetime
@@ -88,12 +112,8 @@ class FinancialEvent(BaseModel):
     instruments: list[str]
     topics: list[str] = Field(default_factory=list)
     thesisIds: list[str] = Field(default_factory=list)
-    direction: Literal["positive", "negative", "uncertain"] = "uncertain"
-    horizon: str
-    reasoning: str
-    counterpoint: str
-    expectation: str
-    nextCheck: str
+    analysis: EventAnalysis | None = None
+    analysisPending: bool = False
 
 
 class StoredFinancialEvent(FinancialEvent):

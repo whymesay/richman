@@ -13,7 +13,7 @@ from .models import Overview
 from .polymarket import PredictionDetail
 from .research_models import (
     Analogue, Change, Claim, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, Nature, Reading, Relationship,
-    ResearchPeriod, Signal, StoredFinancialEvent, Thesis, ThesisReview,
+    ResearchPeriod, Signal, StoredEventAnalysis, StoredFinancialEvent, Thesis, ThesisReview,
 )
 from .research_sources import MacroPoint, MacroSeries, SourceBatch
 
@@ -98,10 +98,22 @@ def _title_key(title: str) -> str:
     return re.sub(r"[^\w㐀-鿿]+", "", title.casefold())[:320]
 
 
+def event_evidence_versions(event: FinancialEvent) -> dict[str, str]:
+    # Evidence IDs already capture the canonical URL. Collection times do not change the material.
+    return {item.id: key(item.model_dump_json(exclude={"observedAt", "url"})) for item in event.evidence}
+
+
+def with_event_analysis(
+    event: FinancialEvent, analysis: StoredEventAnalysis, versions: dict[str, str],
+) -> FinancialEvent:
+    return event.model_copy(update={**analysis.conclusion.model_dump(), "analysis": analysis,
+                                    "analysisPending": versions != analysis.evidenceVersions})
+
+
 def event_groups(
     news: list[EvidenceItem], existing: list[StoredFinancialEvent], theses: list[Thesis], names: dict[str, str], now: datetime,
     *, archived: dict[str, EvidenceItem],
-) -> list[FinancialEvent]:
+) -> list[StoredFinancialEvent]:
     cache = {event.id: event for event in existing}
     owners = {item.id: event.id for event in existing for item in event.evidence}
     earliest = {
@@ -154,12 +166,13 @@ def event_groups(
             _mentions(entry.title, term) for term in thesis.keywords for entry in evidence)]
         leading = evidence[0]
         nature: Nature = leading.nature or "report"
-        cache[event_id] = StoredFinancialEvent(
+        material = dict(
             id=event_id, title=leading.title, firstSeenAt=similar.firstSeenAt if similar else now, lastSeenAt=now,
             firstPublishedAt=first_published, publishedAt=max(similar.publishedAt, published) if similar else published,
-            nature=nature,
-            evidence=evidence, instruments=instruments, topics=topics, thesisIds=thesis_ids,
-            horizon="待核对", reasoning="按标题、原文来源和标的整理，影响方向待核实。",
+            nature=nature, evidence=evidence, instruments=instruments, topics=topics, thesisIds=thesis_ids,
+        )
+        cache[event_id] = similar.model_copy(update=material) if similar else StoredFinancialEvent(
+            **material, horizon="待核对", reasoning="按标题、原文来源和标的整理，影响方向待核实。",
             counterpoint="多篇报道可能引用同一消息源。",
             expectation="需要公告前的市场预期或可比较的价格反应。",
             nextCheck="核对最早披露和官方原文，再检查发布时间前后标的与基准的变动。",

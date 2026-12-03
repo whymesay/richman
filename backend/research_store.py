@@ -12,11 +12,11 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from .models import Overview
-from .research_analysis import EVENT_WINDOW, macro_evidence
+from .research_analysis import EVENT_WINDOW, event_evidence_versions, macro_evidence, with_event_analysis
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, ReportSummary,
-    ResearchPeriod, ResearchReport, RunRecord, StoredFinancialEvent, Thesis, ThesisDraft, ThesisEdit,
+    ResearchPeriod, ResearchReport, RunRecord, StoredEventAnalysis, StoredFinancialEvent, Thesis, ThesisDraft, ThesisEdit,
 )
 from .research_sources import SourceBatch
 
@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS prediction_observation (
 );
 CREATE TABLE IF NOT EXISTS financial_event (id TEXT PRIMARY KEY, published TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS event_published ON financial_event(published DESC);
+CREATE TABLE IF NOT EXISTS financial_event_analysis (
+    event_id TEXT NOT NULL REFERENCES financial_event(id), revision INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(event_id, revision)
+);
 CREATE TABLE IF NOT EXISTS research_thesis (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS thesis_revision (
     thesis_id TEXT NOT NULL REFERENCES research_thesis(id), revision INTEGER NOT NULL, data TEXT NOT NULL,
@@ -199,7 +203,8 @@ class ResearchStore:
     def finish(
         self, run: RunRecord, now: datetime, *, report: ResearchReport | None = None,
         snapshots: dict[str, Overview] | None = None, batch: SourceBatch | None = None,
-        events: list[FinancialEvent] | None = None, evaluations: list[PredictionEvaluation] | None = None,
+        events: list[StoredFinancialEvent] | None = None, event_analyses: dict[str, StoredEventAnalysis] | None = None,
+        evaluations: list[PredictionEvaluation] | None = None,
         status: str = "completed", reason: str | None = None,
     ) -> None:
         done = run.model_copy(update={"status": status, "completedAt": now, "reason": reason})
@@ -223,7 +228,12 @@ class ResearchStore:
                 db.executemany("""
                     INSERT INTO financial_event VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                     published = excluded.published, data = excluded.data
-                """, [(event.id, _iso(event.publishedAt), event.model_dump_json()) for event in (events or [])])
+                """, [(event.id, _iso(event.publishedAt), event.model_dump_json(exclude={"analysis", "analysisPending"}))
+                      for event in (events or [])])
+                if event_analyses:
+                    db.executemany("INSERT INTO financial_event_analysis VALUES (?, ?, ?)",
+                                   [(event_id, analysis.revision, analysis.model_dump_json())
+                                    for event_id, analysis in event_analyses.items()])
             db.executemany("INSERT OR IGNORE INTO prediction_evaluation VALUES (?, ?)",
                            [(evaluation.predictionId, evaluation.model_dump_json()) for evaluation in (evaluations or [])])
 
@@ -337,9 +347,32 @@ class ResearchStore:
                     """, (start, end, dumps(missing_ids))), StoredFinancialEvent))
             return candidates
 
+    def event_analyses(self, event_ids: list[str]) -> dict[str, StoredEventAnalysis]:
+        if not event_ids:
+            return {}
+        with self.connect() as db:
+            return self._event_analyses(db, event_ids)
+
+    def _event_analyses(self, db: sqlite3.Connection, event_ids: list[str]) -> dict[str, StoredEventAnalysis]:
+        if self.read_only and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'financial_event_analysis'"
+        ).fetchone() is None:
+            return {}
+        rows = db.execute("""
+            SELECT event.id, analysis.data FROM financial_event AS event
+            JOIN financial_event_analysis AS analysis ON analysis.event_id = event.id AND analysis.revision = (
+                SELECT MAX(revision) FROM financial_event_analysis WHERE event_id = event.id
+            ) WHERE event.id IN (SELECT value FROM json_each(?))
+        """, (dumps(event_ids),))
+        return {event_id: StoredEventAnalysis.model_validate_json(data) for event_id, data in rows}
+
     def events(self, limit: int = 100) -> list[FinancialEvent]:
         with self.connect() as db:
-            return _rows(db.execute("SELECT data FROM financial_event ORDER BY published DESC, id LIMIT ?", (limit,)), FinancialEvent)
+            db.execute("BEGIN")
+            events = _rows(db.execute("SELECT data FROM financial_event ORDER BY published DESC, id LIMIT ?", (limit,)), FinancialEvent)
+            analyses = self._event_analyses(db, [event.id for event in events]) if events else {}
+        return [with_event_analysis(event, analysis, event_evidence_versions(event))
+                if (analysis := analyses.get(event.id)) else event for event in events]
 
     def theses(self) -> list[Thesis]:
         with self.connect() as db:

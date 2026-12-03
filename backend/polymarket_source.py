@@ -1,11 +1,12 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Awaitable, Literal, Protocol
 
 import httpx
-from polymarket import AsyncPublicClient, Event, OrderBook, PolymarketError, Resolution
+from polymarket import AsyncPublicClient, Event, Market, OrderBook, PolymarketError, Resolution
 
 
 class UpstreamUnavailable(Exception):
@@ -16,6 +17,9 @@ class UpstreamUnavailable(Exception):
 class Book:
     bid: Decimal | None
     ask: Decimal | None
+    observed_at: datetime | None = None
+    bid_size: Decimal | None = None
+    ask_size: Decimal | None = None
 
 
 class PredictionSource(Protocol):
@@ -90,10 +94,16 @@ class PublicPolymarket:
         result = await self._sdk(self.client.get_order_book(asset_id=asset_id))
         if result.asset_id != asset_id or result.condition_id != condition_id:
             raise UpstreamUnavailable
-        return Book(
-            bid=max((level.price for level in result.bids if level.size > 0), default=None),
-            ask=min((level.price for level in result.asks if level.size > 0), default=None),
-        )
+        bids = [level for level in result.bids if level.size > 0 and 0 <= level.price <= 1]
+        asks = [level for level in result.asks if level.size > 0 and 0 <= level.price <= 1]
+        bid = max((level.price for level in bids), default=None)
+        ask = min((level.price for level in asks), default=None)
+        return Book(bid, ask, result.timestamp,
+                    sum((level.size for level in bids if level.price == bid), Decimal(0)) if bid is not None else None,
+                    sum((level.size for level in asks if level.price == ask), Decimal(0)) if ask is not None else None)
+
+    async def market_by_slug(self, slug: str) -> Market:
+        return await self._sdk(self.client.get_market(slug=slug))
 
     async def order_books(self, asset_ids: tuple[str, str]) -> tuple[OrderBook, ...]:
         return await self._sdk(self.client.get_order_books(asset_ids=asset_ids))

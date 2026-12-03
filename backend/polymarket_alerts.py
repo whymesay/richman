@@ -105,6 +105,93 @@ class AlertHistory:
             """, (event_id, until))
 
 
+async def estimate_complete_set(
+    source: PublicPolymarket, market: Market, now: Callable[[], datetime],
+) -> dict[str, Any] | None:
+    condition = market.condition_id
+    state = market.state
+    if not condition or not state.active or state.closed or state.archived or not state.accepting_orders:
+        return None
+    schedule = market.trading.fee_schedule
+    if market.trading.fees_enabled is False:
+        fee_rate = Decimal(0)
+    elif market.trading.fees_enabled is True and schedule is not None and schedule.exponent == 1 and 0 <= schedule.rate <= 1:
+        fee_rate = schedule.rate
+    else:
+        return None
+
+    yes, no = market.outcomes.yes, market.outcomes.no
+    if market.version == "v2":
+        first, second = yes.position_id, no.position_id
+    else:
+        first, second = yes.token_id, no.token_id
+    if not first or not second or first == second or yes.label == no.label:
+        return None
+    try:
+        books = await source.order_books((first, second))
+    except UpstreamUnavailable:
+        LOGGER.debug("Polymarket order books unavailable for %s", condition)
+        return None
+    observed_at = now()
+    oldest_book = observed_at - MAX_BOOK_AGE
+    by_asset = {book.asset_id: book for book in books}
+    if by_asset.keys() != {first, second} or len(books) != 2:
+        return None
+    if any(
+        book.condition_id.lower() != condition.lower()
+        or book.timestamp is None
+        or book.timestamp.utcoffset() is None
+        or not oldest_book <= book.timestamp <= observed_at
+        for book in books
+    ):
+        return None
+
+    shares = max(MIN_SHARES, *(book.min_order_size for book in books)).to_integral_value(rounding=ROUND_CEILING)
+    priced_legs = []
+    for asset, outcome in ((first, yes), (second, no)):
+        asks = sorted(
+            (level for level in by_asset[asset].asks if 0 < level.price < 1 and level.size > 0),
+            key=attrgetter("price"),
+        )
+        minimum = minimum_buy_shares(asks)
+        if minimum is None:
+            return None
+        shares = max(shares, minimum)
+        priced_legs.append((asset, outcome, asks))
+
+    cost = fees = Decimal(0)
+    legs = []
+    for asset, outcome, asks in priced_legs:
+        fill = buy_fill(asks, shares, fee_rate)
+        if fill is None or fill.cost < MIN_BUY_COST:
+            return None
+        cost += fill.cost
+        fees += fill.fee
+        legs.append({
+            "outcome": outcome.label,
+            "assetId": asset,
+            "averageAsk": format(fill.cost / shares, "f"),
+            "worstAsk": format(fill.worst_ask, "f"),
+            "askCost": format(fill.cost, "f"),
+            "estimatedFee": format(fill.fee, "f"),
+        })
+    net = shares - cost - fees
+    if net <= 0:
+        return None
+    return {
+        "conditionId": condition,
+        "marketQuestion": market.question,
+        "observedAt": observed_at.isoformat(),
+        "sharesPerOutcome": format(shares, "f"),
+        "estimatedPayout": format(shares, "f"),
+        "askCost": format(cost, "f"),
+        "takerFeeRate": format(fee_rate, "f"),
+        "estimatedFees": format(fees, "f"),
+        "estimatedNetProfit": format(net, "f"),
+        "legs": legs,
+    }
+
+
 class OpportunityMonitor:
     def __init__(
         self,
@@ -149,88 +236,7 @@ class OpportunityMonitor:
                     break
 
     async def _estimate(self, market: Market) -> dict[str, Any] | None:
-        condition = market.condition_id
-        state = market.state
-        if not condition or not state.active or state.closed or state.archived or not state.accepting_orders:
-            return None
-        schedule = market.trading.fee_schedule
-        if market.trading.fees_enabled is False:
-            fee_rate = Decimal(0)
-        elif market.trading.fees_enabled is True and schedule is not None and schedule.exponent == 1 and 0 <= schedule.rate <= 1:
-            fee_rate = schedule.rate
-        else:
-            return None
-
-        yes, no = market.outcomes.yes, market.outcomes.no
-        if market.version == "v2":
-            first, second = yes.position_id, no.position_id
-        else:
-            first, second = yes.token_id, no.token_id
-        if not first or not second or first == second or yes.label == no.label:
-            return None
-        try:
-            books = await self.source.order_books((first, second))
-        except UpstreamUnavailable:
-            LOGGER.debug("Polymarket order books unavailable for %s", condition)
-            return None
-        observed_at = self.now()
-        oldest_book = observed_at - MAX_BOOK_AGE
-        by_asset = {book.asset_id: book for book in books}
-        if by_asset.keys() != {first, second} or len(books) != 2:
-            return None
-        if any(
-            book.condition_id.lower() != condition.lower()
-            or book.timestamp is None
-            or book.timestamp.utcoffset() is None
-            or not oldest_book <= book.timestamp <= observed_at
-            for book in books
-        ):
-            return None
-
-        shares = max(MIN_SHARES, *(book.min_order_size for book in books)).to_integral_value(rounding=ROUND_CEILING)
-        priced_legs = []
-        for asset, outcome in ((first, yes), (second, no)):
-            asks = sorted(
-                (level for level in by_asset[asset].asks if 0 < level.price < 1 and level.size > 0),
-                key=attrgetter("price"),
-            )
-            minimum = minimum_buy_shares(asks)
-            if minimum is None:
-                return None
-            shares = max(shares, minimum)
-            priced_legs.append((asset, outcome, asks))
-
-        cost = fees = Decimal(0)
-        legs = []
-        for asset, outcome, asks in priced_legs:
-            fill = buy_fill(asks, shares, fee_rate)
-            if fill is None or fill.cost < MIN_BUY_COST:
-                return None
-            cost += fill.cost
-            fees += fill.fee
-            legs.append({
-                "outcome": outcome.label,
-                "assetId": asset,
-                "averageAsk": format(fill.cost / shares, "f"),
-                "worstAsk": format(fill.worst_ask, "f"),
-                "askCost": format(fill.cost, "f"),
-                "estimatedFee": format(fill.fee, "f"),
-            })
-        net = shares - cost - fees
-        if net <= 0:
-            return None
-        return {
-            "conditionId": condition,
-            "marketQuestion": market.question,
-            "observedAt": observed_at.isoformat(),
-            "sharesPerOutcome": format(shares, "f"),
-            "estimatedPayout": format(shares, "f"),
-            "askCost": format(cost, "f"),
-            "takerFeeRate": format(fee_rate, "f"),
-            "estimatedFees": format(fees, "f"),
-            "estimatedNetProfit": format(net, "f"),
-            "legs": legs,
-        }
+        return await estimate_complete_set(self.source, market, self.now)
 
     async def _notify(self, event: Event, created: datetime, signal: dict[str, Any]) -> None:
         until = await asyncio.to_thread(self.history.claim, event.id, self.now().timestamp())

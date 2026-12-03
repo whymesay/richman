@@ -6,7 +6,8 @@ Richman is a personal research terminal for US equities, crypto pairs, and read-
 
 ## Architecture & Data Flow
 
-- React Router loaders fetch relative `/api/v1` endpoints through feature `api.ts` modules. `/` redirects to `/prediction-markets`. `/stocks/:instrumentId` serves both equities and crypto.
+- React Router loaders fetch relative `/api/v1` endpoints through feature `api.ts` modules. `/` shows the market research overview. `/stocks`, `/crypto`, and `/prediction-markets` provide market data. Existing `/stocks/:instrumentId` links still resolve.
+- `ResearchEngine` collects market and source observations and publishes reports via `ResearchStore`. FastAPI lifespan owns its scheduler. SQLite WAL keeps reports, snapshots, citations, events, thesis revisions, monitors, forecasts, evaluations, and positions on the local machine.
 - Synchronous instrument routes call `MarketDataProvider.snapshot()` and pass the result to `overview_for` in `backend/market.py`. It aligns bars and indicators on `sessionDate`, tracks market and news freshness separately, and builds stable snapshot and evidence IDs. A 252-bar response needs 301 input bars to warm SMA50 for the whole range.
 - Briefs post the displayed `snapshotId`. The backend verifies it and checks every `evidenceIds` reference against the same overview. Refresh on `409 snapshot_changed`. `backend/cloud.py` sends only eligible synthetic evidence to OpenAI and maps per-request citation aliases back to local IDs. Reserve `demo` for built-in synthetic data.
 - The async prediction router gets `PredictionMarkets` via `Depends(get_prediction_markets)`. FastAPI lifespan owns the service and its demo or live source clients. Detail loads quotes, rules, clarifications, and settlement. Preserve partial detail when quotes are unavailable.
@@ -16,6 +17,8 @@ Richman is a personal research terminal for US equities, crypto pairs, and read-
 | Path | Responsibility |
 | --- | --- |
 | `backend/` | API, normalization, and source adapters. `backend/massive_stocks.py` uses the exchange calendar and SQLite cache. `backend/crypto.py` uses completed UTC days and switches whole series on fallback. |
+| `backend/research*.py` | Research API, scheduler, archive, source adapters, replay, local model, and read-only MCP. |
+| `frontend/src/research/` | Market overview, evidence, intelligence, theses, monitors, portfolios, and prediction lab. |
 | `frontend/src/stocks/` | Shared equity and crypto instrument picker, charts, news, and briefs. |
 | `frontend/src/prediction-markets/` | Market list, URL-backed search and status filters, and condition-ID detail routes. |
 | `frontend/src/shared/` | Reusable demo badge, UTC formatting, and safe source links. |
@@ -52,7 +55,7 @@ env -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES -u OPENAI_API_KEY \
 ## Important Files
 
 - `backend/app.py` exports `backend.app:app` for Uvicorn and the `create_app` factory for tests.
-- `backend/models.py` and `backend/polymarket.py` define the Pydantic API models. Keep `backend/openapi.json` and affected types in `frontend/src/stocks/contract.ts` or `frontend/src/prediction-markets/contract.ts` in sync with wire changes.
+- `backend/models.py`, `backend/polymarket.py`, and the research modules define the Pydantic API models. Keep `backend/openapi.json` and the relevant frontend `contract.ts` in sync with wire changes.
 - `frontend/src/main.tsx` wires routes, lazy stock views, and route error boundaries. `frontend/vite.config.ts` configures API forwarding. `frontend/tsconfig.json` enables strict TypeScript checking.
 - `README.md` documents provider settings and acceptance steps. `frontend/README.md` covers proxy and static hosting setup.
 

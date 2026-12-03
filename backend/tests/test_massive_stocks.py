@@ -19,6 +19,7 @@ from urllib3.exceptions import ReadTimeoutError
 from backend.alpaca_stocks import AlpacaUsEquityProvider, us_equity_provider_from_env
 from backend.app import create_app
 from backend.demo import demo_brief
+from backend.market import last_completed_equity_session
 from backend.massive_stocks import MassiveUsEquityProvider
 
 
@@ -45,7 +46,7 @@ def alpaca_page(symbol, bars, next_token=None):
 
 class MassiveStocksTest(TestCase):
     def setUp(self) -> None:
-        self.origin = self.now = datetime(2026, 11, 27, 21, tzinfo=UTC)
+        self.origin = self.now = datetime(2026, 11, 27, 16, 30, tzinfo=UTC)
         self.calendar = get_calendar("XNYS")
         self.db = Path(self.enterContext(TemporaryDirectory())) / "massive.sqlite3"
         self.calls = []
@@ -97,7 +98,15 @@ class MassiveStocksTest(TestCase):
         expected = date.fromisoformat(urlsplit(url).path.rsplit("/", 1)[-1])
         sessions = self.calendar.sessions_in_range((expected - timedelta(days=480)).isoformat(), expected.isoformat())
         bars = [aggregate(session.date(), 100 + index) for index, session in enumerate(sessions)]
-        return reply([aggregate(self.now.astimezone(ET).date(), 9999), *bars[::-1]])
+        today = self.now.astimezone(ET).date()
+        later = [aggregate(today, 9999)] if today > expected else []
+        return reply([*later, *bars[::-1]])
+
+    def test_closing_report_uses_the_exchange_close_after_the_feed_delay(self) -> None:
+        early_close = datetime(2026, 11, 27, 18, tzinfo=UTC)
+        self.assertEqual(last_completed_equity_session(self.calendar, early_close + timedelta(minutes=19)), date(2026, 11, 25))
+        self.assertEqual(last_completed_equity_session(self.calendar, early_close + timedelta(minutes=20)), date(2026, 11, 27))
+        self.assertEqual(last_completed_equity_session(self.calendar, early_close + timedelta(days=1)), date(2026, 11, 27))
 
     def test_aapl_and_ibm_sessions_indicators_and_original_news(self) -> None:
         with TestClient(create_app(self.provider, interpret=demo_brief)) as client:
@@ -139,7 +148,7 @@ class MassiveStocksTest(TestCase):
             holiday_close = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
             self.assertEqual(holiday_close["bars"][-1]["sessionDate"], "2026-11-27")
             self.assertEqual(holiday_close["marketMeta"]["through"], "2026-11-27T18:00:00Z")
-            self.now = datetime(2026, 11, 30, 22, tzinfo=UTC)
+            self.now = datetime(2026, 11, 30, 20, tzinfo=UTC)
             following_monday = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
             self.assertEqual(following_monday["marketMeta"]["status"], "fresh")
             self.assertEqual(following_monday["bars"][-1]["sessionDate"], "2026-11-27")

@@ -1,0 +1,745 @@
+import json
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import Mock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from backend.alpaca_stocks import AlpacaUsEquityProvider
+from backend.app import create_app
+from backend.crypto import CryptoMarketProvider
+from backend.polymarket import PredictionMarkets
+from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket
+from backend.research import ResearchConflict
+from backend.research_analysis import collect_news, key
+from backend.research_model import LocalResearchModel
+from backend.research_models import EvidenceItem, FinancialEvent, MonitorDraft
+from backend.models import SourceMeta
+from backend.research_sources import MacroPoint, SourceBatch, SourceDocument, _FeedLocation, _fundamentals, _ics_releases, _series
+from backend.research_store import ResearchStore
+
+
+ROOT = "/api/v1/research"
+NOW = datetime(2026, 12, 2, 16, tzinfo=UTC)
+
+
+class ResearchTerminalTest(TestCase):
+    def setUp(self):
+        self.directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.database = Path(self.directory) / "research.sqlite3"
+
+    def make_app(self):
+        app = create_app(crypto_provider=CryptoMarketProvider.from_env(), research_store=ResearchStore(self.database))
+        app.state.research.now = lambda: NOW
+        return app
+
+    def test_reports_theses_and_citations_survive_restart(self):
+        with TestClient(self.make_app()) as client:
+            self.assertIsNone(client.get(f"{ROOT}/overview").json())
+            first = client.post(f"{ROOT}/run", json={"period": "premarket"})
+            self.assertEqual(first.status_code, 201)
+            report = first.json()
+            candidates = client.get(f"{ROOT}/events", params={"instrument": "XNAS:MU"}).json()
+            self.assertTrue(candidates)
+            source = candidates[0]["evidence"][0]
+            draft = {"title": "存储芯片周期", "instruments": ["XNAS:MU"], "keywords": ["供给"],
+                     "hypotheses": [{"text": "供给增速落后于需求", "nextCheck": "核对季度库存"}],
+                     "evidence": [{"evidenceId": source["id"], "stance": "oppose"}]}
+            created = client.post(f"{ROOT}/theses", json=draft)
+            self.assertEqual(created.status_code, 201)
+            thesis = created.json()
+            thesis_url = f"{ROOT}/theses/{thesis['id']}"
+            revision = {**draft, "revision": 1, "updateNote": "初步复核", "status": "challenged"}
+            self.assertEqual(client.put(thesis_url, json=revision).status_code, 200)
+            self.assertEqual(client.put(thesis_url, json=revision).status_code, 409)
+            self.assertEqual(client.post(f"{ROOT}/theses", json={**draft, "evidence": [{"evidenceId": "missing", "stance": "support"}]}).status_code, 422)
+            client.app.state.research.now = lambda: NOW + timedelta(hours=1)
+            next_report = client.post(f"{ROOT}/run", json={"period": "close"}).json()
+            self.assertEqual(next_report["previousId"], report["id"])
+            self.assertEqual(next_report["theses"][0]["revision"], 2)
+            for entry in next_report["reading"]["summary"]:
+                for ref in entry["evidenceIds"]:
+                    self.assertEqual(client.get(f"{ROOT}/evidence/{ref}").status_code, 200)
+        with TestClient(self.make_app()) as restarted:
+            self.assertEqual(restarted.get(f"{ROOT}/history/{report['id']}").json(), report)
+            self.assertEqual([row["revision"] for row in restarted.get(f"{thesis_url}/history").json()], [2, 1])
+            self.assertEqual(restarted.get(f"{ROOT}/overview", params={"period": "close"}).json()["id"], next_report["id"])
+            response = restarted.post(f"{ROOT}/workspace", json={"question": "近 30 天 BTC 与纳斯达克的相关性变化"})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(any("BTC-USD" in row["title"] for row in response.json()["tools"]))
+            with restarted.app.state.research.store.connect() as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_report_reviews_hypotheses_with_citations_and_preserves_thesis_revisions(self):
+        instant = NOW
+        condition = "官方公告确认产能翻倍"
+        paraphrase = "公司正式披露：产能已增至原来的两倍"
+        feeds = {
+            "official": [("release", paraphrase), ("exact", f"{condition}。"), ("demand", "客户订单保持增长。"),
+                         ("denial", "公司否认产能已经增至原来的两倍"), ("question", f"{paraphrase}？"),
+                         ("planned", "公司计划将产能增至原来的两倍"), ("other-metric", "公司正式披露：营收已增至原来的两倍"),
+                         ("other-magnitude", "公司正式披露：产能已增至原来的三倍"),
+                         ("unrelated-denial", "供应商否认下季新增产线"), ("unrelated-question", "下季新增产线？")],
+            "rumor": [("inventory", "库存开始回落"), ("rumored-capacity", "公司宣布产能增加一倍")],
+        }
+        rss = [{"url": f"https://news.example/{nature}", "name": nature, "nature": nature, "instruments": ["XNAS:QQQ"]}
+               for nature in feeds]
+
+        def upstream(request):
+            entries = "".join(
+                f"<item><title>{title}</title><link>https://news.example/articles/{slug}</link>"
+                "<pubDate>Wed, 02 Dec 2026 16:30:00 GMT</pubDate></item>"
+                for slug, title in feeds[request.url.path.lstrip("/")]
+            )
+            return httpx.Response(200, text=f"<rss><channel>{entries}</channel></rss>")
+
+        transport = httpx.MockTransport(upstream)
+        self.enterContext(patch("backend.research_sources._client", side_effect=lambda: httpx.Client(transport=transport)))
+        with patch.dict("os.environ", {"RICHMAN_RESEARCH_RSS": json.dumps(rss)}):
+            app = self.make_app()
+        app.state.research.now = lambda: instant
+        draft = {
+            "title": "QQQ 供需", "instruments": ["XNAS:QQQ"], "status": "supported",
+            "hypotheses": [
+                {"text": "供给继续收紧", "status": "supported", "invalidation": [condition], "nextCheck": "核对产能何时投产"},
+                {"text": "客户订单保持增长"},
+                {"text": "库存开始回落", "invalidation": ["下季新增产线"]},
+            ],
+        }
+        with TestClient(app) as client:
+            created = client.post(f"{ROOT}/theses", json=draft)
+            self.assertEqual(created.status_code, 201)
+            thesis = created.json()
+            thesis_url = f"{ROOT}/theses/{thesis['id']}"
+            baseline = client.post(f"{ROOT}/run", json={"period": "premarket"}).json()
+            with app.state.research.store.connect() as db:
+                db.execute("UPDATE research_report SET data = json_remove(data, '$.theses[0].hypothesisReviews') WHERE id = ?",
+                           (baseline["id"],))
+
+            instant += timedelta(hours=1)
+            response = client.post(f"{ROOT}/run", json={"period": "intraday"})
+            self.assertEqual(response.status_code, 201)
+            report = response.json()
+            self.assertEqual(report["previousId"], baseline["id"])
+            review, = report["theses"]
+            self.assertEqual((review["thesisId"], review["revision"]), (thesis["id"], 1))
+            self.assertIn("重新评估主题判断", review["conclusion"])
+            evidence = {item["title"]: item for item in report["evidence"] if item["source"].startswith("rss:")}
+            self.assertEqual(set(evidence), {title for entries in feeds.values() for _, title in entries})
+            challenge, support = review["hypothesisReviews"]
+            match, = challenge["invalidationMatches"]
+            self.assertEqual(match["text"], condition)
+            self.assertCountEqual(match["evidenceIds"], [evidence[paraphrase]["id"], evidence[f"{condition}。"]["id"]])
+            self.assertEqual(challenge, {
+                "hypothesisIndex": 0, "text": "供给继续收紧", "savedStatus": "supported", "supportEvidenceIds": [],
+                "invalidationMatches": [match], "nextCheck": "核对产能何时投产",
+            })
+            self.assertEqual(support["hypothesisIndex"], 1)
+            self.assertEqual(support["supportEvidenceIds"], [evidence["客户订单保持增长。"]["id"]])
+            self.assertEqual(support["invalidationMatches"], [])
+            self.assertEqual(support["nextCheck"], "核对原文与跟踪指标，验证该假设。")
+            cited = client.get(f"{ROOT}/evidence/{evidence[paraphrase]['id']}").json()
+            self.assertEqual((cited["title"], cited["url"], cited["nature"]),
+                             (paraphrase, "https://news.example/articles/release", "official"))
+            self.assertEqual(client.get(f"{ROOT}/theses").json(), [thesis])
+
+            instant += timedelta(hours=1)
+            repeated = client.post(f"{ROOT}/run", json={"period": "close"}).json()
+            self.assertEqual(repeated["theses"][0]["hypothesisReviews"], [])
+            updated = client.put(thesis_url, json={**draft, "revision": 1, "status": "challenged",
+                                                  "hypotheses": list(reversed(draft["hypotheses"]))})
+            self.assertEqual(updated.status_code, 200)
+        with TestClient(self.make_app()) as restarted:
+            self.assertEqual(restarted.get(f"{ROOT}/history/{baseline['id']}").json(), baseline)
+            self.assertEqual(restarted.get(f"{ROOT}/history/{report['id']}").json(), report)
+            self.assertEqual(restarted.get(f"{thesis_url}/history").json(), [updated.json(), thesis])
+
+    def test_default_rules_match_issuer_prefixed_facts_with_or_without_source_mapping(self):
+        condition = "官方公告确认产能翻倍"
+        paraphrase = "正式披露：产能已增至原来的两倍"
+        exact_fact = "试产已经完成"
+        matching = {
+            "mapped-generic": (condition, ["XNAS:MU"]),
+            "mapped-name": (f"美光{paraphrase}", ["XNAS:MU"]),
+            "mapped-symbol": (f"MU：{condition}", ["XNAS:MU"]),
+            "unmapped-name": (f"美光{paraphrase}", []),
+            "unmapped-symbol": (f"ＭＵ {paraphrase}", []),
+            "unmapped-name-exact": (f"美光科技（MU）：{condition}。", []),
+            "mapped-name-exact": (f"Micron Technology (MU)：{condition}", ["XNAS:MU"]),
+            "mapped-symbol-paraphrase": (f"XNAS:MU {paraphrase}", ["XNAS:MU"]),
+            "unmapped-symbol-exact": (f"MU：{condition}。", []),
+        }
+        controls = {
+            "unmapped-generic": (condition, []),
+            "other-mapped": (f"美光：{condition}", ["XNAS:WDC"]),
+            "other-name": (f"西部数据{paraphrase}", []),
+            "other-symbol": (f"WDC {paraphrase}", []),
+            "other-issuer": (f"WDC：{condition}", ["XNAS:MU"]),
+            "denial": ("美光否认产能已增至原来的两倍", []),
+            "negative-fact": ("MU 正式披露：产能没有翻倍", []),
+            "question": (f"MU {paraphrase}？", []),
+            "rumor": (f"美光正式披露：{condition}", ["XNAS:MU"]),
+            "other-metric": ("MU 正式披露：营收已增至原来的两倍", []),
+            "third-party": ("美光正式披露：供应商产能已增至原来的两倍", []),
+        }
+        documents = [
+            SourceDocument(id=slug, title=title, publisher="样本", url=f"https://news.example/{slug}", publishedAt=NOW,
+                           kind="rumor" if slug == "rumor" else "official", source=f"rss:{slug}", instruments=assets)
+            for slug, (title, assets) in {**matching, **controls, "exact-fact": (f"美光（MU）：{exact_fact}。", [])}.items()
+        ]
+        app = self.make_app()
+        app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=documents))
+        with TestClient(app) as client:
+            response = client.post(f"{ROOT}/theses", json={
+                "title": "美光供给", "instruments": ["XNAS:MU"], "status": "supported",
+                "hypotheses": [{"text": "供给继续收紧", "status": "supported", "invalidation": [condition, exact_fact]}],
+            })
+            self.assertEqual(response.status_code, 201)
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201)
+            report = response.json()
+            self.assertEqual(report["method"], "rules")
+            evidence = {item["source"]: item["id"] for item in report["evidence"] if item["source"].startswith("rss:")}
+            self.assertEqual(set(evidence), {item.source for item in documents})
+            review, = report["theses"]
+            hypothesis, = review["hypothesisReviews"]
+            self.assertNotIn(evidence["rss:other-issuer"], review["evidenceIds"])
+            self.assertEqual((hypothesis["text"], hypothesis["savedStatus"]), ("供给继续收紧", "supported"))
+            self.assertEqual({claim["text"]: set(claim["evidenceIds"]) for claim in hypothesis["invalidationMatches"]}, {
+                condition: {evidence[f"rss:{slug}"] for slug in matching},
+                exact_fact: {evidence["rss:exact-fact"]},
+            })
+
+    def test_report_matches_disclosure_variants_by_issuer_and_magnitude(self):
+        condition = "官方公告确认产能翻倍"
+        issuers = {
+            "XNAS:MU": ("美光", "MU", "美光科技"),
+            "XNAS:WDC": ("西部数据", "WDC", "Western Digital"),
+        }
+        cases = [
+            (asset, f"{prefix}{fact}", doubles)
+            for asset, (name, ticker, full_name) in issuers.items()
+            for prefix in (f"{name}确认:", f"{ticker} 确认:", f"{full_name}(Nasdaq: {ticker})正式披露:",
+                           f"{ticker} 正式确认，")
+            for fact, doubles in (("产能已增至原来的两倍", True), ("生产能力已经增长一倍", True),
+                                  ("产能已增至原来的1.5倍", False), ("产能已增至原来的三倍", False))
+        ]
+        documents = [
+            SourceDocument(id=f"release-{index}", title=title, publisher="样本",
+                           url=f"https://news.example/release-{index}", publishedAt=NOW,
+                           kind="official", source="rss:official", instruments=[])
+            for index, (_, title, _) in enumerate(cases)
+        ]
+        app = self.make_app()
+        app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=documents))
+        with TestClient(app) as client:
+            thesis_ids = {}
+            for asset, (name, _, _) in issuers.items():
+                created = client.post(f"{ROOT}/theses", json={
+                    "title": f"{name}供给", "instruments": [asset], "status": "supported",
+                    "hypotheses": [{"text": "供给继续收紧", "status": "supported", "invalidation": [condition]}],
+                })
+                self.assertEqual(created.status_code, 201)
+                thesis_ids[asset] = created.json()["id"]
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201)
+            report = response.json()
+        self.assertEqual(report["method"], "rules")
+        reviews = {review["thesisId"]: review for review in report["theses"]}
+        citations = {}
+        for asset, thesis_id in thesis_ids.items():
+            hypothesis, = reviews[thesis_id]["hypothesisReviews"]
+            match, = hypothesis["invalidationMatches"]
+            self.assertEqual((hypothesis["savedStatus"], match["text"]), ("supported", condition))
+            citations[asset] = set(match["evidenceIds"])
+        evidence = {item["title"]: item["id"] for item in report["evidence"] if item["source"] == "rss:official"}
+        for asset, title, doubles in cases:
+            with self.subTest(asset=asset, title=title):
+                self.assertEqual({scope for scope, ids in citations.items() if evidence[title] in ids},
+                                 {asset} if doubles else set())
+
+    def test_report_keeps_same_title_releases_in_separate_three_day_windows(self):
+        title = "美光确认：产能已增至原来的两倍"
+        condition = "官方公告确认产能翻倍"
+        times = [NOW.replace(day=day, hour=22) for day in (7, 9, 11)]
+        releases = [
+            SourceDocument(id=f"mu-{at.day}", title=title, publisher="美光", url=f"https://news.example/mu-{at.day}",
+                           publishedAt=at - timedelta(hours=2), kind="official", source="rss:official", instruments=[])
+            for at in times
+        ]
+        instant = times[0]
+
+        def app_with_feed():
+            app = self.make_app()
+            app.state.research.now = lambda: instant
+            app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=[
+                release for release in releases if release.publishedAt <= now
+            ]))
+            return app
+
+        reports = []
+        with TestClient(app_with_feed()) as client:
+            created = client.post(f"{ROOT}/theses", json={
+                "title": "美光供给", "instruments": ["XNAS:MU"], "status": "supported",
+                "hypotheses": [{"text": "供给继续收紧", "status": "supported", "invalidation": [condition]}],
+            })
+            self.assertEqual(created.status_code, 201)
+            for instant, release in zip(times, releases):
+                with self.subTest(day=instant.day):
+                    response = client.post(f"{ROOT}/run", json={"period": "close"})
+                    self.assertEqual(response.status_code, 201)
+                    report = response.json()
+                    reports.append(report)
+                    item, = [row for row in report["evidence"] if row["url"] == str(release.url)]
+                    review, = report["theses"][0]["hypothesisReviews"]
+                    self.assertEqual(review["savedStatus"], "supported")
+                    self.assertEqual(review["invalidationMatches"], [{"text": condition, "evidenceIds": [item["id"]]}])
+
+        first, middle, late = [[event for event in report["events"] if event["title"] == title] for report in reports]
+        first_group, = first
+        middle_group, = middle
+        new_group, original_group = late
+        self.assertEqual(original_group["id"], middle_group["id"])
+        self.assertEqual(original_group["id"], first_group["id"])
+        self.assertNotEqual(new_group["id"], original_group["id"])
+        self.assertEqual({item["url"] for item in original_group["evidence"]}, {str(release.url) for release in releases[:2]})
+        self.assertEqual([item["url"] for item in new_group["evidence"]], [str(releases[2].url)])
+
+        instant += timedelta(days=1)
+        with TestClient(app_with_feed()) as client:
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201)
+            repeated = response.json()
+            self.assertEqual(repeated["theses"][0]["hypothesisReviews"], [])
+            self.assertEqual(repeated["theses"][0]["evidenceIds"], [])
+            groups = [event for event in repeated["events"] if event["title"] == title]
+            self.assertEqual([event["id"] for event in groups], [new_group["id"], original_group["id"]])
+            events = client.get(f"{ROOT}/events", params={"q": title}).json()
+            self.assertEqual({event["id"] for event in events}, {new_group["id"], original_group["id"]})
+            archived = {item["url"]: item for item in repeated["evidence"] if item["source"] == "rss:official"}
+            for original, observed, release in zip(reports, times, releases):
+                item = archived[str(release.url)]
+                self.assertEqual(datetime.fromisoformat(item["observedAt"]), observed)
+                self.assertEqual(client.get(f"{ROOT}/evidence/{item['id']}").json(), item)
+                self.assertEqual(client.get(f"{ROOT}/history/{original['id']}").json(), original)
+            self.assertEqual(client.get(f"{ROOT}/theses").json(), [created.json()])
+
+    def test_official_version_of_original_link_does_not_move_event_window(self):
+        title = "美光确认：产能已增至原来的两倍"
+        first_at = NOW.replace(day=7, hour=22)
+        boundary = first_at + timedelta(days=3)
+        later = boundary + timedelta(seconds=1)
+        original = "https://news.example/original"
+        new_link = "https://news.example/new"
+        releases = [SourceDocument(id=source, title=title, publisher="样本", url=url, publishedAt=at,
+                                   kind=nature, source=f"rss:{source}", instruments=[])
+                    for source, url, at, nature in (("report", original, first_at, "report"),
+                                                    ("official", original, boundary, "official"),
+                                                    ("new", new_link, later, "official"))]
+
+        def collect(at):
+            app = self.make_app()
+            app.state.research.now = lambda: at
+            app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=[
+                release for release in releases if release.publishedAt <= now
+            ]))
+            with TestClient(app) as client:
+                response = client.post(f"{ROOT}/run", json={"period": "close"})
+                self.assertEqual(response.status_code, 201)
+                return [event for event in response.json()["events"] if event["title"] == title]
+
+        before, = collect(first_at)
+        deduplicated, = collect(boundary)
+        self.assertEqual(deduplicated["id"], before["id"])
+        self.assertEqual([(item["url"], item["nature"]) for item in deduplicated["evidence"]], [(original, "official")])
+        newer, older = collect(later)
+        self.assertEqual((older["id"], older["evidence"]), (before["id"], deduplicated["evidence"]))
+        self.assertNotEqual(newer["id"], before["id"])
+        self.assertEqual([item["url"] for item in newer["evidence"]], [new_link])
+
+    def test_recollecting_only_oldest_evidence_preserves_legacy_event_ownership(self):
+        title = "公司正式披露：产能已增至原来的两倍"
+        releases = [
+            SourceDocument(id=f"rolling-{day}", title=title, publisher="美光", url=f"https://news.example/rolling-{day}",
+                           publishedAt=NOW.replace(day=day, hour=20), kind="official", source="rss:mu", instruments=["XNAS:MU"])
+            for day in (7, 9, 11)
+        ]
+        observations = [release.publishedAt + timedelta(hours=2) for release in releases]
+        evidence = [collect_news({}, SourceBatch(documents=[release]), observed)[0]
+                    for release, observed in zip(releases, observations)]
+        first = evidence[0]
+        legacy_id = key("event", "公司正式披露产能已增至原来的两倍", releases[0].publishedAt.date(), False)
+        legacy_event = FinancialEvent(
+            id=legacy_id, title=title, firstSeenAt=observations[0], lastSeenAt=observations[-1],
+            publishedAt=releases[-1].publishedAt, nature="official", evidence=evidence, instruments=["XNAS:MU"],
+            horizon="待核对", reasoning="", counterpoint="", expectation="", nextCheck="",
+        )
+        with ResearchStore(self.database).connect() as db:
+            db.execute("INSERT INTO financial_event VALUES (?, ?, ?)",
+                       (legacy_id, legacy_event.publishedAt.isoformat(timespec="microseconds"), legacy_event.model_dump_json()))
+            db.executemany("INSERT INTO research_evidence VALUES (?, ?)", [(item.id, item.model_dump_json()) for item in evidence])
+
+        for day in (12, 13):
+            with self.subTest(day=day):
+                app = self.make_app()
+                app.state.research.now = lambda: NOW.replace(day=day, hour=22)
+                app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=releases[:1]))
+                with TestClient(app) as client:
+                    response = client.post(f"{ROOT}/run", json={"period": "close"})
+                    self.assertEqual(response.status_code, 201, response.text)
+                    group, = [event for event in response.json()["events"] if event["title"] == title]
+                    self.assertEqual(group["id"], legacy_id)
+                    self.assertEqual(group["firstSeenAt"], legacy_event.model_dump(mode="json")["firstSeenAt"])
+                    self.assertEqual(group["evidence"], [item.model_dump(mode="json") for item in evidence])
+                    all_events = client.get(f"{ROOT}/events", params={"instrument": "XNAS:MU"}).json()
+                    owners = [event["id"] for event in all_events if any(item["id"] == first.id for item in event["evidence"])]
+                    self.assertEqual(owners, [legacy_id])
+                    self.assertEqual(client.get(f"{ROOT}/evidence/{first.id}").json(), first.model_dump(mode="json"))
+
+    def test_thesis_review_ignores_other_instrument_in_same_archived_event(self):
+        first_at = NOW.replace(day=7)
+        second_at = first_at + timedelta(days=1)
+        outside_at = first_at + timedelta(days=4)
+        title = "公司正式披露：产能已增至原来的两倍"
+        condition = "官方公告确认产能翻倍"
+        releases = [
+            SourceDocument(id=source, title=title, publisher=asset, url=f"https://news.example/{source}",
+                           publishedAt=at, kind="official", source=f"rss:{source}", instruments=[asset])
+            for source, asset, at in (("mu", "XNAS:MU", first_at), ("wdc", "XNAS:WDC", second_at),
+                                      ("wdc-new", "XNAS:WDC", outside_at))
+        ]
+
+        def app_at(at):
+            app = self.make_app()
+            app.state.research.now = lambda: at
+            app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=[
+                article for article in releases if article.publishedAt <= now
+            ]))
+            return app
+
+        app = app_at(first_at)
+        legacy_id = key("event", "公司正式披露产能已增至原来的两倍", first_at.date(), False)
+        initial_evidence = collect_news({}, SourceBatch(documents=releases[:1]), first_at)
+        legacy_event = FinancialEvent(
+            id=legacy_id, title=title, firstSeenAt=first_at, lastSeenAt=first_at, publishedAt=first_at,
+            nature="official", evidence=initial_evidence, instruments=["XNAS:MU"], horizon="待核对", reasoning="",
+            counterpoint="", expectation="", nextCheck="",
+        )
+        with app.state.research.store.connect() as db:
+            db.execute("INSERT INTO financial_event VALUES (?, ?, ?)",
+                       (legacy_id, first_at.isoformat(timespec="microseconds"), legacy_event.model_dump_json()))
+        with TestClient(app) as client:
+            created = client.post(f"{ROOT}/theses", json={
+                "title": "美光供给", "instruments": ["XNAS:MU"], "keywords": ["产能"], "status": "supported",
+                "hypotheses": [{"text": "供给继续收紧", "status": "supported", "invalidation": [condition]}],
+            })
+            self.assertEqual(created.status_code, 201)
+            first = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(first.status_code, 201)
+            first_report = first.json()
+            first_event, = [event for event in first_report["events"] if event["title"] == title]
+            self.assertEqual(first_event["id"], legacy_id)
+            mu, = first_event["evidence"]
+            challenge, = first_report["theses"][0]["hypothesisReviews"]
+            self.assertEqual(challenge["invalidationMatches"], [{"text": condition, "evidenceIds": [mu["id"]]}])
+
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(json.loads(request.content)["messages"][1]["content"]))
+            reading = {"reading": {"headline": "市场观察", "summary": [], "risks": [], "nextChecks": []}}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reading)}}]})
+
+        restarted = app_at(second_at)
+        restarted.state.research.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+        transport = httpx.MockTransport(respond)
+        factory = httpx.AsyncClient
+        with patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=transport, **kwargs)):
+            with TestClient(restarted) as client:
+                second = client.post(f"{ROOT}/run", json={"period": "close"})
+                self.assertEqual(second.status_code, 201)
+                report = second.json()
+                event, = [event for event in report["events"] if event["title"] == title]
+                self.assertEqual(event["id"], first_event["id"])
+                self.assertEqual({item["source"]: item["instruments"] for item in event["evidence"]},
+                                 {"rss:mu": ["XNAS:MU"], "rss:wdc": ["XNAS:WDC"]})
+                review, = report["theses"]
+                self.assertEqual(review["hypothesisReviews"], [])
+                self.assertEqual(review["evidenceIds"], [])
+                self.assertFalse(any(signal["kind"] == "thesis" for signal in report["signals"]))
+                self.assertEqual(client.get(f"{ROOT}/theses").json(), [created.json()])
+        payload, = requests
+        self.assertTrue(any(item["source"] == "rss:wdc" for item in payload["evidence"]))
+        self.assertNotIn("hypothesisStatements", payload)
+
+        with restarted.state.research.store.connect() as db:
+            db.execute("UPDATE financial_event SET data = json_remove(data, '$.firstPublishedAt') WHERE id = ?",
+                       (legacy_id,))
+
+        with TestClient(app_at(outside_at)) as client:
+            response = client.post(f"{ROOT}/run", json={"period": "close"})
+            self.assertEqual(response.status_code, 201)
+            current = response.json()
+            older, newer = sorted((group for group in current["events"] if group["title"] == title),
+                                  key=lambda group: group["publishedAt"])
+            self.assertEqual(older["id"], legacy_id)
+            self.assertEqual(older["evidence"], event["evidence"])
+            self.assertNotEqual(newer["id"], legacy_id)
+            release, = newer["evidence"]
+            self.assertEqual((release["url"], release["instruments"]), (str(releases[2].url), ["XNAS:WDC"]))
+            self.assertEqual(datetime.fromisoformat(release["observedAt"]), outside_at)
+            review, = current["theses"]
+            self.assertEqual(review["hypothesisReviews"], [])
+            self.assertEqual(review["evidenceIds"], [])
+            self.assertEqual(client.get(f"{ROOT}/evidence/{mu['id']}").json(), mu)
+            self.assertEqual(client.get(f"{ROOT}/history/{first_report['id']}").json(), first_report)
+            self.assertEqual(client.get(f"{ROOT}/history/{report['id']}").json(), report)
+            self.assertEqual(client.get(f"{ROOT}/theses").json(), [created.json()])
+
+    def test_report_reuses_local_model_for_other_paraphrases_with_scoped_citations(self):
+        app = self.make_app()
+        engine = app.state.research
+        engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+        condition = "库存降到十天以内"
+        title = "美光披露现有库存可覆盖九日出货"
+        documents = [
+            SourceDocument(id=slug, title=headline, publisher="样本", url=f"https://news.example/{slug}", publishedAt=NOW,
+                           kind=nature, source=f"rss:{slug}", instruments=[asset] if asset else [])
+            for slug, headline, nature, asset in (
+                ("release", title, "official", None),
+                ("denial", "美光否认库存可覆盖九日出货", "official", "XNAS:MU"),
+                ("question", "美光库存可覆盖九日出货？", "official", "XNAS:MU"),
+                ("rumor", "据悉库存只够九日出货", "rumor", "XNAS:MU"),
+                ("different-company", title, "official", "XNAS:WDC"),
+                ("sector", "存储板块库存可覆盖九日出货", "official", None),
+            )
+        ]
+        engine.sources = Mock(collect=lambda now: SourceBatch(documents=documents))
+        requests = []
+
+        def respond(request):
+            messages = json.loads(request.content)["messages"]
+            payload = json.loads(messages[1]["content"])
+            requests.append(payload)
+            aliases = {row["source"]: row["ref"] for row in payload["evidence"]}
+            check_id, check = next((key, row) for key, row in payload["hypothesisStatements"].items() if row["text"] == condition)
+            self.assertEqual(check["refs"], [aliases["rss:release"]])
+            result = {"reading": {"headline": "库存观察", "summary": [], "risks": [], "nextChecks": []},
+                      "hypothesisMatches": {check_id: [aliases["rss:release"]]}}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
+
+        transport = httpx.MockTransport(respond)
+        factory = httpx.AsyncClient
+        with patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=transport, **kwargs)):
+            with TestClient(app) as client:
+                created = client.post(f"{ROOT}/theses", json={
+                    "title": "美光库存", "instruments": ["XNAS:MU"], "status": "supported",
+                    "hypotheses": [{"text": "库存依然充足", "status": "supported", "invalidation": [condition]}],
+                })
+                self.assertEqual(created.status_code, 201)
+                response = client.post(f"{ROOT}/run", json={"period": "close"})
+                self.assertEqual(response.status_code, 201)
+                report = response.json()
+                self.assertEqual(report["method"], "local_model")
+                review, = report["theses"]
+                hypothesis, = review["hypothesisReviews"]
+                citation = next(item for item in report["evidence"] if item["source"] == "rss:release")
+                self.assertEqual(hypothesis["invalidationMatches"], [{"text": condition, "evidenceIds": [citation["id"]]}])
+                signal = next(item for item in report["signals"] if item["kind"] == "thesis")
+                self.assertIn("重新评估主题判断", signal["detail"])
+                self.assertEqual(signal["evidenceIds"][0], citation["id"])
+                self.assertEqual(client.get(f"{ROOT}/theses").json(), [created.json()])
+        self.assertEqual(len(requests), 1)
+
+    def test_invalid_csv_is_atomic_and_samples_have_separate_portfolio(self):
+        with TestClient(self.make_app()) as client:
+            bad = {"csv": "instrumentId,quantity\nXNAS:AAPL,2\nXNAS:INVALID,3"}
+            self.assertEqual(client.post(f"{ROOT}/portfolio/import", json=bad).status_code, 422)
+            self.assertEqual(client.get(f"{ROOT}/portfolio").json()["positions"], [])
+            good = {"csv": "instrumentId,quantity,sector,leverage\nXNAS:MU,2,科技,2\nCRYPTO:BTC-USDT,0.1,加密货币,1"}
+            self.assertEqual(client.post(f"{ROOT}/portfolio/import", json=good).status_code, 200)
+            self.assertEqual(client.post(f"{ROOT}/run", json={}).status_code, 201)
+            report = client.get(f"{ROOT}/portfolio").json()["analysis"]
+            self.assertEqual(report["byCurrency"], {})
+            self.assertEqual(report["demoPositionCount"], 2)
+            self.assertEqual(set(report["demoByCurrency"]), {"USD", "USDT"})
+            self.assertIn("ratesUp", report["demoByCurrency"]["USD"]["scenarioImpacts"])
+            self.assertEqual(client.delete(f"{ROOT}/portfolio/positions/XNAS:MU").status_code, 204)
+            self.assertEqual(client.delete(f"{ROOT}/portfolio/positions/XNAS:MU").status_code, 404)
+
+    def test_forecast_freezes_baseline_and_price_replay_is_available(self):
+        with TestClient(self.make_app()) as client:
+            result = client.post(f"{ROOT}/lab/predictions", json={"instrumentId": "XNAS:MU", "horizon": 5,
+                                                                      "direction": "bullish", "probability": 0.65})
+            self.assertEqual(result.status_code, 201)
+            self.assertEqual(result.json()["prediction"]["baselineDate"], "2026-11-30")
+            self.assertEqual(result.json()["prediction"]["predictionType"], "direction")
+            self.assertEqual(result.json()["status"], "pending")
+            self.assertIsNone(result.json()["evaluation"])
+            lab = client.get(f"{ROOT}/lab").json()
+            self.assertEqual(lab["statistics"]["sampleCount"], 0)
+            self.assertEqual(lab["demoStatistics"]["sampleCount"], 1)
+            backtest = client.get(f"{ROOT}/lab/backtest", params={"instrument": "XNAS:MU", "lookback": 2}).json()
+            self.assertGreater(backtest["sampleCount"], 0)
+            self.assertTrue(all(row["signalDate"] < row["entryDate"] < row["endDate"] for row in backtest["samples"]))
+
+    def test_delayed_intraday_prices_and_prediction_evaluation_use_separate_bars(self):
+        instant = NOW
+        provider = AlpacaUsEquityProvider("sample-key", "sample-secret", clock=lambda: instant)
+        calls = []
+
+        def upstream(method, url, *, fields, **kwargs):
+            calls.append(fields.copy())
+            if fields["timeframe"] == "1Min":
+                bars = [{"t": "2026-12-02T15:43:00Z", "c": 104}, {"t": "2026-12-02T15:44:00Z", "c": 200}]
+            else:
+                bars = [{"t": f"2026-12-{day:02}T05:00:00Z", "o": close, "c": close,
+                         "l": close, "h": close, "v": 100}
+                        for day, close in ((1, 100), (2, 106), (3, 110), (4, 112), (7, 115)) if day <= instant.day]
+            return Mock(status=200, json=lambda: {"bars": {"QQQ": bars}, "next_page_token": None})
+
+        provider._http.request = upstream
+        with patch.dict("os.environ", {"RICHMAN_RESEARCH_INSTRUMENTS": "XNAS:QQQ"}):
+            app = create_app(provider=provider, research_store=ResearchStore(self.database))
+        app.state.research.now = lambda: instant
+        series = "CPIAUCSL"
+
+        def collect(now):
+            observation = MacroPoint(date=date(2026, 11, 1), value=320 if now.day < 3 else 321,
+                                     vintageDate=now.date() - timedelta(days=1))
+            return SourceBatch(macro=[_series(series, [observation])],
+                               statuses=[SourceMeta(source=f"fred:{series}", status="fresh", fetchedAt=now, through=None)])
+
+        app.state.research.sources = Mock(collect=collect)
+        with TestClient(app) as client:
+            prediction = client.post(f"{ROOT}/lab/predictions", json={"instrumentId": "XNAS:QQQ", "horizon": 1,
+                                                                      "direction": "bullish", "probability": 0.6})
+            self.assertEqual(prediction.status_code, 201)
+            intraday = client.post(f"{ROOT}/run", json={"period": "intraday"}).json()
+            marks = {item["id"]: item for item in intraday["marks"]}
+            mark = marks["XNAS:QQQ:intraday"]
+            self.assertEqual((marks["XNAS:QQQ"]["value"], mark["value"], mark["asOf"]), (100, 104, "2026-12-02T15:44:00Z"))
+            self.assertEqual(calls[-1]["end"], "2026-12-02T15:44:00+00:00")
+            self.assertTrue(any(mark["evidenceId"] in signal["evidenceIds"] for signal in intraday["signals"]))
+            self.assertEqual(client.get(f"{ROOT}/lab").json()["predictions"][0]["status"], "pending")
+
+            instant = datetime(2026, 12, 3, 22, tzinfo=UTC)
+            close = client.post(f"{ROOT}/run", json={"period": "close"}).json()
+            self.assertNotIn("XNAS:QQQ:intraday", {item["id"] for item in close["marks"]})
+            evaluated = client.get(f"{ROOT}/lab").json()["predictions"][0]
+            self.assertEqual(evaluated["status"], "evaluated")
+            self.assertEqual((evaluated["evaluation"]["entryClose"], evaluated["evaluation"]["endClose"]), (106, 110))
+            macro_query = {"instrument": "XNAS:QQQ", "series": series, "horizon": 1}
+            self.assertEqual(client.get(f"{ROOT}/lab/macro-study", params=macro_query).json()["sampleCount"], 0)
+
+            instant = datetime(2026, 12, 7, 22, tzinfo=UTC)
+            self.assertEqual(client.post(f"{ROOT}/run", json={"period": "close"}).status_code, 201)
+            replay = client.get(f"{ROOT}/lab/macro-study", params=macro_query).json()
+            self.assertEqual(replay["sampleCount"], 1)
+            sample = replay["samples"][0]
+            self.assertEqual((sample["availableAt"], sample["entryDate"], sample["endDate"]),
+                             ("2026-12-03T22:00:00Z", "2026-12-04", "2026-12-07"))
+            self.assertEqual(client.get(f"{ROOT}/evidence/{sample['evidenceId']}").json()["value"], 321)
+
+    def test_natural_language_create_and_persist_schedule(self):
+        with TestClient(self.make_app()) as client:
+            plan = client.post(f"{ROOT}/monitors/plan", json={"prompt": "每 2 小时跟踪 MU 的库存并提醒"}).json()
+            self.assertEqual((plan["trigger"], plan["intervalMinutes"], plan["notify"]), ("interval", 120, True))
+            created = client.post(f"{ROOT}/monitors", json=plan)
+            self.assertEqual(created.status_code, 201)
+            monitor = created.json()
+            self.assertEqual(datetime.fromisoformat(monitor["nextRunAt"]), NOW + timedelta(hours=2))
+            self.assertEqual(client.post(f"{ROOT}/monitors/{monitor['id']}/run").status_code, 201)
+            self.assertEqual(client.get(f"{ROOT}/runs").json()[0]["taskId"], monitor["id"])
+        with TestClient(self.make_app()) as restarted:
+            self.assertEqual(restarted.get(f"{ROOT}/monitors").json()[0]["id"], monitor["id"])
+
+
+class ResearchTriggerTest(IsolatedAsyncioTestCase):
+    async def test_probability_monitor_compares_two_persisted_observations(self):
+        class Source(DemoPolymarket):
+            midpoint = 0
+
+            async def book(self, condition_id, asset_id):
+                initial = await super().book(condition_id, asset_id)
+                return Book(initial.bid + self.midpoint, initial.ask + self.midpoint)
+
+        from decimal import Decimal
+
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True):
+            store = ResearchStore(Path(directory) / "test.db")
+            app = create_app(research_store=store)
+            engine = app.state.research
+            instant = NOW
+            engine.now = lambda: instant
+            source = Source()
+            source.midpoint = Decimal("0")
+            markets = PredictionMarkets(source, now=engine.now, elapsed=lambda: instant.timestamp())
+            monitor = store.save_monitor(MonitorDraft(name="观察市场", trigger="probability", conditionId=DEMO_OPEN, thresholdPp=8), instant)
+            running = store.claim("intraday", instant, None, None)
+            with self.assertRaises(ResearchConflict):
+                store.claim("intraday", instant, None, None)
+            store.finish(running, instant, status="skipped")
+            self.assertIsNone(await engine.run("intraday", markets, monitor, scheduled=True))
+            self.assertEqual(store.runs()[0].status, "skipped")
+            first = store.monitor(monitor.id)
+            instant = first.nextRunAt
+            source.midpoint = Decimal("0.15")
+            report = await engine.run("intraday", markets, first, scheduled=True)
+            self.assertIsNotNone(report)
+            signal = next(item for item in report.signals if item.kind == "probability")
+            self.assertAlmostEqual(next(mark.delta for mark in report.changes if mark.id.endswith(":Yes")), 15)
+            self.assertEqual(len(store.evidence(signal.evidenceIds)), 2)
+
+    async def test_local_model_rejects_unknown_model_citations(self):
+        source = EvidenceItem(id="price", kind="price", title="样例数据", source="demo", value=100)
+        unrelated = EvidenceItem(id="unrelated", kind="news", title="无关公告", source="rss:1", nature="official")
+        tool = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+        seen = []
+
+        def respond(request):
+            data = json.loads(request.content)
+            seen.append(data)
+            payload = {"reading": {"headline": "观察", "summary": [{"text": "样例观测", "evidenceIds": [ref]}],
+                                   "risks": [], "nextChecks": []}, "events": []}
+            if match:
+                payload["hypothesisMatches"] = {"H1": [match]}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+        ref = "E1"
+        match = None
+        transport = httpx.MockTransport(respond)
+        factory = httpx.AsyncClient
+        with patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=transport, **kwargs)):
+            entry = await tool.read([source], "研究市场")
+            self.assertEqual(entry.reading.summary[0].evidenceIds, ["price"])
+            ref = "E404"
+            self.assertIsNone(await tool.read([source], "研究市场"))
+            ref, match = "E1", "E2"
+            self.assertIsNone(await tool.read([source, unrelated], "研究市场", hypothesis_statements={"H1": ("相关陈述", [source.id])}))
+        self.assertTrue(all("tools" not in body and body["max_tokens"] == 1400 for body in seen))
+
+
+class CalendarAndFilingTest(TestCase):
+    def test_calendar_preserves_precise_and_date_only_entries(self):
+        feed = _FeedLocation.model_validate({"name": "IR", "url": "https://example.com/calendar.ics", "instruments": ["XNAS:MU"]})
+        body = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261203T210000Z\r\nSUMMARY:Earnings call\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:2\r\nDTSTART;VALUE=DATE:20261204\r\nSUMMARY:Reports\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        known, date_only = _ics_releases(body, feed, "calendar:1", NOW)
+        self.assertEqual(known.scheduledAt, datetime(2026, 12, 3, 21, tzinfo=UTC))
+        self.assertIsNone(date_only.scheduledAt)
+        self.assertEqual(known.instruments, ["XNAS:MU"])
+
+    def test_sec_facts_use_only_filings_available_as_of_cutoff(self):
+        original = {"start": "2026-07-01", "end": "2026-09-30", "filed": "2026-11-01", "form": "10-Q",
+                    "accn": "0001193125-26-000227", "val": 15}
+        amended = {**original, "filed": "2026-11-25", "form": "10-Q/A", "val": 25}
+        response = json.dumps({"units": {"USD": [original, amended]}}).encode()
+        past = _fundamentals(response, "NetIncomeLoss", "0000723125", date(2026, 11, 8))
+        later = _fundamentals(response, "NetIncomeLoss", "0000723125", date(2026, 11, 30))
+        self.assertEqual(past[0].value, 15)
+        self.assertEqual(later[0].value, 25)
+        self.assertIn("sec.gov/Archives/", str(past[0].url))

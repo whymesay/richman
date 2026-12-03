@@ -49,13 +49,28 @@ US_EQUITY_INSTRUMENTS = tuple(
         ("XNYS", "IBM", "IBM"),
         ("XNYS", "JPM", "JPMorgan Chase"),
         ("XNYS", "KO", "Coca-Cola"),
+        ("XNAS", "QQQ", "Invesco QQQ Trust"),
+        ("XNAS", "SOXX", "iShares Semiconductor ETF"),
+        ("ARCX", "SPY", "SPDR S&P 500 ETF Trust"),
+        ("XNAS", "MU", "Micron Technology"),
+        ("XNAS", "WDC", "Western Digital"),
+        ("XNAS", "TLT", "iShares 20+ Year Treasury Bond ETF"),
     )
 )
 
 
 def last_completed_equity_session(calendar: ExchangeCalendar, now: datetime) -> date:
-    prior_day = now.astimezone(NEW_YORK).date() - timedelta(days=1)
-    return calendar.date_to_session(prior_day.isoformat(), direction="previous").date()
+    today = now.astimezone(NEW_YORK).date()
+    label = today.isoformat()
+    if calendar.is_session(label) and now >= calendar.session_close(label) + timedelta(minutes=20):
+        return today
+    return calendar.date_to_session((today - timedelta(days=1)).isoformat(), direction="previous").date()
+
+
+@dataclass(frozen=True)
+class IntradayPrice:
+    through: datetime
+    price: float
 
 
 @dataclass(frozen=True)

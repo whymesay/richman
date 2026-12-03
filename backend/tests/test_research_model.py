@@ -30,9 +30,10 @@ def completion(content):
     return json.dumps({"choices": [{"message": {"content": content}}]}).encode()
 
 
-def observation(ref="E1"):
-    reading = {"headline": "替身模型行情核对", "summary": [{"text": "引用样例观测。", "evidenceIds": [ref]}] if ref else [],
-               "risks": [], "nextChecks": []}
+def observation(ref="E1", *, section="summary"):
+    reading = {"headline": "替身模型行情核对", "summary": [], "risks": [], "nextChecks": []}
+    if ref:
+        reading[section] = [{"text": "引用样例观测。", "evidenceIds": [ref]}]
     return 200, completion(json.dumps({"reading": reading}))
 
 
@@ -121,6 +122,36 @@ class ResearchModelTest(TestCase):
                                  ("/gateway/v1/chat/completions", "Bearer model-fixture-key", MODEL, 512))
             sample, = json.loads(server.requests[0][2]["messages"][1]["content"])["evidence"]
             self.assertEqual((sample["ref"], sample["source"], sample["value"]), ("E1", "demo", 100))
+
+    def test_probe_and_report_share_citation_validation(self):
+        invalid = observation(None)
+        valid = observation(section="risks")
+        with model_server(invalid, invalid, valid, valid) as server:
+            self.configure(server)
+            with self.client() as client:
+                settings_result = client.post(PROBE).raise_for_status().json()
+                self.assertEqual(settings_result, {"status": "invalid_citations", "model": MODEL, "httpStatus": None})
+                fallback = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
+                self.assertEqual((fallback["method"], fallback["model"], fallback["modelDiagnostic"]), ("rules", None, settings_result))
+                self.assertNotEqual(fallback["reading"]["headline"], "替身模型行情核对")
+                overview = client.get(f"{ROOT}/overview").raise_for_status().json()
+                self.assertEqual((overview["id"], overview["method"], overview["modelDiagnostic"]),
+                                 (fallback["id"], "rules", settings_result))
+
+                settings_result = client.post(PROBE).raise_for_status().json()
+                self.assertEqual(settings_result, {"status": "ok", "model": MODEL, "httpStatus": None})
+                success = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
+                self.assertEqual((success["method"], success["model"], success["modelDiagnostic"]), ("local_model", MODEL, settings_result))
+                self.assertEqual(success["reading"]["headline"], "替身模型行情核对")
+                cited, = success["reading"]["risks"][0]["evidenceIds"]
+                self.assertIn(cited, {item["id"] for item in success["evidence"]})
+
+            self.env["RICHMAN_LOCAL_MODEL"] = "changed-model"
+            with self.client() as restarted:
+                for report in (fallback, success):
+                    archive = restarted.get(f"{ROOT}/history/{report['id']}").raise_for_status().json()
+                    self.assertEqual(archive, report)
+            self.assertEqual(len(server.requests), 4)
 
     def test_openai_key_alone_keeps_rules_and_does_not_authenticate_research_requests(self):
         self.env["OPENAI_API_KEY"] = "sk-offline-cloud-only"

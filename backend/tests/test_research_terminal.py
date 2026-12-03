@@ -70,7 +70,9 @@ class ResearchTerminalTest(TestCase):
             events = assess(payload["events"])
             if events is None:
                 return httpx.Response(503)
-            answer = {"reading": {"headline": "产能观察", "summary": [], "risks": [], "nextChecks": []}, "events": events}
+            evidence = payload["evidence"][0]
+            answer = {"reading": {"headline": "产能观察", "summary": [{"text": evidence["title"], "evidenceIds": [evidence["ref"]]}],
+                                  "risks": [], "nextChecks": []}, "events": events}
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
         transport = httpx.MockTransport(respond)
@@ -785,8 +787,11 @@ class ResearchTerminalTest(TestCase):
         requests = []
 
         def respond(request):
-            requests.append(json.loads(json.loads(request.content)["messages"][1]["content"]))
-            reading = {"reading": {"headline": "市场观察", "summary": [], "risks": [], "nextChecks": []}}
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            requests.append(payload)
+            evidence = payload["evidence"][0]
+            reading = {"reading": {"headline": "市场观察", "summary": [{"text": evidence["title"], "evidenceIds": [evidence["ref"]]}],
+                                   "risks": [], "nextChecks": []}}
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reading)}}]})
 
         restarted = app_at(second_at)
@@ -798,6 +803,7 @@ class ResearchTerminalTest(TestCase):
                 second = client.post(f"{ROOT}/run", json={"period": "close"})
                 self.assertEqual(second.status_code, 201)
                 report = second.json()
+                self.assertEqual(report["method"], "local_model")
                 event, = [event for event in report["events"] if event["title"] == title]
                 self.assertEqual(event["id"], first_event["id"])
                 self.assertEqual({item["source"]: item["instruments"] for item in event["evidence"]},

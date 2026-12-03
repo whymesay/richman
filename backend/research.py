@@ -269,9 +269,7 @@ class ResearchEngine:
 
     async def test_model(self) -> ModelDiagnostic:
         sample = EvidenceItem(id="model-test-quote", kind="price", title="诊断样例报价", source="demo", value=100, unit="USD")
-        reading, diagnostic = await self._synthesize([sample], "连接与结构化输出测试。请在 summary 中复述样例报价并引用该证据。")
-        if reading is not None and not reading.reading.summary:
-            return diagnostic.model_copy(update={"status": "invalid_citations"})
+        _, diagnostic = await self._synthesize([sample], "连接与结构化输出测试。请复述样例报价并引用该证据。")
         return diagnostic
 
     async def run(

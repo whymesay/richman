@@ -8,6 +8,7 @@ import { readResearch, writeResearch } from './api';
 import type {
   Evidence, Hypothesis, MacroSeries, Monitor, MonitorDraft, Period, Report, Stance, Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
+import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel, PageHeading,
   Panel, SourcesTable, formatNumber, natureLabel, periodLabel, thesisLabel, triggerLabel, useResearchAction,
@@ -219,23 +220,37 @@ export function AgentsPage() {
   </>;
 }
 
-const macroSeries = { CPIAUCSL: 'CPI（季调）', UNRATE: '失业率', DGS10: '10 年期美债收益率', DTWEXBGS: '广义美元指数' };
-
 export function MacroPage() {
-  const source = useLoaderData<typeof loadMacro>();
+  const { source, settings } = useLoaderData<typeof loadMacro>();
   const [vintage, setVintage] = useState<MacroSeries | null>(null);
   const [vintageDate, setVintageDate] = useState('');
   const task = useResearchAction();
+  const configured = settings?.configured.includes(fredProvider);
+  const invalidConfig = getFredStatus(source.statuses, 'config') === 'unavailable';
+  const observations = new Map(source.macro.map((series) => [series.id, series]));
+  const seriesIds = new Set([...Object.keys(macroSeries).filter((id) => getFredStatus(source.statuses, id)), ...observations.keys()]);
+
   return <><PageHeading title="宏观经济" />
     <div className="research-grid">
       <Panel title="最新宏观观测" action={<Link className="text-link" to="/sources">来源设置</Link>}>
-        {source.macro.length ? <DataTable labels={['指标', '数值', '观测日期', '查询版本']} caption="宏观经济观测">
-          {source.macro.map((series) => {
-            const last = series.observations.at(-1);
-            return <tr key={series.id}><th scope="row"><a className="text-link" href={series.url} target="_blank" rel="noreferrer">{macroSeries[series.id as keyof typeof macroSeries] ?? series.title}</a></th>
-              <td>{formatNumber(last?.value)} {series.unit === 'Percent' ? '%' : ''}</td><td>{last?.date ?? '—'}</td><td>{last?.vintageDate ?? '—'}</td></tr>;
+        {configured === false && <p className="research-note">FRED / ALFRED 未配置。在服务端设置 <code>FRED_API_KEY</code> 并重启后可开始采集。</p>}
+        {invalidConfig && <p className="research-note">最近一次研究发现 FRED API Key 格式无效。</p>}
+        {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测">
+          {[...seriesIds].map((id) => {
+            const series = observations.get(id);
+            const status = getFredStatus(source.statuses, id);
+            const last = series?.observations.at(-1);
+            const label = macroSeries[id] ?? series?.title ?? id;
+            return <tr key={id}>
+              <th scope="row">{series ? <a className="text-link" href={series.url} target="_blank" rel="noreferrer">{label}</a> : label}</th>
+              <td>{status ? macroStatusLabel[status] : '—'}</td>
+              <td>{formatNumber(last?.value)}{last && series?.unit === 'Percent' ? ' %' : ''}</td>
+              <td>{last?.date ?? '—'}</td><td>{last?.vintageDate ?? '—'}</td>
+            </tr>;
           })}
-        </DataTable> : <p className="research-muted">配置 FRED API Key 后生成研究，即可查看官方观测。</p>}
+        </DataTable> : !invalidConfig && configured !== false && <p className="research-muted">
+          {configured ? '等待首次采集。生成研究后可查看宏观观测。' : '暂无已归档的宏观观测，当前来源配置暂不可读取。'}
+        </p>}
       </Panel>
       <Panel title="经济事件日历"><CalendarList releases={source.calendar} /></Panel>
       <Panel title="历史版本回查"><form className="research-form" onSubmit={(event) => {
@@ -243,6 +258,7 @@ export function MacroPage() {
         const data = new FormData(event.currentTarget);
         const asOf = String(data.get('asOf'));
         void task.execute(async () => {
+          setVintage(null);
           const result = await readResearch<MacroSeries>(`/macro/${String(data.get('series'))}?asOf=${encodeURIComponent(asOf)}`);
           setVintage(result); setVintageDate(asOf);
         });
@@ -253,7 +269,7 @@ export function MacroPage() {
         {vintage && <div className="research-subsection"><h3>截至 {vintageDate} 可用的观测</h3>
           {vintage.observations.length ? <DataTable labels={['观测日期', '数值', '查询版本']} caption="宏观历史版本">
             {vintage.observations.slice(-12).reverse().map((row) => <tr key={row.date}><th scope="row">{row.date}</th><td>{formatNumber(row.value)}</td><td>{row.vintageDate}</td></tr>)}
-          </DataTable> : <p className="research-muted">该来源未配置、不可用或暂无观测。</p>}
+          </DataTable> : <p className="research-muted">此次查询未返回观测。</p>}
         </div>}
       </Panel>
     </div>
@@ -291,10 +307,15 @@ export function WorkspacePage() {
 
 export function SourcesPage() {
   const settings = useLoaderData<typeof loadSettings>();
+  const configured = settings.configured.includes(fredProvider);
+  const otherSources = settings.configured.filter((name) => name !== fredProvider);
   return <><PageHeading title="数据源管理" description="凭据由服务端环境配置。" />
-    <div className="research-stack"><Panel title="已启用的数据入口">
-      <p>{settings.configured.length ? settings.configured.join(' / ') : '当前使用内置样例，可直接生成离线研究。'}</p>
-      <p className="research-muted">研究标的 {settings.instruments.join('、')}</p>
+    <div className="research-stack"><Panel title="当前数据源配置">
+      <dl className="research-facts research-source-config">
+        <div><dt>{fredProvider}</dt><dd>{configured ? '已配置' : <>未配置。在服务端设置 <code>FRED_API_KEY</code> 并重启后可开始采集。</>}</dd></div>
+        {otherSources.length > 0 && <div><dt>其他已启用来源</dt><dd>{otherSources.join('、')}</dd></div>}
+        <div><dt>研究标的</dt><dd>{settings.instruments.join('、')}</dd></div>
+      </dl>
       {settings.conditionId && <p><Link className="text-link" to={`/prediction-markets/${settings.conditionId}`}>已配置的 Polymarket 观察市场 ↗</Link></p>}
     </Panel><Panel title="最近一次研究的来源状态"><SourcesTable items={settings.statuses} /></Panel></div>
   </>;

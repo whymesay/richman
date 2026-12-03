@@ -5,13 +5,42 @@ import { FixtureBadge, UtcTime } from '../shared/display';
 import { stockPath } from '../stocks/contract';
 import type { loadLab, loadPortfolio } from './api';
 import { readResearch, writeResearch } from './api';
-import type { Backtest, EventStudy, Metrics, Position, PredictionDraft, PredictionRecord } from './contract';
+import type { Backtest, EventStudy, Metrics, Position, PredictionDraft, PredictionRecord, Settings } from './contract';
+import { fredProvider, getFredStatus, macroSeries } from './macroSources';
 import {
   CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, PageHeading, Panel, UseChosenEvidence,
   formatNumber, labelSymbol, ratio, sourceLabel, useResearchAction,
 } from './ui';
 
 const directionLabel = { bullish: '看涨', bearish: '看跌' };
+
+interface MacroReplaySource {
+  series: string;
+  settings: Settings | null;
+}
+
+function macroReplaySourceNote({ series, settings }: MacroReplaySource) {
+  if (!settings) return '无法读取 FRED / ALFRED 来源状态。';
+  if (!settings.configured.includes(fredProvider)) return 'FRED / ALFRED 未配置。添加 FRED_API_KEY 后可采集宏观观测。';
+  if (getFredStatus(settings.statuses, 'config') === 'unavailable') return '最近一次研究发现 FRED API Key 格式无效。';
+  switch (getFredStatus(settings.statuses, series)) {
+    case 'fresh': return null;
+    case 'stale': return '所选指标最近一次采集失败，沿用归档观测。';
+    case 'empty': return '最近一次研究中，所选指标暂无数据。';
+    case 'unavailable': return '最近一次研究中，所选指标的来源暂不可用。';
+    default: return '所选指标等待首次采集。生成研究后可查看采集状态。';
+  }
+}
+
+function MacroReplayStatus({ source, study }: { source: MacroReplaySource; study: EventStudy }) {
+  const note = macroReplaySourceNote(source);
+  return <>
+    {note && <p className="research-note">{note} <Link className="text-link" to="/sources">查看数据源</Link></p>}
+    {study.source === 'demo' ? <p className="research-note">宏观回放需要实际行情。</p> : study.sampleCount === 0 && (
+      <p className="research-note"><strong>样本不足。</strong> 已归档的观测更新与所选标的日线尚未形成完整的 {study.horizon} 个交易日回放窗口。</p>
+    )}
+  </>;
+}
 
 function MetricTable({ result }: { result: Metrics }) {
   return <dl className="research-metrics">
@@ -28,7 +57,9 @@ export function LabPage() {
   const statistics = demo ? lab.demoStatistics : lab.statistics;
   const predictions = lab.predictions.filter(({ prediction }) => (prediction.source === 'demo') === demo);
   const [backtest, setBacktest] = useState<Backtest | null>(null);
-  const [study, setStudy] = useState<EventStudy | null>(null);
+  const [eventReplay, setEventReplay] = useState<{ study: EventStudy; macro?: MacroReplaySource } | null>(null);
+  const study = eventReplay?.study;
+  const macroReplay = eventReplay?.macro;
   const [replayMode, setReplayMode] = useState('price');
   const record = useResearchAction();
   const replay = useResearchAction();
@@ -84,13 +115,18 @@ export function LabPage() {
           const params = new URLSearchParams({ instrument: String(data.get('instrument')), horizon: String(data.get('horizon')) });
           void replay.execute(async () => {
             if (replayMode === 'macro') {
-              setStudy(null);
-              params.set('series', String(data.get('series')));
-              setStudy(await readResearch<EventStudy>(`/lab/macro-study?${params}`));
+              setEventReplay(null);
+              const series = String(data.get('series'));
+              params.set('series', series);
+              const [study, settings] = await Promise.all([
+                readResearch<EventStudy>(`/lab/macro-study?${params}`),
+                readResearch<Settings>('/settings').catch(() => null),
+              ]);
+              setEventReplay({ study, macro: { series, settings } });
             } else if (replayMode === 'event') {
-              setStudy(null);
+              setEventReplay(null);
               params.set('q', String(data.get('q') ?? ''));
-              setStudy(await readResearch<EventStudy>(`/lab/event-study?${params}`));
+              setEventReplay({ study: await readResearch<EventStudy>(`/lab/event-study?${params}`) });
             } else {
               params.set('lookback', String(data.get('lookback')));
               setBacktest(await readResearch<Backtest>(`/lab/backtest?${params}`));
@@ -98,7 +134,7 @@ export function LabPage() {
           });
         }}><label className="research-field"><span>回放方法</span><select value={replayMode} disabled={replay.busy} onChange={(event) => {
           setReplayMode(event.target.value);
-          setStudy(null);
+          setEventReplay(null);
         }}>
           <option value="price">连续同向价格规则</option><option value="event">本地归档新闻事件</option>
           <option value="macro">ALFRED 宏观观测更新</option></select></label>
@@ -107,16 +143,20 @@ export function LabPage() {
             {replayMode === 'event' && <label className="research-field"><span>事件关键词（可选）</span><input name="q" maxLength={120} /></label>}
             {replayMode === 'price' && <label className="research-field"><span>连续同向天数</span><input name="lookback" type="number" min={1} max={30} defaultValue={3} required /></label>}
             {replayMode === 'macro' && <label className="research-field"><span>宏观指标</span><select name="series">
-              <option value="CPIAUCSL">美国 CPI（季调）</option><option value="UNRATE">美国失业率</option>
-              <option value="DGS10">美国 10 年期国债收益率</option><option value="DTWEXBGS">广义美元指数</option></select></label>}
+              {Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+            </select></label>}
             <label className="research-field"><span>观察期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label></div>
           <div><button className="research-primary" type="submit" disabled={replay.busy}>运行回测</button></div><Feedback {...replay} />
         </form>
           {study && replayMode !== 'price' && <div className="research-subsection">
-            <div className="research-row-title"><h3>{labelSymbol(study.instrumentId)} · {replayMode === 'macro' ? '宏观回放' : '事件回放'}</h3>{study.source === 'demo' && <FixtureBadge />}</div>
-            <p>{study.sampleCount} 个样本 · 平均标的收益 {ratio(study.meanReturnRatio)}</p>
+            <div className="research-row-title">
+              <h3>{labelSymbol(study.instrumentId)} · {macroReplay ? `宏观回放 · ${macroSeries[macroReplay.series]}` : '事件回放'}</h3>
+              {study.source === 'demo' && <FixtureBadge />}
+            </div>
+            <p>{study.sampleCount} 个样本{(!macroReplay || study.sampleCount > 0) && ` · 平均标的收益 ${ratio(study.meanReturnRatio)}`}</p>
+            {macroReplay && <MacroReplayStatus source={macroReplay} study={study} />}
             {study.limitations.map((item) => <p className="research-muted" key={item}>{item}</p>)}
-            {study.samples.length > 0 && <DataTable labels={['事件', '实际可知时间', '入场', '到期', '收益']} caption="事件回放样本">
+            {study.samples.length > 0 && <DataTable labels={['事件', '实际可知时间', '入场', '到期', '收益']} caption={macroReplay ? '宏观回放样本' : '事件回放样本'}>
               {study.samples.slice(0, 12).map((sample) => <tr key={sample.evidenceId}><th scope="row">{sample.title}<EvidenceLinks ids={[sample.evidenceId]} /></th>
                 <td><UtcTime value={sample.availableAt} /></td><td>{sample.entryDate}</td><td>{sample.endDate}</td><td>{ratio(sample.returnRatio)}</td></tr>)}
             </DataTable>}

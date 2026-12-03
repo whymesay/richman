@@ -25,7 +25,12 @@ export async function writeResearch<T>(path: string, body?: unknown, method = 'P
 export const loadSettings = ({ request }: LoaderFunctionArgs) => readResearch<Settings>('/settings', request);
 export const loadHistory = ({ request }: LoaderFunctionArgs) => readResearch<ReportSummary[]>('/history', request);
 export const loadReport = ({ params, request }: LoaderFunctionArgs) => readResearch<Report>(`/history/${encodeURIComponent(params.reportId ?? '')}`, request);
-export const loadMacro = ({ request }: LoaderFunctionArgs) => readResearch<MacroData>('/macro', request);
+export async function loadMacro(args: LoaderFunctionArgs) {
+  const [source, settings] = await Promise.all([
+    readResearch<MacroData>('/macro', args.request), loadSettings(args).catch(() => null),
+  ]);
+  return { source, settings };
+}
 export const loadRadar = ({ request }: LoaderFunctionArgs) => readResearch<Report | null>('/overview', request);
 
 export async function loadOverview({ request }: LoaderFunctionArgs) {

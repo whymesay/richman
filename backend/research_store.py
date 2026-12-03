@@ -15,8 +15,8 @@ from .models import Overview
 from .research_analysis import EVENT_WINDOW, event_evidence_versions, macro_evidence, with_event_analysis
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
-    EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, ReportSummary,
-    ResearchPeriod, ResearchReport, RunRecord, StoredEventAnalysis, StoredFinancialEvent, Thesis, ThesisDraft, ThesisEdit,
+    EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, NotificationDelivery, ReportSummary,
+    ResearchPeriod, ResearchReport, RunRecord, StoredEventAnalysis, StoredFinancialEvent, StoredRun, Thesis, ThesisDraft, ThesisEdit,
 )
 from .research_sources import SourceBatch
 
@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS research_report (
     data TEXT NOT NULL, sources TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS report_created ON research_report(created DESC);
+CREATE TABLE IF NOT EXISTS research_delivery (
+    signal_id TEXT NOT NULL, channel_id TEXT NOT NULL, report_id TEXT NOT NULL REFERENCES research_report(id),
+    channel TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt TEXT, claim_until TEXT, sent_at TEXT,
+    PRIMARY KEY(signal_id, channel_id)
+);
+CREATE INDEX IF NOT EXISTS research_delivery_due ON research_delivery(next_attempt) WHERE next_attempt IS NOT NULL;
+CREATE INDEX IF NOT EXISTS research_delivery_report ON research_delivery(report_id);
 CREATE TABLE IF NOT EXISTS market_snapshot (
     id TEXT PRIMARY KEY, data TEXT NOT NULL
 );
@@ -64,6 +72,10 @@ CREATE TABLE IF NOT EXISTS monitor_rule (
     id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, next_run TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS monitor_due ON monitor_rule(enabled, next_run);
+CREATE TABLE IF NOT EXISTS monitor_recovery (
+    monitor_id TEXT PRIMARY KEY REFERENCES monitor_rule(id), revision INTEGER NOT NULL,
+    retry_count INTEGER NOT NULL, next_retry TEXT, last_error TEXT, last_success TEXT
+);
 CREATE TABLE IF NOT EXISTS prediction (
     id TEXT PRIMARY KEY, created TEXT NOT NULL, data TEXT NOT NULL
 );
@@ -71,6 +83,16 @@ CREATE TABLE IF NOT EXISTS prediction_evaluation (id TEXT PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS portfolio_position (instrument_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 """
 Model = TypeVar("Model", bound=BaseModel)
+RETRY_DELAY = timedelta(minutes=5)
+MAX_MONITOR_RETRIES = 3
+RUN_TIMEOUT = timedelta(minutes=20)
+DELIVERY_LEASE = timedelta(minutes=1)
+MONITOR_RECOVERY_FIELDS = {"retryCount", "nextRetryAt", "lastError", "lastSuccessAt"}
+MONITOR_SELECT = """
+    SELECT json_set(m.data, '$.retryCount', coalesce(r.retry_count, 0), '$.nextRetryAt', r.next_retry,
+                    '$.lastError', r.last_error, '$.lastSuccessAt', r.last_success)
+    FROM monitor_rule AS m LEFT JOIN monitor_recovery AS r ON r.monitor_id = m.id AND r.revision = m.revision
+"""
 
 
 def _iso(value: datetime) -> str:
@@ -115,6 +137,47 @@ def _archive_macro(db: sqlite3.Connection, batch: SourceBatch, at: datetime) -> 
 
 class ResearchConflict(Exception):
     pass
+
+
+def _save_monitor_recovery(db: sqlite3.Connection, monitor: Monitor) -> None:
+    db.execute("""
+        INSERT INTO monitor_recovery VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(monitor_id) DO UPDATE SET
+        revision = excluded.revision, retry_count = excluded.retry_count, next_retry = excluded.next_retry,
+        last_error = excluded.last_error, last_success = excluded.last_success
+    """, (monitor.id, monitor.revision, monitor.retryCount, _iso(monitor.nextRetryAt) if monitor.nextRetryAt else None,
+          monitor.lastError, _iso(monitor.lastSuccessAt) if monitor.lastSuccessAt else None))
+
+
+def _complete_run(db: sqlite3.Connection, run: StoredRun, now: datetime, status: str, reason: str | None,
+                  success_at: datetime | None = None) -> None:
+    done = run.model_copy(update={"status": status, "completedAt": now, "reason": reason})
+    cursor = db.execute("UPDATE research_run SET status = ?, data = ? WHERE id = ? AND status = 'running'",
+                        (done.status, done.model_dump_json(), done.id))
+    if cursor.rowcount != 1:
+        raise ResearchConflict("run_expired")
+    if run.monitorRevision is None or (not run.scheduled and success_at is None):
+        return
+    monitor = _row(db.execute(MONITOR_SELECT + "WHERE m.id = ? AND m.revision = ?",
+                              (run.taskId, run.monitorRevision)).fetchone(), Monitor)
+    if monitor is None:
+        return
+    if run.scheduled:
+        failed = status == "failed"
+        retry_at = now + RETRY_DELAY
+        monitor.retryCount = run.retryAttempt if failed else 0
+        monitor.nextRetryAt = (retry_at if failed and run.retryAttempt < MAX_MONITOR_RETRIES
+                               and retry_at < monitor.nextRunAt else None)
+        monitor.lastError = reason if failed else None
+    if success_at is not None:
+        monitor.lastSuccessAt = success_at
+    _save_monitor_recovery(db, monitor)
+
+
+def _expire_runs(db: sqlite3.Connection, now: datetime) -> None:
+    expired = _rows(db.execute("SELECT data FROM research_run WHERE status = 'running' AND started <= ?",
+                               (_iso(now - RUN_TIMEOUT),)), StoredRun)
+    for run in expired:
+        _complete_run(db, run, now, "failed", "run_interrupted")
 
 
 class ResearchStore:
@@ -183,44 +246,65 @@ class ResearchStore:
         finally:
             db.close()
 
-    def claim(self, period: ResearchPeriod, now: datetime, task: Monitor | None, next_at: datetime | None) -> RunRecord:
-        run = RunRecord(id=uuid4().hex, period=period, taskId=task.id if task else None, startedAt=now)
+    def claim(self, period: ResearchPeriod, now: datetime, task: Monitor | None, next_at: datetime | None) -> StoredRun:
+        attempt = 0
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            active = db.execute("SELECT data FROM research_run WHERE status = 'running'")
-            for old in _rows(active, RunRecord):
-                if old.startedAt > now - timedelta(minutes=20):
-                    raise ResearchConflict("research_running")
-                failed = old.model_copy(update={"status": "failed", "completedAt": now, "reason": "run_interrupted"})
-                db.execute("UPDATE research_run SET status = ?, data = ? WHERE id = ?", (failed.status, failed.model_dump_json(), old.id))
+            _expire_runs(db, now)
+            if db.execute("SELECT 1 FROM research_run WHERE status = 'running' LIMIT 1").fetchone():
+                raise ResearchConflict("research_running")
             if task and next_at is not None:
-                updated = task.model_copy(update={"lastRunAt": now, "nextRunAt": next_at})
-                cursor = db.execute("""
-                    UPDATE monitor_rule SET next_run = ?, data = ?
-                    WHERE id = ? AND revision = ? AND next_run = ? AND enabled = 1
-                """, (_iso(next_at), updated.model_dump_json(), task.id, task.revision, _iso(task.nextRunAt)))
-                if cursor.rowcount != 1:
+                current = _row(db.execute(MONITOR_SELECT + "WHERE m.id = ? AND m.revision = ? AND m.enabled = 1",
+                                          (task.id, task.revision)).fetchone(), Monitor)
+                if current is None or (current.nextRunAt, current.nextRetryAt) != (task.nextRunAt, task.nextRetryAt):
                     raise ResearchConflict("monitor_changed")
+                if current.nextRunAt <= now:
+                    current.nextRunAt = next_at
+                elif current.nextRetryAt is not None and current.nextRetryAt <= now:
+                    attempt = current.retryCount + 1
+                else:
+                    raise ResearchConflict("monitor_changed")
+                current.lastRunAt = now
+                current.retryCount = attempt
+                current.nextRetryAt = None
+                db.execute("UPDATE monitor_rule SET next_run = ?, data = ? WHERE id = ?",
+                           (_iso(current.nextRunAt), current.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS), current.id))
+                _save_monitor_recovery(db, current)
+            run = StoredRun(id=uuid4().hex, period=period, taskId=task.id if task else None, startedAt=now,
+                            monitorRevision=task.revision if task else None, scheduled=next_at is not None, retryAttempt=attempt)
             db.execute("INSERT INTO research_run VALUES (?, ?, ?, ?, ?)",
                        (run.id, run.taskId, _iso(now), run.status, run.model_dump_json()))
         return run
 
     def finish(
-        self, run: RunRecord, now: datetime, *, report: ResearchReport | None = None,
+        self, run: StoredRun, now: datetime, *, report: ResearchReport | None = None,
         snapshots: dict[str, Overview] | None = None, batch: SourceBatch | None = None,
         events: list[StoredFinancialEvent] | None = None, event_analyses: dict[str, StoredEventAnalysis] | None = None,
         evaluations: list[PredictionEvaluation] | None = None,
+        observation: tuple[str, MarketMark, EvidenceItem] | None = None,
+        notifications: list[tuple[str, str, str, str]] | None = None,
         status: str = "completed", reason: str | None = None,
     ) -> None:
-        done = run.model_copy(update={"status": status, "completedAt": now, "reason": reason})
         with self.connect() as db:
-            cursor = db.execute("UPDATE research_run SET status = ?, data = ? WHERE id = ? AND status = 'running'",
-                                (done.status, done.model_dump_json(), done.id))
-            if cursor.rowcount != 1:
-                raise ResearchConflict("run_expired")
+            _complete_run(db, run, now, status, reason, report.createdAt if report else None)
+            if observation:
+                series, mark, item = observation
+                if mark.quality == "midpoint":
+                    db.execute("""
+                        INSERT INTO prediction_observation VALUES (?, ?, ?) ON CONFLICT(series, mark_id) DO UPDATE SET
+                        data = excluded.data
+                    """, (series, mark.id, mark.model_dump_json()))
+                    _archive_evidence(db, [item])
             if report is not None and batch is not None:
                 db.execute("INSERT INTO research_report VALUES (?, ?, ?, ?, ?)",
                            (report.id, report.period, _iso(report.createdAt), report.model_dump_json(), batch.model_dump_json()))
+                if notifications:
+                    available = _iso(now)
+                    db.executemany("""
+                        INSERT INTO research_delivery (signal_id, channel_id, channel, body, report_id, next_attempt)
+                        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(signal_id, channel_id) DO NOTHING
+                    """, ((signal, channel_id, channel, body, report.id, available)
+                          for signal, channel_id, channel, body in notifications))
                 for instrument, snapshot in (snapshots or {}).items():
                     # 对外快照 ID 忽略获取时间，以便行情引用保持稳定。归档按完整观测区分版本。
                     serialized = snapshot.model_dump_json()
@@ -256,16 +340,31 @@ class ResearchStore:
                 SELECT data FROM research_report WHERE (? IS NULL OR period = ?) ORDER BY created DESC LIMIT 1
             """, (period, period)).fetchone(), ResearchReport)
 
-    def observe_probability(self, series: str, mark: MarketMark, evidence: EvidenceItem) -> MarketMark | None:
+    def probability_observation(self, series: str, mark_id: str) -> MarketMark | None:
         with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            previous = _row(db.execute("SELECT data FROM prediction_observation WHERE series = ? AND mark_id = ?",
-                                       (series, mark.id)).fetchone(), MarketMark)
-            if mark.quality == "midpoint" and (previous is None or (mark.asOf and previous.asOf and mark.asOf > previous.asOf)):
-                db.execute("INSERT OR REPLACE INTO prediction_observation VALUES (?, ?, ?)",
-                           (series, mark.id, mark.model_dump_json()))
-                db.execute("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)", (evidence.id, evidence.model_dump_json()))
-            return previous
+            return _row(db.execute("SELECT data FROM prediction_observation WHERE series = ? AND mark_id = ?",
+                                   (series, mark_id)).fetchone(), MarketMark)
+
+    def claim_delivery(self, now: datetime, channels: tuple[str, ...]) -> tuple[str, str, str, str] | None:
+        due = _iso(now)
+        until = _iso(now + DELIVERY_LEASE)
+        placeholders = ",".join("?" for _ in channels)
+        with self.connect() as db:
+            row = db.execute(f"""
+                UPDATE research_delivery SET claim_until = ?, attempts = attempts + 1 WHERE rowid = (
+                    SELECT rowid FROM research_delivery WHERE next_attempt <= ? AND (claim_until IS NULL OR claim_until <= ?)
+                    AND channel_id IN ({placeholders}) ORDER BY next_attempt, rowid LIMIT 1
+                ) RETURNING signal_id, channel_id, body
+            """, (until, due, due, *channels)).fetchone()
+            return (*row, until) if row else None
+
+    def finish_delivery(self, signal: str, channel: str, lease: str, now: datetime, sent: bool) -> None:
+        status, next_at, sent_at = ("sent", None, _iso(now)) if sent else ("retry", _iso(now + RETRY_DELAY), None)
+        with self.connect() as db:
+            db.execute("""
+                UPDATE research_delivery SET status = ?, next_attempt = ?, sent_at = ?, claim_until = NULL
+                WHERE signal_id = ? AND channel_id = ? AND claim_until = ?
+            """, (status, next_at, sent_at, signal, channel, lease))
 
     def macro_updates(self, series: str) -> list[tuple[str, str, datetime]]:
         with self.connect() as db:
@@ -288,7 +387,22 @@ class ResearchStore:
 
     def runs(self, limit: int = 30) -> list[RunRecord]:
         with self.connect() as db:
-            return _rows(db.execute("SELECT data FROM research_run ORDER BY started DESC LIMIT ?", (limit,)), RunRecord)
+            db.execute("BEGIN")
+            runs = _rows(db.execute("SELECT data FROM research_run ORDER BY started DESC LIMIT ?", (limit,)), RunRecord)
+            if not runs:
+                return runs
+            by_id = {run.id: run for run in runs}
+            placeholders = ",".join("?" for _ in by_id)
+            rows = db.execute(f"""
+                SELECT report_id, signal_id, channel_id, channel, status, attempts, next_attempt, sent_at
+                FROM research_delivery WHERE report_id IN ({placeholders}) ORDER BY rowid
+            """, tuple(by_id))
+            for report_id, signal, channel_id, channel, status, attempts, next_at, sent_at in rows:
+                by_id[report_id].deliveries.append(NotificationDelivery(
+                    signalId=signal, channelId=channel_id, channel=channel, status=status, attempts=attempts,
+                    nextAttemptAt=next_at, sentAt=sent_at,
+                ))
+            return runs
 
     def source_batch(self, report_id: str | None = None) -> SourceBatch:
         with self.connect() as db:
@@ -421,36 +535,43 @@ class ResearchStore:
     def monitors(self, due: datetime | None = None) -> list[Monitor]:
         with self.connect() as db:
             if due is not None:
-                return _rows(db.execute("""
-                    SELECT data FROM monitor_rule WHERE enabled = 1 AND next_run <= ? ORDER BY next_run LIMIT 4
-                """, (_iso(due),)), Monitor)
-            return _rows(db.execute("SELECT data FROM monitor_rule ORDER BY rowid"), Monitor)
+                db.execute("BEGIN IMMEDIATE")
+                _expire_runs(db, due)
+                now = _iso(due)
+                return _rows(db.execute(MONITOR_SELECT + """
+                    WHERE m.enabled = 1 AND (m.next_run <= ? OR r.next_retry <= ?)
+                    ORDER BY min(m.next_run, coalesce(r.next_retry, m.next_run)), m.rowid LIMIT 4
+                """, (now, now)), Monitor)
+            return _rows(db.execute(MONITOR_SELECT + "ORDER BY m.rowid"), Monitor)
 
     def monitor(self, monitor_id: str) -> Monitor | None:
         with self.connect() as db:
-            return _row(db.execute("SELECT data FROM monitor_rule WHERE id = ?", (monitor_id,)).fetchone(), Monitor)
+            return _row(db.execute(MONITOR_SELECT + "WHERE m.id = ?", (monitor_id,)).fetchone(), Monitor)
 
     def save_monitor(self, draft: MonitorDraft | MonitorEdit, next_at: datetime, monitor_id: str | None = None) -> Monitor:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            current = _row(db.execute("SELECT data FROM monitor_rule WHERE id = ?", (monitor_id,)).fetchone(), Monitor)
+            current = _row(db.execute(MONITOR_SELECT + "WHERE m.id = ?", (monitor_id,)).fetchone(), Monitor)
             if monitor_id is not None and current is None:
                 raise KeyError(monitor_id)
             if isinstance(draft, MonitorEdit) and (current is None or draft.revision != current.revision):
                 raise ResearchConflict("monitor_changed")
             monitor = Monitor(**draft.model_dump(exclude={"revision"}), id=monitor_id or uuid4().hex,
                               revision=current.revision + 1 if current else 1, nextRunAt=next_at,
-                              lastRunAt=current.lastRunAt if current else None)
+                              lastRunAt=current.lastRunAt if current else None, lastSuccessAt=current.lastSuccessAt if current else None)
             db.execute("""
                 INSERT INTO monitor_rule VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                 enabled = excluded.enabled, next_run = excluded.next_run, revision = excluded.revision, data = excluded.data
-            """, (monitor.id, monitor.enabled, _iso(next_at), monitor.revision, monitor.model_dump_json()))
+            """, (monitor.id, monitor.enabled, _iso(next_at), monitor.revision,
+                  monitor.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS)))
+            _save_monitor_recovery(db, monitor)
         return monitor
 
     def seed_monitor(self, monitor: Monitor) -> None:
         with self.connect() as db:
             db.execute("INSERT OR IGNORE INTO monitor_rule VALUES (?, ?, ?, ?, ?)",
-                       (monitor.id, monitor.enabled, _iso(monitor.nextRunAt), monitor.revision, monitor.model_dump_json()))
+                       (monitor.id, monitor.enabled, _iso(monitor.nextRunAt), monitor.revision,
+                        monitor.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS)))
 
     def add_prediction(self, prediction: Prediction) -> None:
         with self.connect() as db:

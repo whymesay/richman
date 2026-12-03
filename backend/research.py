@@ -13,7 +13,9 @@ from pydantic import TypeAdapter, ValidationError
 
 from .market import NEW_YORK, IntradayPrice
 from .models import Instrument, Overview, SourceMeta
-from .notifications import notifier_from_env
+from .notifications import (
+    research_notification_body, research_notifiers_from_env, research_report_base_url, send_research_notification,
+)
 from .polymarket import PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
 from .research_analysis import (
@@ -27,7 +29,7 @@ from .research_metrics import Prediction, PredictionEvaluation, evaluate_predict
 from .research_model import LocalResearchModel, ModelReading
 from .research_models import (
     Claim, ConditionId, EventConclusion, EvidenceItem, MarketMark, Monitor, MonitorDraft, PolymarketAssociation, Reading,
-    ResearchPeriod, ResearchReport, RunRecord, Signal, SourceSettings, StoredEventAnalysis, ToolFinding, WorkspaceResult,
+    ResearchPeriod, ResearchReport, Signal, SourceSettings, StoredEventAnalysis, StoredRun, ToolFinding, WorkspaceResult,
 )
 from .research_query import research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch
@@ -93,7 +95,8 @@ class ResearchEngine:
         self.sources = sources or ResearchSources.from_env()
         self.now = clock or (lambda: datetime.now(UTC))
         self.local_model = LocalResearchModel.from_env()
-        self.notifier = notifier_from_env("RICHMAN_RESEARCH_NOTIFICATION_URLS")
+        self.notification_channels = research_notifiers_from_env()
+        self.report_base_url = research_report_base_url()
         self.model_lock = asyncio.Lock()
         self.use_derivatives = getenv("RICHMAN_RESEARCH_DERIVATIVES", "").lower() == "binance"
         self.condition = getenv("RICHMAN_RESEARCH_POLYMARKET_CONDITION", "").strip().lower() or None
@@ -121,7 +124,7 @@ class ResearchEngine:
         }
         latest = self.store.latest()
         return SourceSettings(automatic=self.automatic, localModel=self.local_model.name if self.local_model else None,
-                              notify=self.notifier is not None, configured=[name for name, active in channels.items() if active],
+                              notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
                               instruments=self.assets, conditionId=self.condition, statuses=latest.sources if latest else [])
 
     def plan(self, prompt: str) -> MonitorDraft:
@@ -160,16 +163,17 @@ class ResearchEngine:
 
     @asynccontextmanager
     async def schedule(self, markets: PredictionMarkets):
-        if not self.automatic:
-            yield
-            return
-        task = asyncio.create_task(self._loop(markets))
+        tasks = []
+        if self.automatic:
+            tasks.append(asyncio.create_task(self._loop(markets)))
+        if self.notification_channels:
+            tasks.append(asyncio.create_task(self._notification_loop()))
         try:
             yield
         finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _loop(self, markets: PredictionMarkets):
         first = True
@@ -177,17 +181,43 @@ class ResearchEngine:
             try:
                 if first:
                     await run_in_threadpool(self.seed_monitors)
+                    first = False
                     if await run_in_threadpool(self.store.latest) is None:
                         await self.run("intraday", markets)
-                    first = False
-                for monitor in await run_in_threadpool(self.store.monitors, self.now()):
-                    with suppress(ResearchConflict):
-                        await self.run(monitor.period, markets, monitor, scheduled=True)
+                await self._run_due_monitors(markets)
             except ResearchConflict:
                 pass
             except Exception:
                 LOGGER.warning("Research scheduler iteration failed")
             await asyncio.sleep(30)
+
+    async def _run_due_monitors(self, markets: PredictionMarkets) -> None:
+        for monitor in await run_in_threadpool(self.store.monitors, self.now()):
+            try:
+                await self.run(monitor.period, markets, monitor, scheduled=True)
+            except ResearchConflict:
+                continue
+            except Exception:
+                LOGGER.warning("Scheduled research failed for task %s", monitor.id)
+
+    async def _notification_loop(self) -> None:
+        while True:
+            try:
+                await self.deliver_notifications()
+            except Exception:
+                LOGGER.warning("Research notification queue unavailable")
+            await asyncio.sleep(30)
+
+    async def deliver_notifications(self) -> None:
+        channels = tuple(self.notification_channels)
+        while channels and (delivery := await run_in_threadpool(self.store.claim_delivery, self.now(), channels)):
+            signal, channel, body, lease = delivery
+            try:
+                async with asyncio.timeout(15):
+                    sent = await send_research_notification(self.notification_channels[channel], body)
+            except Exception:
+                sent = False
+            await run_in_threadpool(self.store.finish_delivery, signal, channel, lease, self.now(), sent)
 
     def seed_monitors(self) -> None:
         for trigger, period, name in (("premarket", "premarket", "美股盘前研究"), ("interval", "intraday", "盘中市场巡检"),
@@ -251,7 +281,7 @@ class ResearchEngine:
             raise
         return report
 
-    async def _produce(self, run: RunRecord, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None, scheduled: bool) -> ResearchReport | None:
+    async def _produce(self, run: StoredRun, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None, scheduled: bool) -> ResearchReport | None:
         prior = await run_in_threadpool(self.store.latest)
         task_prior = await run_in_threadpool(self.store.latest, None, monitor.id) if monitor is not None else None
         condition = (monitor.conditionId if monitor else None) or self.condition
@@ -259,16 +289,18 @@ class ResearchEngine:
             condition = DEMO_OPEN
         probability = await self._quote(markets, condition, monitor.probabilityOutcome if monitor else "Yes") if condition else None
         quote_previous = None
+        observation = None
         if probability:
             quote_mark, quote_evidence, _ = probability
-            quote_previous = await run_in_threadpool(self.store.observe_probability,
-                                                     monitor.id if monitor and monitor.trigger == "probability" else "market",
-                                                     quote_mark, quote_evidence)
+            series = monitor.id if monitor and monitor.trigger == "probability" else "market"
+            quote_previous = await run_in_threadpool(self.store.probability_observation, series, quote_mark.id)
+            if quote_previous is None or (quote_mark.asOf and quote_previous.asOf and quote_mark.asOf > quote_previous.asOf):
+                observation = series, quote_mark, quote_evidence
         threshold = monitor.thresholdPp if monitor else 8
         if scheduled and monitor and monitor.trigger == "probability":
             movement = compare([quote_mark], [quote_previous]) if probability and quote_previous else []
             if not movement or abs(movement[0].delta) < threshold:
-                await run_in_threadpool(self.store.finish, run, self.now(), status="skipped",
+                await run_in_threadpool(self.store.finish, run, self.now(), status="skipped", observation=observation,
                                         reason="probability_below_threshold" if probability else "probability_unavailable")
                 return None
 
@@ -287,12 +319,14 @@ class ResearchEngine:
         extras = await derivatives(now) if self.use_derivatives else ([], [])
         arb = (await complete_set_signal(markets.source, probability[2], self.now)
                if probability and isinstance(markets.source, PublicPolymarket) else None)
-        return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch, probability, quote_previous, extras, arb)
+        return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
+                                   (quote_mark, quote_evidence) if probability else None, quote_previous, observation, extras, arb)
 
     async def _publish(
-        self, run: RunRecord, monitor: Monitor | None, scheduled: bool, prior: ResearchReport | None,
+        self, run: StoredRun, monitor: Monitor | None, scheduled: bool, prior: ResearchReport | None,
         task_prior: ResearchReport | None, pending: list[Prediction], snapshots: dict[str, Overview], batch: SourceBatch,
-        probability: tuple[MarketMark, EvidenceItem, PredictionDetail] | None, quote_previous: MarketMark | None,
+        probability: tuple[MarketMark, EvidenceItem] | None, quote_previous: MarketMark | None,
+        observation: tuple[str, MarketMark, EvidenceItem] | None,
         extras: tuple[list[MarketMark], list[EvidenceItem]], arb: tuple[Signal, EvidenceItem] | None,
     ) -> ResearchReport | None:
         period = run.period
@@ -317,7 +351,7 @@ class ResearchEngine:
             evidence.append(arb[1])
         quote_evidence = None
         if probability:
-            quote_mark, quote_evidence, _ = probability
+            quote_mark, quote_evidence = probability
             marks.append(quote_mark)
             evidence.append(quote_evidence)
         previous_marks = {mark.id: mark for mark in prior.marks} if prior else {}
@@ -369,7 +403,8 @@ class ResearchEngine:
             if scheduled and monitor.trigger == "signal" and not new_signal:
                 possible = probability_signal(quote_evidence, changes, threshold, now) if quote_evidence else None
                 if possible is None or not matches_watch(possible):
-                    await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="no_new_signal")
+                    await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="no_new_signal",
+                                            observation=observation)
                     return None
         relations, analogues = relationships(snapshots)
         limits = ["美股日线在实际收盘满 20 分钟后更新。盘中报告有可用的 Alpaca 延迟分钟线时同时显示，相关性和历史对照仍以完整日线计算。",
@@ -451,14 +486,14 @@ class ResearchEngine:
         created_at = self.now()
         if quote_evidence and (signal := probability_signal(quote_evidence, changes, threshold, created_at)) is not None:
             signals.insert(probability_index, signal)
-            if monitor and not new_signal:
-                new_signal = matches_watch(signal)
-        if scheduled and monitor and monitor.trigger == "signal" and not new_signal:
-            await run_in_threadpool(self.store.finish, run, created_at, status="skipped", reason="no_new_signal")
+        matching_signals = [signal for signal in signals if matches_watch(signal)] if monitor else []
+        if scheduled and monitor and monitor.trigger == "signal" and not matching_signals:
+            await run_in_threadpool(self.store.finish, run, created_at, status="skipped", reason="no_new_signal",
+                                    observation=observation)
             return None
-        for mark in marks:
-            if (status := current_mark_status(mark, created_at, completed_equity=True)) is not None:
-                mark.status = status
+        for index, mark in enumerate(marks):
+            if (status := current_mark_status(mark, created_at, completed_equity=True)) is not None and status != mark.status:
+                marks[index] = mark.model_copy(update={"status": status})
         status_label, daily_status_label, reading = rule_reading(marks, signals, events, period)
         if synthesis:
             reading = (synthesis.reading.model_copy(update={"headline": reading.headline})
@@ -466,8 +501,9 @@ class ResearchEngine:
         sources = [status.model_copy(update={"venue": status.venue or asset})
                    for asset, snapshot in snapshots.items() for status in (snapshot.marketMeta, snapshot.newsMeta)] + batch.statuses
         if probability:
-            sources.append(SourceMeta(source=probability[0].source, fetchedAt=probability[0].asOf,
-                                      through=probability[0].asOf, status=probability[0].status, venue="Polymarket"))
+            archived_quote = marks[-1]
+            sources.append(SourceMeta(source=archived_quote.source, fetchedAt=archived_quote.asOf,
+                                      through=archived_quote.asOf, status=archived_quote.status, venue="Polymarket"))
         if self.use_derivatives:
             sources.extend(SourceMeta(source="binance-futures", fetchedAt=now, through=mark.asOf if mark else None,
                                       status=mark.status if mark else "unavailable", venue=symbol)
@@ -486,14 +522,15 @@ class ResearchEngine:
             dailyStatusLabel=daily_status_label,
         )
         evaluations = await run_in_threadpool(self._evaluate, pending, snapshots)
+        notifications = []
+        if matching_signals and monitor and monitor.notify and self.notification_channels:
+            channels = [(channel, str(notifier[0].service_name)) for channel, notifier in self.notification_channels.items()]
+            for signal in matching_signals:
+                body = research_notification_body(report, signal, monitor.thesisId, self.report_base_url)
+                notifications.extend((signal.id, channel, name, body) for channel, name in channels)
         await run_in_threadpool(self.store.finish, run, self.now(), report=report, snapshots=snapshots, batch=batch,
-                                events=events, event_analyses=new_analyses, evaluations=evaluations)
-        if new_signal and monitor and monitor.notify and self.notifier:
-            try:
-                with await self.notifier.async_notify(body="Richman 发现新的研究信号。打开本地机会雷达查看证据。", timeout=10):
-                    pass
-            except Exception:
-                LOGGER.warning("Research notification delivery failed")
+                                events=events, event_analyses=new_analyses, evaluations=evaluations,
+                                observation=observation, notifications=notifications)
         return report
 
     def _evaluate(self, pending, snapshots) -> list[PredictionEvaluation]:

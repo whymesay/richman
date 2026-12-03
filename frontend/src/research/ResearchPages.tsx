@@ -19,6 +19,11 @@ const statusOptions = Object.entries(thesisLabel).map(([value, label]) => <optio
 const emptyHypothesis: Hypothesis = { text: '', status: 'watch', indicators: [], invalidation: [], nextCheck: null };
 const emptyMonitor: MonitorDraft = { name: '', prompt: null, trigger: 'interval', period: 'intraday', intervalMinutes: 240, instruments: [],
   conditionId: null, probabilityOutcome: 'Yes', thresholdPp: 8, thesisId: null, notify: false, enabled: true };
+const runReason: Record<string, string> = {
+  probability_unavailable: '暂无可用报价', probability_below_threshold: '等待可比报价或达到阈值',
+  no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败',
+};
+const deliveryLabel = { pending: '待发送', sent: '已送达', retry: '待重试' };
 
 export function IntelligencePage() {
   const { events, instruments } = useLoaderData<typeof loadEvents>();
@@ -198,7 +203,10 @@ export function AgentsPage() {
       </Panel>
       <Panel title="研究任务"><Feedback {...action} />{monitors.length ? <ul className="research-list">{monitors.map((monitor) => (
         <li className="research-list-item" key={monitor.id}><div className="research-row-title"><h3>{monitor.name}</h3><span className="research-tag">{monitor.enabled ? '已启用' : '已暂停'}</span></div>
-          <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次 <LocalTime value={monitor.nextRunAt} /></>}</p>
+          <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次例行 <LocalTime value={monitor.nextRunAt} /></>}</p>
+          {monitor.lastSuccessAt && <p className="research-meta">最近成功 <LocalTime value={monitor.lastSuccessAt} /></p>}
+          {monitor.lastError && <p className="research-meta">{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次
+            {monitor.nextRetryAt && <> · 下次重试 <LocalTime value={monitor.nextRetryAt} /></>}</p>}
           <div className="research-actions"><button className="secondary-button" type="button" onClick={() => startEdit(monitor)}>编辑</button>
             <button className="secondary-button" type="button" disabled={action.busy} onClick={() => void action.execute(async () => {
               const report = await writeResearch<Report>(`/monitors/${monitor.id}/run`);
@@ -209,11 +217,15 @@ export function AgentsPage() {
       ))}</ul> : <p className="research-muted">暂无自动研究任务。</p>}</Panel>
     </div>
     <div className="research-subsection"><Panel title="最近执行" action={<Link className="text-link" to="/history">研究历史 ↗</Link>}>
-      {runs.length ? <DataTable labels={['时间', '类型', '执行状态', '详情']} caption="自动和手动研究运行">
-        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th><td>{periodLabel[run.period]}</td>
+      {runs.length ? <DataTable labels={['时间', '类型', '执行状态', '详情', '通知']} caption="自动和手动研究运行">
+        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th><td>{periodLabel[run.period]}
+          {run.retryAttempt > 0 && ` · 重试 ${run.retryAttempt}`}</td>
           <td>{{ running: '执行中', completed: '已完成', skipped: '未触发', failed: '失败' }[run.status]}</td>
-          <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : ({ probability_unavailable: '暂无可用报价',
-            probability_below_threshold: '等待可比报价或达到阈值', no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败' }[run.reason ?? ''] ?? '—')}</td></tr>)}
+          <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : runReason[run.reason ?? ''] ?? '—'}</td>
+          <td>{run.deliveries.length ? <ul className="research-list">{run.deliveries.map((delivery) => <li key={`${delivery.signalId}:${delivery.channelId}`}>
+            {delivery.channel} · {deliveryLabel[delivery.status]}
+            {delivery.status === 'retry' && delivery.nextAttemptAt && <> · <LocalTime value={delivery.nextAttemptAt} /></>}
+          </li>)}</ul> : '—'}</td></tr>)}
       </DataTable> : <p className="research-muted">暂无执行记录。</p>}
     </Panel></div>
   </>;

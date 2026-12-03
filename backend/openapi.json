@@ -3672,6 +3672,46 @@
               }
             ],
             "title": "Lastrunat"
+          },
+          "lastSuccessAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastsuccessat"
+          },
+          "retryCount": {
+            "type": "integer",
+            "title": "Retrycount",
+            "default": 0
+          },
+          "nextRetryAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextretryat"
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterror"
           }
         },
         "additionalProperties": false,
@@ -4012,6 +4052,70 @@
           "newsId"
         ],
         "title": "NewsEvidence"
+      },
+      "NotificationDelivery": {
+        "properties": {
+          "signalId": {
+            "type": "string",
+            "title": "Signalid"
+          },
+          "channelId": {
+            "type": "string",
+            "title": "Channelid"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "sent",
+              "retry"
+            ],
+            "title": "Status"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "nextAttemptAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextattemptat"
+          },
+          "sentAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "signalId",
+          "channelId",
+          "channel",
+          "status",
+          "attempts",
+          "nextAttemptAt",
+          "sentAt"
+        ],
+        "title": "NotificationDelivery"
       },
       "OutcomePayout": {
         "properties": {
@@ -6143,6 +6247,18 @@
               }
             ],
             "title": "Reason"
+          },
+          "retryAttempt": {
+            "type": "integer",
+            "title": "Retryattempt",
+            "default": 0
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationDelivery"
+            },
+            "type": "array",
+            "title": "Deliveries"
           }
         },
         "type": "object",

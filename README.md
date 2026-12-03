@@ -1,6 +1,6 @@
 # richman
 
-个人金融研究终端。美股、加密货币和 Polymarket 共用一个前端入口。默认由本地 FastAPI 提供自造样例，覆盖 10 只 NYSE／Nasdaq 标的、BTC 和 ETH 的四个 USD／USDT 交易对，以及 2 个 Polymarket 二元市场。
+Richman 是单用户自部署的个人金融研究终端。首页汇总美股、加密货币、Polymarket、宏观、新闻和投资主题。终端按交易日程或监控规则生成带证据的研究报告，在本机保存研究历史、预测和持仓，所有市场操作均为只读。默认提供离线合成样例。
 
 ## Docker Compose 一键启动
 
@@ -10,10 +10,10 @@
 docker compose up --build --wait
 ```
 
-启动完成后打开 `http://127.0.0.1:5173/` 进入 Polymarket，或访问 `http://127.0.0.1:5173/stocks` 查看行情。前端通过同一地址下的 `/api` 访问后端。默认使用离线样例和本地解读，无需配置 API Key。
+启动后打开 `http://127.0.0.1:5173/` 进入市场总览。首次启动会生成报告，也可点击「生成研究」。市场数据导航保留 `/stocks`、`/crypto`、`/prediction-markets` 和 `/macro`，前端通过同源 `/api` 访问后端。默认使用离线样例和本地规则，无需 API Key。
 
 ```sh
-curl -fsS http://127.0.0.1:5173/api/v1/instruments
+curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 ```
 
 可在仓库根目录创建 `.env` 或导出同名环境变量，再运行同一个启动命令。
@@ -33,7 +33,43 @@ curl -fsS http://127.0.0.1:5173/api/v1/instruments
 | `OPENAI_MODEL` | 云端解读模型，默认 `gpt-4.1-mini`。 |
 | `RICHMAN_BRIEF_NOTIFICATION_URLS` | 解读完成后推送到以空白分隔的 Apprise 地址，默认空值。 |
 
-`docker compose down` 停止服务。Massive 的 SQLite 缓存和 Polymarket 通知去重库默认保存在 `massive-cache` 命名卷中，停止或重建容器后仍会保留。
+`docker compose down` 停止服务。行情缓存、通知去重库和 SQLite WAL 研究库保存在 `massive-cache` 命名卷中，普通停止和重建容器会保留这些数据。Compose 默认仅监听宿主机回环地址。研究 API 可修改本机的主题、任务、预测和持仓，部署在受信任的单用户环境。
+
+## 研究终端配置
+
+研究任务以美股交易所日历计算盘前、盘后和每周时点，支持按间隔巡检、信号和 Polymarket 盘口中点变化触发。配置 Alpaca 且有可用数据时，盘中报告显示常规交易时段的延迟 SIP 分钟收盘价和相对前一交易日收盘的涨跌幅。任务执行结果、报告、证据和主题修订可以在终端回查。系统默认用本地规则生成报告。
+
+| 变量 | 用途 |
+| --- | --- |
+| `RICHMAN_RESEARCH_DB` | 研究 SQLite 文件。直接启动默认为 `~/.cache/richman/research.sqlite3`，Compose 默认为 `/var/cache/richman/research.sqlite3`。在 Compose 中自定义时使用命名卷内的路径。 |
+| `RICHMAN_RESEARCH_AUTO` | 默认 `1`，设为 `0` 时由用户手动发起研究。 |
+| `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的标的 ID。默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。主题、持仓、待评估预测和任务也可纳入标的。 |
+| `RICHMAN_RESEARCH_POLYMARKET_CONDITION` | 实时模式下研究报告使用的完整二元市场条件 ID。个别监控任务可指定市场和 Yes／No 结果。 |
+| `RICHMAN_RESEARCH_NOTIFICATION_URLS` | 以空白分隔的研究通知 Apprise 地址。通知提示用户打开本地机会雷达。 |
+| `RICHMAN_RESEARCH_DERIVATIVES` | 设为 `binance` 后读取 BTC、ETH 的 USDⓈ-M 永续标记价格、资金费率和未平仓量。 |
+| `FRED_API_KEY` | 启用 CPI、失业率、10 年期国债收益率、广义美元指数和发布日历。宏观页可按日期查询 ALFRED 历史版本。 |
+| `RICHMAN_SEC_USER_AGENT`、`RICHMAN_SEC_CIKS` | 启用 SEC EDGAR。用带联系邮箱的 User-Agent。CIK 为标的 ID 到 SEC CIK 的 JSON 对象，例如 `{"XNAS:MU":"723125"}`。省略映射时使用 AAPL 和 MU。 |
+| `RICHMAN_RESEARCH_RSS` | JSON 数组，每项包含 `name`、`url`、`nature`，可带 `instruments`。`nature` 取 `official`、`report` 或 `rumor`，用于标记官方 IR、媒体和传闻来源。 |
+| `RICHMAN_RESEARCH_CALENDARS` | JSON 数组，每项包含官方 ICS 的 `name`、`url` 和可选的 `instruments`。带标的的条目进入相关持仓的风险日历。 |
+| `RICHMAN_LOCAL_MODEL_URL`、`RICHMAN_LOCAL_MODEL` | 可选的本地 OpenAI 兼容服务和模型名。地址含 `/v1`，例如 `http://127.0.0.1:11434/v1`，Docker Desktop 可用 `http://host.docker.internal:11434/v1`。模型需支持 JSON 输出。 |
+
+研究模型只调用回环地址或 Docker 的宿主机别名，按本轮证据引用生成解读。外部材料以不可信数据传递，模型没有执行工具或凭据。`OPENAI_API_KEY` 仅控制单标的云端解读，其合成证据限制见下文。启用实际来源前应核对用途许可、本机存储和模型访问权限。
+
+投资主题报告按新公告复核假设及失效条件，并引用对应标题和原文。指定标的的主题逐条核对证据的来源映射，缺少映射时从该条标题识别标的。内置规则按公告中的事实表述匹配同文或明确表示数量翻倍的同义表述。配置本地模型后，可核对更多同义的官方公告。报告给出待核对的线索，主题判断和修订由用户保存。
+
+预测与回测页按信号类型和模型版本统计到期评估。价格回放用下一交易日收盘前首次归档的行情计算信号，缺少时点归档的回溯样本逐条标记，收益按当前可用的完整日线计算。新闻回放使用原始发布时间和本机采集时间中的较晚者。宏观回放使用本机报告首次捕获的 ALFRED 新值和历史观测修订。分析 CPI 预期差还需要独立的历史一致预期数据。回放范围由实际可用的完整日线和归档材料决定。持仓可手动维护，也可导入含 `instrumentId,quantity` 的 UTF-8 CSV，可选列为 `entryPrice,sector,leverage,thesisId`。同一标的会更新，整份文件通过验证后一次写入。
+
+### 只读 MCP
+
+在支持 stdio MCP 的客户端中注册下列命令。客户端工作目录使用仓库根目录，也可以在客户端配置中指定 Python 的绝对路径和研究库路径。
+
+```sh
+.venv/bin/python -m backend.research_mcp
+# Compose 部署
+docker compose exec -T backend python -m backend.research_mcp
+```
+
+工具可读市场研究、金融事件、研究历史、价格回放和持仓。默认返回合成证据和有限的报告元数据。为获准读取真实归档及持仓的本地客户端设置 `RICHMAN_MCP_LOCAL_DATA=1`，自定义研究库时同时设置 `RICHMAN_RESEARCH_DB`。Compose 客户端在 `exec` 中传入 `-e RICHMAN_MCP_LOCAL_DATA=1`。MCP 以只读模式打开研究库。
 
 ## 本地联调
 
@@ -43,7 +79,10 @@ curl -fsS http://127.0.0.1:5173/api/v1/instruments
 python3.13 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
 env -u APCA_API_KEY_ID -u APCA_API_SECRET_KEY -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
-  -u OPENAI_API_KEY -u RICHMAN_BRIEF_NOTIFICATION_URLS RICHMAN_POLYMARKET_MODE=demo \
+  -u RICHMAN_AIHOT_URL -u FRED_API_KEY -u RICHMAN_SEC_USER_AGENT -u RICHMAN_RESEARCH_RSS \
+  -u RICHMAN_RESEARCH_CALENDARS -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL \
+  -u OPENAI_API_KEY -u RICHMAN_BRIEF_NOTIFICATION_URLS -u RICHMAN_RESEARCH_NOTIFICATION_URLS \
+  RICHMAN_POLYMARKET_MODE=demo RICHMAN_RESEARCH_AUTO=1 RICHMAN_RESEARCH_DB="$PWD/.venv/research-demo.sqlite3" \
   .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
@@ -54,12 +93,14 @@ npm --prefix frontend ci
 npm --prefix frontend run dev
 ```
 
-打开 `http://127.0.0.1:5173/` 进入 Polymarket，选择同一导航中的「行情」进入 `/stocks`。前端构建使用 `npm --prefix frontend run build`，构建后可用 `npm --prefix frontend run preview` 预览。
+打开 `http://127.0.0.1:5173/` 进入市场总览。窄屏可从「终端导航」展开各组页面。前端构建使用 `npm --prefix frontend run build`，构建后可用 `npm --prefix frontend run preview` 预览。
 
 OpenAPI 契约位于 `backend/openapi.json`，运行时可从 `http://127.0.0.1:8000/openapi.json` 读取。开发与构建预览都默认将同源 `/api` 转发到 `http://127.0.0.1:8000`。后端端口变更时，启动前端时设置 `RICHMAN_API_TARGET`。
 
 | 接口 | 用法 |
 | --- | --- |
+| `GET /api/v1/research/overview` | 返回最新的市场总览。可用 `period` 选择 `premarket`、`intraday`、`close` 或 `weekly`。没有报告时返回 `null`。 |
+| `POST /api/v1/research/run` | 传入 `{ "period": "intraday" }` 生成并归档报告。`409 research_running` 表示已有研究运行。 |
 | `GET /api/v1/instruments` | 返回标的列表。美股 ID 包含交易所 MIC，例如 `XNAS:AAPL`、`XNYS:IBM`。加密货币 ID 形如 `CRYPTO:BTC-USD`。 |
 | `GET /api/v1/instruments/{id}/overview` | 返回 `snapshotId`、最多 252 根日 K、逐日 `indicators`、新闻、两组来源状态和 `evidence`。日 K 与指标按 `sessionDate` 升序，可按日期关联。 |
 | `POST /api/v1/instruments/{id}/brief` | 传入 `{ "snapshotId": "…" }`，返回中文观察、风险、下一步研究建议和局限。 |
@@ -94,7 +135,7 @@ RICHMAN_BRIEF_NOTIFICATION_URLS='tgram://BOT_TOKEN/CHAT_ID feishu://WEBHOOK_TOKE
 
 ## 美股行情来源
 
-美股概览使用拆股调整的日线计算量价指标。为 252 根日线补齐 SMA50 需要覆盖截至纽约时间当天之前最近的 301 个交易日。
+美股概览使用拆股调整的日线计算量价指标。为 252 根日线补齐 SMA50 需要覆盖最近 301 个可用交易日。交易所实际收盘满 20 分钟后才纳入当日，提前收市按实际收盘时间计算。
 
 | 日线顺序 | 来源 | 配置和覆盖 |
 | --- | --- | --- |
@@ -113,7 +154,7 @@ Alpaca 日线缓存在服务进程内。完整历史在下一个可用交易日�
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-日线查询截止到纽约时间当天之前最近的交易日，使用拆股调整的历史数据。行情及上游指标按交易日复用缓存，新闻缓存一小时。美股行情、指标、新闻和分页共用每滚动 60 秒 5 次的请求预算。未缓存的标的可能因限流返回部分数据。已有行情或新闻缓存时保留原数据并标明时效。 [Massive 基础套餐请求额度](https://massive.com/knowledge-base/article/what-is-the-request-limit-for-massives-restful-apis)
+日线查询截止到最近可用的美东交易日，使用拆股调整的历史数据。行情及上游指标按交易日复用缓存，新闻缓存一小时。美股行情、指标、新闻和分页共用每滚动 60 秒 5 次的请求预算。未缓存的标的可能因限流返回部分数据。已有行情或新闻缓存时保留原数据并标明时效。 [Massive 基础套餐请求额度](https://massive.com/knowledge-base/article/what-is-the-request-limit-for-massives-restful-apis)
 
 SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHMAN_MASSIVE_CACHE` 设置单独的本机文件。上游返回 `401` 会清除该账号缓存，`403` 会清除被拒绝的数据缓存。更换 Key 时清除旧数据。订阅到期时，停止服务并移除对应的本机缓存文件。
 
@@ -200,7 +241,7 @@ env -u APCA_API_KEY_ID -u APCA_API_SECRET_KEY -u MASSIVE_API_KEY -u RICHMAN_CRYP
   RICHMAN_POLYMARKET_MODE=demo .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-启动后在「行情」选择 AAPL，点击「生成解读」，核对结果中的「云端解读基于自造样例」提示以及行情、指标和新闻引用。也可用上面 `overview` 和 `brief` 的 HTTP 命令发起同一次验收。
+启动后在「美股」选择 AAPL，点击「生成解读」，核对结果中的「云端解读基于自造样例」提示以及行情、指标和新闻引用。也可用上面 `overview` 和 `brief` 的 HTTP 命令发起同一次验收。
 
 请求采用单次结构化输出，设置 `store:false`。云端只接收获准的自造证据字段，包括最近收盘价、最近指标和样例新闻标题及时间。每次请求使用新的引用 ID，服务端只接受该次请求发送的引用，再映射回 `overview.evidence`。
 
@@ -229,4 +270,6 @@ RICHMAN_AAPL_HISTORY_CSV="$aapl_sample" .venv/bin/python -m unittest backend.tes
 rm "$aapl_sample"
 ```
 
-浏览器中从 Polymarket 打开「行情」，依次选择 AAPL、IBM、BTC/USD、ETH/USD、BTC/USDT 和 ETH/USDT。每次切换确认日 K、SMA20、SMA50 和单位随标的更新。美股详情有成交量副图、均量、相对成交量、RSI 和 ATR，切换交易日时指标卡和日 K 读数随之更新。无 Key 样例的场所为 `Synthetic`，行情区显示「本地样例」。在 AAPL 生成解读，可用引用跳至对应日 K 和相对成交量等指标，并打开本机样例新闻原文。
+在市场总览生成一份周报，从证据链接打开来源，再到「研究历史」检查报告可回查。从「情报中心」筛选 MU，建立主题并保存一次修订。在「自动研究任务」输入「每 4 小时跟踪 MU 供需变化」生成配置并保存。可用上一节的 CSV 列录入样例持仓，在「预测与回测」记录方向预测并运行价格规则回放。禁用真实来源时结果标记为「本地样例」。
+
+从「美股」和「加密货币」分别切换 AAPL、IBM 和 BTC／ETH 的 USD、USDT 交易对，核对日 K、均线和报价单位。美股详情随交易日更新成交量、均量、相对成交量、RSI 和 ATR。在 AAPL 生成解读，从引用跳至对应日 K、指标或本机样例新闻原文。Polymarket 的交易中和已结算市场可用上文两个样例 ID 复验。

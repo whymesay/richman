@@ -9,7 +9,7 @@ npm --prefix frontend ci
 npm --prefix frontend run dev
 ```
 
-打开 <http://127.0.0.1:5173/>。首页进入 `/prediction-markets`，导航中的「行情」进入 `/stocks`，美股和加密货币共用标的选择器。Polymarket 的离线样例来自 FastAPI，验收 ID 见根目录 `README.md` 的「Polymarket 只读市场」。
+打开 `http://127.0.0.1:5173/` 进入市场总览。桌面侧栏和窄屏「终端导航」提供研究中心、市场数据、个人研究和系统入口。美股在 `/stocks`，加密货币在 `/crypto`，两者共用行情和解读组件。Polymarket 离线样例的验收 ID 见根目录 `README.md`。
 
 ```sh
 npm --prefix frontend run typecheck
@@ -25,6 +25,8 @@ npm --prefix frontend run preview
 
 | 请求 | 页面使用的字段 |
 | --- | --- |
+| `GET /api/v1/research/overview` | 版本化的研判、观测、与前次比较、来源状态及证据。研究页的契约在 `src/research/contract.ts`。 |
+| `GET /api/v1/research/history/{reportId}` | 读取历史报告。报告引用通过 `/api/v1/research/evidence/{id}` 解析。 |
 | `GET /api/v1/prediction-markets` | 二元市场摘要，按 `eventTitle`、`question` 搜索，按 `tradingStatus` 筛选，显示 `outcomeLabels` 和 `marketEndUtc`。 |
 | `GET /api/v1/prediction-markets/{conditionId}` | 报价、规则及澄清、判定来源、结算状态和兑付比例。详情使用完整的字符串 `conditionId`。 |
 

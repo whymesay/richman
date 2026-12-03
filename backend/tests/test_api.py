@@ -38,8 +38,9 @@ class ResearchApiTest(TestCase):
     def test_demo_round_trip_resolves_all_citations(self) -> None:
         with TestClient(create_app(interpret=demo_brief)) as client:
             instruments = client.get("/api/v1/instruments").json()
-            self.assertEqual(len({instrument["id"] for instrument in instruments}), 10)
-            self.assertIn("XNYS:IBM", [instrument["id"] for instrument in instruments])
+            ids = [instrument["id"] for instrument in instruments]
+            self.assertEqual(len(set(ids)), len(ids))
+            self.assertTrue({"XNYS:IBM", "XNAS:QQQ", "XNAS:SOXX", "ARCX:SPY", "XNAS:MU", "XNAS:WDC"} <= set(ids))
             response = client.get(f"{AAPL}/overview")
             self.assertEqual(response.status_code, 200)
             overview = response.json()

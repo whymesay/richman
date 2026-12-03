@@ -8,7 +8,7 @@ import { UtcTime } from '../shared/display';
 import type { loadInstruments, loadOverview } from './api';
 import { barsInRange } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
-import { stockPath } from './contract';
+import { cryptoPath, stockPath } from './contract';
 import type { Evidence, Instrument, Overview } from './contract';
 import { InstrumentPicker } from './InstrumentPicker';
 import { StockBrief, useStockBrief } from './StockBrief';
@@ -25,18 +25,21 @@ type ResearchPanel = typeof researchTabs[number]['name'];
 
 export function StockLayout() {
   const instruments = useLoaderData<typeof loadInstruments>();
-  const activeInstrument = useMatches().at(-1)?.params.instrumentId;
+  const matches = useMatches();
+  const activeInstrument = matches.at(-1)?.params.instrumentId;
+  const crypto = matches.some(({ pathname }) => pathname === cryptoPath);
   const navigation = useNavigation();
   const navigate = useNavigate();
-  const selected = instruments.find(({ id }) => stockPath(id) === navigation.location?.pathname)
-    ?? instruments.find(({ id }) => id === activeInstrument);
+  const pickerInstruments = crypto ? instruments.filter(({ assetClass }) => assetClass === 'crypto') : instruments;
+  const selected = pickerInstruments.find(({ id }) => stockPath(id) === navigation.location?.pathname)
+    ?? pickerInstruments.find(({ id }) => id === activeInstrument);
 
   return (
     <>
       <header className="stock-toolbar">
-        <h1 tabIndex={-1}>行情研究</h1>
-        {instruments.length > 0 && (
-          <InstrumentPicker instruments={instruments} selected={selected} onSelect={(id) => void navigate(stockPath(id))} />
+        <h1 tabIndex={-1}>{crypto ? '加密货币' : '行情研究'}</h1>
+        {pickerInstruments.length > 0 && (
+          <InstrumentPicker instruments={pickerInstruments} selected={selected} onSelect={(id) => void navigate(stockPath(id))} />
         )}
       </header>
       <Outlet context={instruments} />
@@ -46,7 +49,8 @@ export function StockLayout() {
 
 export function StockLanding() {
   const instruments = useOutletContext<Instrument[]>();
-  const first = instruments[0];
+  const crypto = useMatches().some(({ pathname }) => pathname === cryptoPath);
+  const first = instruments.find(({ assetClass }) => (assetClass === 'crypto') === crypto);
   return first
     ? <Navigate to={stockPath(first.id)} replace />
     : <section className="empty-state"><h2>暂无可选标的</h2></section>;

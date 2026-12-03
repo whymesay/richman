@@ -1,0 +1,80 @@
+import type { LoaderFunctionArgs } from 'react-router';
+import { loadInstruments } from '../stocks/api';
+import type { FinancialEvent, Lab, MacroData, Monitor, Portfolio, Report, ReportSummary, Run, Settings, Thesis } from './contract';
+
+export const researchApi = '/api/v1/research';
+
+export async function readResearch<T>(path: string, request?: Request): Promise<T> {
+  const response = await fetch(`${researchApi}${path}`, { signal: request?.signal, headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Response(null, { status: response.status });
+  return response.json();
+}
+
+export async function writeResearch<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
+  const response = await fetch(`${researchApi}${path}`, {
+    method, headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'invalid_research_input');
+  }
+  return response.status === 204 ? undefined as T : response.json();
+}
+
+export const loadSettings = ({ request }: LoaderFunctionArgs) => readResearch<Settings>('/settings', request);
+export const loadHistory = ({ request }: LoaderFunctionArgs) => readResearch<ReportSummary[]>('/history', request);
+export const loadReport = ({ params, request }: LoaderFunctionArgs) => readResearch<Report>(`/history/${encodeURIComponent(params.reportId ?? '')}`, request);
+export async function loadMacro(args: LoaderFunctionArgs) {
+  const [source, settings] = await Promise.all([
+    readResearch<MacroData>('/macro', args.request), loadSettings(args).catch(() => null),
+  ]);
+  return { source, settings };
+}
+export const loadRadar = ({ request }: LoaderFunctionArgs) => readResearch<Report | null>('/overview', request);
+
+export async function loadOverview({ request }: LoaderFunctionArgs) {
+  const period = new URL(request.url).searchParams.get('period');
+  const [report, settings] = await Promise.all([
+    readResearch<Report | null>(period ? `/overview?period=${encodeURIComponent(period)}` : '/overview', request),
+    readResearch<Settings>('/settings', request),
+  ]);
+  return { report, settings };
+}
+
+export async function loadEvents(args: LoaderFunctionArgs) {
+  const query = new URL(args.request.url).searchParams;
+  const search = new URLSearchParams([...query].filter(([, value]) => value !== ''));
+  const [events, instruments] = await Promise.all([readResearch<FinancialEvent[]>(`/events?${search}`, args.request), loadInstruments(args)]);
+  return { events, instruments };
+}
+
+export async function loadTheses(args: LoaderFunctionArgs) {
+  const id = new URL(args.request.url).searchParams.get('id');
+  const [theses, instruments, latest, events] = await Promise.all([
+    readResearch<Thesis[]>('/theses', args.request), loadInstruments(args), loadRadar(args), readResearch<FinancialEvent[]>('/events', args.request),
+  ]);
+  const selected = id ? theses.find((thesis) => thesis.id === id) : undefined;
+  const revisions = selected ? await readResearch<Thesis[]>(`/theses/${selected.id}/history`, args.request) : [];
+  return { theses, instruments, latest, selected, revisions, events };
+}
+
+export async function loadMonitors(args: LoaderFunctionArgs) {
+  const [monitors, runs, instruments, theses, settings] = await Promise.all([
+    readResearch<Monitor[]>('/monitors', args.request), readResearch<Run[]>('/runs', args.request), loadInstruments(args),
+    readResearch<Thesis[]>('/theses', args.request), loadSettings(args),
+  ]);
+  return { monitors, runs, instruments, theses, settings };
+}
+
+export async function loadLab(args: LoaderFunctionArgs) {
+  const [lab, instruments, latest] = await Promise.all([readResearch<Lab>('/lab', args.request), loadInstruments(args), loadRadar(args)]);
+  return { lab, instruments, latest };
+}
+
+export async function loadPortfolio(args: LoaderFunctionArgs) {
+  const [portfolio, instruments, theses] = await Promise.all([
+    readResearch<Portfolio>('/portfolio', args.request), loadInstruments(args), readResearch<Thesis[]>('/theses', args.request),
+  ]);
+  return { portfolio, instruments, theses };
+}

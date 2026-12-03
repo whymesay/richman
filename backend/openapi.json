@@ -503,6 +503,111 @@
               "default": 60,
               "title": "Limit"
             }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First date in UTC, inclusive",
+              "title": "Start"
+            },
+            "description": "First date in UTC, inclusive"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last date in UTC, inclusive",
+              "title": "End"
+            },
+            "description": "Last date in UTC, inclusive"
+          },
+          {
+            "name": "instrument",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "thesis",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Thesis"
+            }
+          },
+          {
+            "name": "task",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 180
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from a page with the same filters",
+              "title": "Cursor"
+            },
+            "description": "Cursor from a page with the same filters"
           }
         ],
         "responses": {
@@ -516,6 +621,20 @@
                     "$ref": "#/components/schemas/ReportSummary"
                   },
                   "title": "Response History Api V1 Research History Get"
+                }
+              }
+            },
+            "headers": {
+              "Previous-Cursor": {
+                "description": "Cursor for the previous page",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Next-Cursor": {
+                "description": "Cursor for the next page",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -653,22 +772,6 @@
             }
           },
           {
-            "name": "instrument",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Instrument"
-            }
-          },
-          {
             "name": "nature",
             "in": "query",
             "required": false,
@@ -690,6 +793,72 @@
             }
           },
           {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First date in UTC, inclusive",
+              "title": "Start"
+            },
+            "description": "First date in UTC, inclusive"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last date in UTC, inclusive",
+              "title": "End"
+            },
+            "description": "Last date in UTC, inclusive"
+          },
+          {
+            "name": "instrument",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Instrument"
+            }
+          },
+          {
             "name": "thesis",
             "in": "query",
             "required": false,
@@ -704,6 +873,41 @@
               ],
               "title": "Thesis"
             }
+          },
+          {
+            "name": "task",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 180
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from a page with the same filters",
+              "title": "Cursor"
+            },
+            "description": "Cursor from a page with the same filters"
           }
         ],
         "responses": {
@@ -717,6 +921,20 @@
                     "$ref": "#/components/schemas/FinancialEvent"
                   },
                   "title": "Response Events Api V1 Research Events Get"
+                }
+              }
+            },
+            "headers": {
+              "Previous-Cursor": {
+                "description": "Cursor for the previous page",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Next-Cursor": {
+                "description": "Cursor for the next page",
+                "schema": {
+                  "type": "string"
                 }
               }
             }

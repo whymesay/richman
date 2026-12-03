@@ -1400,6 +1400,58 @@
         }
       }
     },
+    "/api/v1/research/workspace/{answer_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Workspace Answer",
+        "operationId": "workspace_answer_api_v1_research_workspace__answer_id__get",
+        "parameters": [
+          {
+            "name": "answer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Answer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown workspace answer (workspace_answer_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/lab": {
       "get": {
         "tags": [
@@ -7410,6 +7462,15 @@
       },
       "WorkspaceResult": {
         "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
           "question": {
             "type": "string",
             "title": "Question"
@@ -7460,6 +7521,8 @@
         },
         "type": "object",
         "required": [
+          "id",
+          "createdAt",
           "question",
           "reportId",
           "method",

@@ -365,6 +365,8 @@ class ToolFinding(BaseModel):
 
 
 class WorkspaceResult(BaseModel):
+    id: str
+    createdAt: UtcDatetime
     question: str
     reportId: str | None
     method: Literal["rules", "local_model"]

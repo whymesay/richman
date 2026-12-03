@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
 import { Link, useRevalidator, useRouteError, isRouteErrorResponse } from 'react-router';
+import type { LinkProps } from 'react-router';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
@@ -87,15 +88,20 @@ export function DataTable({ labels, children, caption }: PropsWithChildren<{ lab
   );
 }
 
-export function EvidenceLinks({ ids, evidence = [], reportId }: { ids: string[]; evidence?: Evidence[]; reportId?: string }) {
+export type EvidenceLinkFor = (id: string) => Pick<LinkProps, 'to' | 'state' | 'replace' | 'preventScrollReset'>;
+
+export function EvidenceLinks({ ids, evidence = [], reportId, evidenceLink }: {
+  ids: string[]; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
+}) {
   const titles = new Map(evidence.map((item) => [item.id, item.title]));
   const query = reportId ? `?reportId=${encodeURIComponent(reportId)}` : '';
   return <span className="research-citations">{[...new Set(ids)].map((id, index) => (
-    <Link to={`/history/evidence/${encodeURIComponent(id)}${query}`} title={titles.get(id)} key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>{index + 1}</Link>
+    <Link {...(evidenceLink?.(id) ?? { to: `/history/evidence/${encodeURIComponent(id)}${query}` })}
+      title={titles.get(id)} key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>{index + 1}</Link>
   ))}</span>;
 }
 
-export function EvidenceRow({ item }: { item: Evidence }) {
+export function EvidenceRow({ item, evidence, evidenceLink }: { item: Evidence; evidence?: Evidence[]; evidenceLink?: EvidenceLinkFor }) {
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
   const conceptUrl = safeSourceUrl(item.filing?.conceptUrl);
@@ -122,16 +128,18 @@ export function EvidenceRow({ item }: { item: Evidence }) {
       </>}
       {item.calculation && <>
         <p>计算公式 {item.calculation.formula}</p>
-        <p>计算输入（按公式顺序）<EvidenceLinks ids={item.calculation.inputEvidenceIds} /></p>
+        <p>计算输入（按公式顺序）<EvidenceLinks ids={item.calculation.inputEvidenceIds} evidence={evidence} evidenceLink={evidenceLink} /></p>
       </>}
     </li>
   );
 }
 
-export function Claims({ items, evidence, reportId }: { items: Claim[]; evidence: Evidence[]; reportId?: string }) {
+export function Claims({ items, evidence, reportId, evidenceLink }: {
+  items: Claim[]; evidence: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
+}) {
   if (!items.length) return <p className="research-muted">暂无可引用的结论。</p>;
   return <ul className="research-claims">{items.map((item, index) => (
-    <li key={index}>{item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} reportId={reportId} /></li>
+    <li key={index}>{item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></li>
   ))}</ul>;
 }
 

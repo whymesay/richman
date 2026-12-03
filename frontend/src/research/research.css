@@ -107,6 +107,8 @@
 .research-fieldset legend { padding-inline: 5px; font-size: .85rem; font-weight: 700; }
 .research-feedback { color: var(--accent); font-size: .87rem; margin-block: 7px; }
 .research-feedback.is-error { color: #973c2d; }
+.workspace-evidence { inset-block: 0; inset-inline: auto 0; margin: 0; inline-size: min(100%, 30rem); max-inline-size: 100%; block-size: 100dvh; max-block-size: 100dvh; overflow: auto; color: var(--ink); }
+.workspace-evidence::backdrop { background: rgb(24 42 34 / 36%); }
 
 @media (max-width: 1100px) {
   .terminal-shell { display: block; }

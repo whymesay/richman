@@ -17,6 +17,7 @@ from .research_metrics import BacktestResult, PortfolioPosition, Prediction, Pre
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, NotificationDelivery, ReportSummary,
     ResearchPeriod, ResearchReport, RunRecord, StoredEventAnalysis, StoredFinancialEvent, StoredRun, Thesis, ThesisDraft, ThesisEdit,
+    WorkspaceResult,
 )
 from .research_sources import SourceBatch
 
@@ -33,6 +34,7 @@ CREATE TABLE IF NOT EXISTS research_report (
 );
 CREATE INDEX IF NOT EXISTS report_created ON research_report(created DESC);
 CREATE INDEX IF NOT EXISTS report_period_created ON research_report(period, created);
+CREATE TABLE IF NOT EXISTS workspace_answer (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_delivery (
     signal_id TEXT NOT NULL, channel_id TEXT NOT NULL, report_id TEXT NOT NULL REFERENCES research_report(id),
     channel TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
@@ -348,6 +350,14 @@ class ResearchStore:
     def report(self, report_id: str) -> ResearchReport | None:
         with self.connect() as db:
             return _row(db.execute("SELECT data FROM research_report WHERE id = ?", (report_id,)).fetchone(), ResearchReport)
+
+    def save_workspace_answer(self, answer: WorkspaceResult) -> None:
+        with self.connect() as db:
+            db.execute("INSERT INTO workspace_answer VALUES (?, ?)", (answer.id, answer.model_dump_json()))
+
+    def workspace_answer(self, answer_id: str) -> WorkspaceResult | None:
+        with self.connect() as db:
+            return _row(db.execute("SELECT data FROM workspace_answer WHERE id = ?", (answer_id,)).fetchone(), WorkspaceResult)
 
     def latest(self, period: ResearchPeriod | None = None, task_id: str | None = None) -> ResearchReport | None:
         with self.connect() as db:

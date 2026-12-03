@@ -134,6 +134,36 @@ class ResearchTerminalTest(TestCase):
             with restarted.app.state.research.store.connect() as db:
                 self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
 
+    def test_workspace_archives_an_answer_before_the_first_report(self):
+        with TestClient(self.make_app()) as client:
+            answer = client.post(f"{ROOT}/workspace", json={"question": "QQQ 收盘价"}).raise_for_status().json()
+            self.assertIsNone(answer["reportId"])
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+        with TestClient(self.make_app()) as restarted:
+            archived = restarted.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json()
+            self.assertEqual(archived, answer)
+            missing = restarted.get(f"{ROOT}/workspace/{'0' * 32}")
+            self.assertEqual((missing.status_code, missing.json()), (404, {"detail": "workspace_answer_not_found"}))
+
+    def test_workspace_archives_tool_citations_beyond_the_model_evidence_window(self):
+        app = self.make_app()
+        evidence = [EvidenceItem(id=key("counterpoint", number), kind="news", title=f"样例反证 {number}", source="demo")
+                    for number in range(24)]
+        app.state.research.store.save_evidence(evidence)
+        with TestClient(app) as client:
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            for start in range(0, len(evidence), 8):
+                client.post(f"{ROOT}/theses", json={
+                    "title": f"跟踪主题 {start}", "hypotheses": [{"text": "需求保持稳定"}],
+                    "evidence": [{"evidenceId": item.id, "stance": "oppose"} for item in evidence[start:start + 8]],
+                }).raise_for_status()
+            answer = client.post(f"{ROOT}/workspace", json={"question": "有哪些反证？"}).raise_for_status().json()
+            archived = client.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json()
+            cited = {ref for finding in archived["tools"] for ref in finding["evidenceIds"]}
+            self.assertEqual(cited, {item.id for item in evidence})
+            self.assertEqual({item["id"]: item for item in archived["evidence"] if item["id"] in cited},
+                             {item.id: item.model_dump(mode="json") for item in evidence})
+
     def test_workspace_sec_citations_open_calculation_operands_and_original_filings_after_restart(self):
         cases = json.loads(Path(__file__).with_name("sec_workbench_cases.json").read_text(encoding="utf-8"))
         filing_root = "https://www.sec.gov/Archives/edgar/data/723125"
@@ -190,6 +220,7 @@ class ResearchTerminalTest(TestCase):
                 by_id = {item["id"]: item for item in result["evidence"]}
                 engine.now = lambda: NOW + timedelta(hours=1)
                 repeated = client.post(f"{ROOT}/workspace", json=question).json()
+                self.assertNotEqual(repeated["id"], result["id"])
                 self.assertEqual({item["id"]: item for item in repeated["evidence"] if item["kind"] in {"fundamental", "calculation"}},
                                  {ref: item for ref, item in by_id.items() if item["kind"] in {"fundamental", "calculation"}})
 
@@ -202,6 +233,10 @@ class ResearchTerminalTest(TestCase):
                 self.assertEqual((revised["kind"], revised["value"]), ("calculation", 30))
 
         with TestClient(self.make_app()) as restarted:
+            with patch.object(restarted.app.state.research, "query", side_effect=AssertionError("Archive reads must not rerun research")):
+                for answer in (result, amended):
+                    archived = restarted.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json()
+                    self.assertEqual(archived, answer)
             response = restarted.get(f"{ROOT}/evidence/{margin_ref}")
             self.assertEqual(response.status_code, 200, response.text)
             margin = response.json()

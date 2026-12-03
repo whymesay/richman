@@ -4,8 +4,10 @@ import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from itertools import chain, islice
 from os import getenv
 from pathlib import Path
+from uuid import uuid4
 
 from exchange_calendars import get_calendar
 from fastapi.concurrency import run_in_threadpool
@@ -571,7 +573,7 @@ class ResearchEngine:
     async def query(self, question: str) -> WorkspaceResult:
         report = await run_in_threadpool(self.store.latest)
         if report is None:
-            return WorkspaceResult(question=question, reportId=None, method="rules", evidence=[],
+            return WorkspaceResult(id=uuid4().hex, createdAt=self.now(), question=question, reportId=None, method="rules", evidence=[],
                                    reading=Reading(headline="等待第一份研究报告", summary=[], risks=[], nextChecks=[]),
                                    limitations=["生成市场研究后可从工作台检索本地证据。"])
         events = await run_in_threadpool(self.store.events)
@@ -606,9 +608,9 @@ class ResearchEngine:
         def relevance(item: EvidenceItem) -> int:
             text = item.title.lower() + " " + (item.detail or "").lower()
             return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in set(terms))
-        relevant = sorted((item for item in known.values() if relevance(item)), key=relevance, reverse=True)
-        tool_items = (known[ref] for ref in tool_refs if ref in known)
-        matches = list({item.id: item for item in [*tool_items, *relevant]}.values())[:36 if sec_evidence else 22]
+        tool_items = {ref: known[ref] for ref in tool_refs if ref in known}
+        relevant = sorted((item for item in known.values() if item.id not in tool_items and relevance(item)), key=relevance, reverse=True)
+        matches = list(islice(chain(tool_items.values(), relevant), 36 if sec_evidence else 22))
         if not matches:
             matches = [item for item in report.evidence if item.kind != "news"][:8]
         synthesis, _ = await self._synthesize(matches, question, findings=tools)
@@ -617,6 +619,9 @@ class ResearchEngine:
             summary=[Claim(text=item.title + (f"，{item.value:.2f} {item.unit}" if item.value is not None else ""),
                            evidenceIds=[item.id]) for item in matches[:5]],
         )
-        return WorkspaceResult(question=question, reportId=report.id, method="local_model" if synthesis else "rules", reading=reading,
-                               evidence=matches, tools=tools, limitations=["检索范围为已入库的研究快照和情报。"] if synthesis else
+        # Keep tool citations and calculation inputs beyond the evidence window sent to the model.
+        tool_items.update((item.id, item) for item in matches)
+        return WorkspaceResult(id=uuid4().hex, createdAt=self.now(), question=question,
+                               reportId=report.id, method="local_model" if synthesis else "rules", reading=reading,
+                               evidence=list(tool_items.values()), tools=tools, limitations=["检索范围为已入库的研究快照和情报。"] if synthesis else
                                ["目前使用本地证据检索。可配置本地模型生成引用驱动的综合解读。"])

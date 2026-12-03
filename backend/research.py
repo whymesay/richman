@@ -288,8 +288,8 @@ class ResearchEngine:
         now = self.now()
         theses = await run_in_threadpool(self.store.theses)
         news = collect_news(snapshots, batch, now)
-        existing = await run_in_threadpool(self.store.event_candidates, news)
         archived = await run_in_threadpool(self.store.evidence, [article.id for article in news])
+        existing = await run_in_threadpool(self.store.event_candidates, news, archived)
         names = {asset: instrument.name for asset, instrument in self.instruments.items()}
         events = event_groups(news, existing, theses, names, now, archived={item.id: item for item in archived})
         marks, evidence = price_marks(snapshots, period, now)

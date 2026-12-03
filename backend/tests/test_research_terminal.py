@@ -361,6 +361,45 @@ class ResearchTerminalTest(TestCase):
         self.assertNotEqual(newer["id"], before["id"])
         self.assertEqual([item["url"] for item in newer["evidence"]], [new_link])
 
+    def test_recollecting_only_oldest_evidence_preserves_legacy_event_ownership(self):
+        title = "公司正式披露：产能已增至原来的两倍"
+        releases = [
+            SourceDocument(id=f"rolling-{day}", title=title, publisher="美光", url=f"https://news.example/rolling-{day}",
+                           publishedAt=NOW.replace(day=day, hour=20), kind="official", source="rss:mu", instruments=["XNAS:MU"])
+            for day in (7, 9, 11)
+        ]
+        observations = [release.publishedAt + timedelta(hours=2) for release in releases]
+        evidence = [collect_news({}, SourceBatch(documents=[release]), observed)[0]
+                    for release, observed in zip(releases, observations)]
+        first = evidence[0]
+        legacy_id = key("event", "公司正式披露产能已增至原来的两倍", releases[0].publishedAt.date(), False)
+        legacy_event = FinancialEvent(
+            id=legacy_id, title=title, firstSeenAt=observations[0], lastSeenAt=observations[-1],
+            publishedAt=releases[-1].publishedAt, nature="official", evidence=evidence, instruments=["XNAS:MU"],
+            horizon="待核对", reasoning="", counterpoint="", expectation="", nextCheck="",
+        )
+        with ResearchStore(self.database).connect() as db:
+            db.execute("INSERT INTO financial_event VALUES (?, ?, ?)",
+                       (legacy_id, legacy_event.publishedAt.isoformat(timespec="microseconds"), legacy_event.model_dump_json()))
+            db.executemany("INSERT INTO research_evidence VALUES (?, ?)", [(item.id, item.model_dump_json()) for item in evidence])
+
+        for day in (12, 13):
+            with self.subTest(day=day):
+                app = self.make_app()
+                app.state.research.now = lambda: NOW.replace(day=day, hour=22)
+                app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=releases[:1]))
+                with TestClient(app) as client:
+                    response = client.post(f"{ROOT}/run", json={"period": "close"})
+                    self.assertEqual(response.status_code, 201, response.text)
+                    group, = [event for event in response.json()["events"] if event["title"] == title]
+                    self.assertEqual(group["id"], legacy_id)
+                    self.assertEqual(group["firstSeenAt"], legacy_event.model_dump(mode="json")["firstSeenAt"])
+                    self.assertEqual(group["evidence"], [item.model_dump(mode="json") for item in evidence])
+                    all_events = client.get(f"{ROOT}/events", params={"instrument": "XNAS:MU"}).json()
+                    owners = [event["id"] for event in all_events if any(item["id"] == first.id for item in event["evidence"])]
+                    self.assertEqual(owners, [legacy_id])
+                    self.assertEqual(client.get(f"{ROOT}/evidence/{first.id}").json(), first.model_dump(mode="json"))
+
     def test_thesis_review_ignores_other_instrument_in_same_archived_event(self):
         first_at = NOW.replace(day=7)
         second_at = first_at + timedelta(days=1)

@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from json import dumps
 from pathlib import Path
 from threading import Lock
 from typing import TypeVar
@@ -314,14 +315,27 @@ class ResearchStore:
         with self.connect() as db:
             return _rows(db.execute(f"SELECT data FROM research_evidence WHERE id IN ({placeholders})", ids), EvidenceItem)
 
-    def event_candidates(self, news: list[EvidenceItem]) -> list[StoredFinancialEvent]:
+    def event_candidates(self, news: list[EvidenceItem], archived: list[EvidenceItem]) -> list[StoredFinancialEvent]:
         published = [item.publishedAt for item in news if item.publishedAt is not None]
         if not published:
             return []
+        start, end = _iso(min(published) - EVENT_WINDOW), _iso(max(published) + EVENT_WINDOW)
         with self.connect() as db:
-            return _rows(db.execute("""
+            candidates = _rows(db.execute("""
                 SELECT data FROM financial_event WHERE published BETWEEN ? AND ? ORDER BY published DESC, id
-            """, (_iso(min(published) - EVENT_WINDOW), _iso(max(published) + EVENT_WINDOW))), StoredFinancialEvent)
+            """, (start, end)), StoredFinancialEvent)
+            if archived:
+                nearby_ids = {item.id for event in candidates for item in event.evidence}
+                missing_ids = [item.id for item in archived if item.id not in nearby_ids]
+                if missing_ids:
+                    candidates.extend(_rows(db.execute("""
+                        SELECT event.data FROM financial_event AS event
+                        WHERE (event.published < ? OR event.published > ?) AND EXISTS (
+                            SELECT 1 FROM json_each(event.data, '$.evidence') AS member
+                            WHERE json_extract(member.value, '$.id') IN (SELECT value FROM json_each(?))
+                        ) ORDER BY event.published DESC, event.id
+                    """, (start, end, dumps(missing_ids))), StoredFinancialEvent))
+            return candidates
 
     def events(self, limit: int = 100) -> list[FinancialEvent]:
         with self.connect() as db:

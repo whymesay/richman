@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | --- | --- |
 | `RICHMAN_RESEARCH_DB` | 研究 SQLite 文件。直接启动默认为 `~/.cache/richman/research.sqlite3`，Compose 默认为 `/var/cache/richman/research.sqlite3`。在 Compose 中自定义时使用命名卷内的路径。 |
 | `RICHMAN_RESEARCH_AUTO` | 默认 `1`，设为 `0` 时由用户手动发起研究。 |
-| `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的标的 ID。默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。主题、持仓、待评估预测和任务也可纳入标的。 |
+| `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的基础关注列表。留空时默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。设置页新增的关注项由 SQLite 保存。主题、持仓、待评估预测和任务也可纳入标的。 |
 | `RICHMAN_RESEARCH_POLYMARKET_CONDITION` | 实时模式下研究报告使用的完整二元市场条件 ID。个别监控任务可指定市场和 Yes／No 结果。 |
 | `RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS` | 按完整条件 ID 索引的 JSON 对象。每项填写 `instruments`（已注册的标的 ID）、`reason`、`status`（`confirmed` 或 `candidate`），可选填 `topic`。只有已确认且未到市场截止时间的配置给信号关联标的。未配置的市场仍可按条件 ID 监控概率。 |
 | `RICHMAN_RESEARCH_NOTIFICATION_URLS` | 以空白分隔的研究通知 Apprise 地址，每个地址独立记录投递结果。 |
@@ -57,6 +57,8 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | `RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS` | 额外受信任的主机名或 IP，以逗号分隔，填写主机部分。使用 `http://ollama:11434/v1`、`http://10.10.10.20:11434/v1` 或 `https://models.internal/llm/v1` 时，将对应的 `ollama`、`10.10.10.20` 或 `models.internal` 加入列表。 |
 | `RICHMAN_LOCAL_MODEL_API_KEY` | 可选，作为 Bearer 凭据发送给所配模型服务。网关使用 HTTPS 时校验服务端证书。 |
 | `RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS`、`RICHMAN_LOCAL_MODEL_MAX_TOKENS` | 可选。请求总超时（正数秒，默认 25）和生成上限（正整数 token，默认 1400）。 |
+
+在「系统设置 → 关注标的」中按代码、名称或完整 ID 搜索注册目录。目录包括 AMD、MRVL、ARM 和 ALAB。添加时用当前行情源核对最新完整日线，成功后从下一轮研究起生效，重启后仍可用。设置页会列出基础关注列表中的未注册 ID。配置有误时，已注册的关注项仍可采集。
 
 例如，BTC 价格条件可配置 `{"instruments":["CRYPTO:BTC-USD"],"topic":"加密货币","reason":"以 Coinbase BTC-USD 的指定时点价格结算","status":"confirmed"}`，用该市场的完整条件 ID 作键。利率决议可填写利率主题和选定的标的，公司监管审批可填写相关公司及行业。报价证据保存配置依据、确认状态、市场截止时间及判定规则。
 

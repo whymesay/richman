@@ -23,6 +23,10 @@ export async function writeResearch<T>(path: string, body?: unknown, method = 'P
 }
 
 export const loadSettings = ({ request }: LoaderFunctionArgs) => readResearch<Settings>('/settings', request);
+export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
+  const [settings, instruments] = await Promise.all([loadSettings(args), loadInstruments(args)]);
+  return { settings, instruments };
+}
 export const loadHistory = ({ request }: LoaderFunctionArgs) => readResearch<ReportSummary[]>('/history', request);
 export const loadReport = ({ params, request }: LoaderFunctionArgs) => readResearch<Report>(`/history/${encodeURIComponent(params.reportId ?? '')}`, request);
 export const loadEvidence = ({ params, request }: LoaderFunctionArgs) => {

@@ -1107,6 +1107,67 @@
         }
       }
     },
+    "/api/v1/research/settings/watchlist": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Add Watchlist Instrument",
+        "operationId": "add_watchlist_instrument_api_v1_research_settings_watchlist_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchlistEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceMeta"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown instrument (instrument_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Current daily bars unavailable (market_source_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/macro": {
       "get": {
         "tags": [
@@ -6615,6 +6676,13 @@
             "type": "array",
             "title": "Instruments"
           },
+          "unknownInstruments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unknowninstruments"
+          },
           "conditionId": {
             "anyOf": [
               {
@@ -6641,6 +6709,7 @@
           "notify",
           "configured",
           "instruments",
+          "unknownInstruments",
           "conditionId",
           "statuses"
         ],
@@ -7247,6 +7316,22 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WatchlistEntry": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "maxLength": 48,
+            "pattern": "^[A-Z0-9]+:[A-Z0-9.\\-]+$",
+            "title": "Instrumentid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "instrumentId"
+        ],
+        "title": "WatchlistEntry"
       },
       "WorkspaceResult": {
         "properties": {

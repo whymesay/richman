@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field, ValidationError, computed_field
 
 from .market import NEW_YORK
-from .models import SourceMeta, UtcDatetime
+from .models import ApiError, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .research import ResearchEngine, next_run
 from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for, current_mark_status
@@ -20,7 +20,7 @@ from .research_metrics import (
 from .research_models import (
     EvidenceItem, FinancialEvent, Input, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput,
     ReportSummary, ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest, SourceSettings, Thesis,
-    ThesisDraft, ThesisEdit, WorkspaceResult,
+    ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
 )
 from .research_sources import CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ResearchConflict
@@ -200,6 +200,18 @@ def settings(engine: Engine) -> SourceSettings:
 @router.post("/settings/model-test")
 async def test_model(engine: Engine) -> ModelDiagnostic:
     return await engine.test_model()
+
+
+@router.post("/settings/watchlist", responses={
+    404: {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."},
+    503: {"model": ApiError, "description": "Current daily bars unavailable (market_source_unavailable)."},
+})
+def add_watchlist_instrument(entry: WatchlistEntry, engine: Engine) -> SourceMeta:
+    _instrument(engine, entry.instrumentId)
+    source = engine.follow_instrument(entry.instrumentId)
+    if source is None:
+        raise HTTPException(503, "market_source_unavailable")
+    return source
 
 
 class MacroView(BaseModel):

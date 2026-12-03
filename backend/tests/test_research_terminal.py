@@ -928,6 +928,31 @@ class ResearchTerminalTest(TestCase):
             self.assertGreater(backtest["sampleCount"], 0)
             self.assertTrue(all(row["signalDate"] < row["entryDate"] < row["endDate"] for row in backtest["samples"]))
 
+    def test_refresh_status_tracks_latest_report_in_scope_and_ignores_failed_runs(self):
+        app = self.make_app()
+        store = app.state.research.store
+        with TestClient(app) as client:
+            self.assertEqual(client.get(f"{ROOT}/status").json(), {"reportId": None})
+            self.assertEqual(client.get(f"{ROOT}/status?period=unknown").status_code, 422)
+
+            ids = {}
+            for period in ("close", "intraday", "close"):
+                response = client.post(f"{ROOT}/run", json={"period": period})
+                self.assertEqual(response.status_code, 201, response.text)
+                ids[period] = response.json()["id"]
+                self.assertEqual(client.get(f"{ROOT}/status").json(), {"reportId": ids[period]})
+
+            failed = store.claim("close", NOW, None, None)
+            store.finish(failed, NOW + timedelta(minutes=1), status="failed", reason="research_failed")
+            runs = client.get(f"{ROOT}/runs").json()
+            self.assertEqual((runs[0]["id"], runs[0]["status"]), (failed.id, "failed"))
+            self.assertEqual(runs[1]["id"], ids["close"])
+            self.assertEqual(client.get(f"{ROOT}/status").json(), {"reportId": ids["close"]})
+            for period, report_id in ids.items():
+                self.assertEqual(client.get(f"{ROOT}/status", params={"period": period}).json(), {"reportId": report_id})
+                self.assertEqual(client.get(f"{ROOT}/overview", params={"period": period}).json()["id"], report_id)
+            self.assertEqual(client.get(f"{ROOT}/status?period=weekly").json(), {"reportId": None})
+
     def test_overview_portfolio_and_history_show_same_close_across_holiday_and_next_open(self):
         qqq = "XNAS:QQQ"
         close_at = datetime(2026, 11, 25, 21, tzinfo=UTC)

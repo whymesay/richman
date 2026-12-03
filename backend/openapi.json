@@ -325,6 +325,61 @@
         }
       }
     },
+    "/api/v1/research/status": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Research Status",
+        "operationId": "research_status_api_v1_research_status_get",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "premarket",
+                    "intraday",
+                    "close",
+                    "weekly"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/overview": {
       "get": {
         "tags": [
@@ -6280,6 +6335,26 @@
           "reading"
         ],
         "title": "ResearchReport"
+      },
+      "ResearchStatus": {
+        "properties": {
+          "reportId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reportId"
+        ],
+        "title": "ResearchStatus"
       },
       "ReturnCorrelation": {
         "properties": {

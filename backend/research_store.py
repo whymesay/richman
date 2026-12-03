@@ -6,7 +6,7 @@ from hashlib import sha256
 from json import dumps
 from pathlib import Path
 from threading import Lock
-from typing import TypeVar
+from typing import Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -26,11 +26,13 @@ CREATE TABLE IF NOT EXISTS research_run (
     id TEXT PRIMARY KEY, task_id TEXT, started TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS active_research ON research_run(status, started);
+CREATE INDEX IF NOT EXISTS research_run_started ON research_run(started);
 CREATE TABLE IF NOT EXISTS research_report (
     id TEXT PRIMARY KEY REFERENCES research_run(id), period TEXT NOT NULL, created TEXT NOT NULL,
     data TEXT NOT NULL, sources TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS report_created ON research_report(created DESC);
+CREATE INDEX IF NOT EXISTS report_period_created ON research_report(period, created);
 CREATE TABLE IF NOT EXISTS research_delivery (
     signal_id TEXT NOT NULL, channel_id TEXT NOT NULL, report_id TEXT NOT NULL REFERENCES research_report(id),
     channel TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
@@ -106,6 +108,15 @@ def _row(row: sqlite3.Row | None, model: type[Model]) -> Model | None:
 
 def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
     return [model.model_validate_json(row[0]) for row in cursor]
+
+
+def _latest_report_row(
+    db: sqlite3.Connection, period: ResearchPeriod | None, column: Literal["id", "data"],
+) -> sqlite3.Row | None:
+    scope, params = ("", ()) if period is None else ("WHERE period = ?", (period,))
+    return db.execute(f"""
+        SELECT {column} FROM research_report {scope} ORDER BY created DESC, rowid DESC LIMIT 1
+    """, params).fetchone()
 
 
 def _archive_evidence(db: sqlite3.Connection, items: list[EvidenceItem]) -> None:
@@ -345,9 +356,12 @@ class ResearchStore:
                     SELECT r.data FROM research_report r JOIN research_run u ON u.id = r.id
                     WHERE u.task_id = ? ORDER BY r.created DESC LIMIT 1
                 """, (task_id,)).fetchone(), ResearchReport)
-            return _row(db.execute("""
-                SELECT data FROM research_report WHERE (? IS NULL OR period = ?) ORDER BY created DESC LIMIT 1
-            """, (period, period)).fetchone(), ResearchReport)
+            return _row(_latest_report_row(db, period, "data"), ResearchReport)
+
+    def latest_report_id(self, period: ResearchPeriod | None = None) -> str | None:
+        with self.connect() as db:
+            row = _latest_report_row(db, period, "id")
+            return row[0] if row else None
 
     def probability_observation(self, series: str, mark_id: str) -> MarketMark | None:
         with self.connect() as db:
@@ -397,7 +411,7 @@ class ResearchStore:
     def runs(self, limit: int = 30) -> list[RunRecord]:
         with self.connect() as db:
             db.execute("BEGIN")
-            runs = _rows(db.execute("SELECT data FROM research_run ORDER BY started DESC LIMIT ?", (limit,)), RunRecord)
+            runs = _rows(db.execute("SELECT data FROM research_run ORDER BY started DESC, rowid DESC LIMIT ?", (limit,)), RunRecord)
             if not runs:
                 return runs
             by_id = {run.id: run for run in runs}

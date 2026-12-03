@@ -52,6 +52,15 @@ def _evidence(engine: ResearchEngine, ids: list[str]) -> None:
         raise HTTPException(422, "unknown_research_evidence")
 
 
+class ResearchStatus(BaseModel):
+    reportId: str | None
+
+
+@router.get("/status")
+def research_status(engine: Engine, period: ResearchPeriod | None = None) -> ResearchStatus:
+    return ResearchStatus(reportId=engine.store.latest_report_id(period))
+
+
 @router.get("/overview")
 def overview(engine: Engine, period: ResearchPeriod | None = None) -> ResearchReport | None:
     report = engine.store.latest(period)

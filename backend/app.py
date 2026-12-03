@@ -1,4 +1,6 @@
 from collections.abc import Callable
+from contextlib import asynccontextmanager
+from os import getenv
 from typing import Any
 
 from apprise import Apprise
@@ -7,7 +9,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
 
 from .aihot import AIHotNews
-from .alpaca_stocks import us_equity_provider_from_env
+from .alpaca_stocks import AlpacaUsEquityProvider, us_equity_provider_from_env
 from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
 from .crypto import CryptoMarketProvider
 from .demo import DemoUsEquityProvider, demo_brief
@@ -15,6 +17,9 @@ from .market import MarketDataProvider, overview_for
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, Overview
 from .notifications import brief_notifier_from_env, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
+from .research import ResearchEngine, research_database_path
+from .research_api import router as research_router
+from .research_store import ResearchStore
 
 
 BriefInterpreter = Callable[[Overview], BriefContent | dict[str, Any]]
@@ -27,9 +32,19 @@ def create_app(
     *,
     crypto_provider: MarketDataProvider | None = None,
     brief_notifier: Apprise | None = None,
+    research_store: ResearchStore | None = None,
+    research_automatic: bool = False,
 ) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            async with prediction_lifespan(app), app.state.research.schedule(app.state.prediction_markets):
+                yield
+        finally:
+            app.state.research.store.close()
+
     app = FastAPI(
-        lifespan=prediction_lifespan,
+        lifespan=lifespan,
         title="Richman Research API",
         version="0.1.0",
         description="Local research API for US stocks, crypto and prediction markets with optional OpenAI brief generation.",
@@ -104,7 +119,12 @@ def create_app(
         news = article.news
         return f"{news.title}\n{news.publisher} · {news.publishedAt.isoformat()}\n\n{article.body}\n"
 
+    intraday = market_provider.intraday_price if isinstance(market_provider, AlpacaUsEquityProvider) else None
+    app.state.research = ResearchEngine(research_store or ResearchStore(),
+                                        {item.id: item for item, _ in instruments.values()},
+                                        current_overview, automatic=research_automatic, intraday=intraday)
     app.include_router(prediction_router)
+    app.include_router(research_router)
     return app
 
 
@@ -112,4 +132,6 @@ app = create_app(
     provider=us_equity_provider_from_env(),
     crypto_provider=CryptoMarketProvider.from_env(),
     brief_notifier=brief_notifier_from_env(),
+    research_store=ResearchStore(research_database_path()),
+    research_automatic=getenv("RICHMAN_RESEARCH_AUTO", "1") == "1",
 )

@@ -1,0 +1,440 @@
+import re
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
+from hashlib import sha256
+from statistics import correlation
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+
+from .market import NEW_YORK, IntradayPrice
+from .models import Overview
+from .polymarket import PredictionDetail
+from .research_models import (
+    Analogue, Change, Claim, EvidenceItem, FinancialEvent, MarketMark, Nature, Reading, Relationship,
+    ResearchPeriod, Signal, Thesis, ThesisReview,
+)
+from .research_sources import SourceBatch
+
+
+INDEX_ID = "XNAS:QQQ"
+BENCHMARK_ID = "ARCX:SPY"
+SECTOR_ID = "XNAS:SOXX"
+BOND_ID = "XNAS:TLT"
+BTC_ID = "CRYPTO:BTC-USD"
+ETH_ID = "CRYPTO:ETH-USD"
+DEFAULT_ASSETS = (INDEX_ID, BTC_ID, SECTOR_ID, ETH_ID, BENCHMARK_ID, BOND_ID, "XNAS:MU", "XNAS:WDC")
+TOPICS = {
+    "半导体": ("半导体", "芯片", "semiconductor", "nvidia", "micron", "hbm", "nand", "dram", "ddr5"),
+    "存储": ("存储", "memory", "micron", "hbm", "nand", "dram", "ddr5"),
+    "利率": ("利率", "降息", "美联储", "fed", "rate cut", "fomc", "treasury"),
+    "通胀与就业": ("通胀", "就业", "inflation", "employment", "payroll", "cpi"),
+    "加密货币": ("bitcoin", "ethereum", "比特币", "以太坊", "crypto", "funding rate"),
+    "财报与公告": ("10-k", "10-q", "8-k", "财报", "earnings", "guidance"),
+}
+MACRO_NAMES = {"CPIAUCSL": "美国 CPI（季调）", "UNRATE": "美国失业率", "DGS10": "美国 10 年期国债收益率", "DTWEXBGS": "广义美元指数"}
+
+
+def key(*parts: object) -> str:
+    return sha256("\x1f".join(map(str, parts)).encode()).hexdigest()
+
+
+def assets_for(title: str, candidates: dict[str, str]) -> list[str]:
+    aliases = {INDEX_ID: ("纳斯达克", "纳指", "nasdaq 100"), BTC_ID: ("BTC", "Bitcoin", "比特币"),
+               ETH_ID: ("ETH", "Ethereum", "以太坊"), SECTOR_ID: ("半导体", "semiconductors"),
+               BOND_ID: ("美债", "国债 ETF"), "XNAS:MU": ("美光", "存储板块"), "XNAS:WDC": ("西部数据", "存储板块")}
+    return [instrument for instrument, name in candidates.items()
+            if any(_mentions(title, term) for term in (name, instrument.split(":", 1)[-1], *aliases.get(instrument, ())))]
+
+
+def _mentions(text: str, term: str) -> bool:
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(term.lower())}(?![a-z0-9])", text.lower()))
+
+
+def _canonical_url(url: str) -> str:
+    parts = urlsplit(url)
+    query = sorted((name, value) for name, value in parse_qsl(parts.query, keep_blank_values=True)
+                   if not name.lower().startswith("utm_") and name.lower() not in {"gclid", "fbclid"})
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"), urlencode(query), ""))
+
+
+def _news_evidence(overview: Overview, now: datetime) -> list[EvidenceItem]:
+    return [EvidenceItem(
+        id=key("article", _canonical_url(str(article.url)), article.publishedAt, article.title,
+               overview.newsMeta.source == "demo"), kind="news",
+        title=article.title[:350], source=overview.newsMeta.source, publishedAt=article.publishedAt,
+        observedAt=overview.newsMeta.fetchedAt or now, url=str(article.url), instruments=[overview.instrument.id],
+        detail=article.publisher[:150], nature="report",
+    ) for article in overview.news if article.publishedAt <= now]
+
+
+def collect_news(snapshots: dict[str, Overview], batch: SourceBatch, now: datetime) -> list[EvidenceItem]:
+    news = {}
+    for overview in snapshots.values():
+        for article in _news_evidence(overview, now):
+            previous = news.get(article.id)
+            if previous is not None:
+                article.instruments = sorted(set(previous.instruments + article.instruments))
+            news[article.id] = article
+    for document in batch.documents:
+        if document.publishedAt > now:
+            continue
+        doc_id = key("article", _canonical_url(str(document.url)), document.publishedAt, document.title, False)
+        previous = news.get(doc_id)
+        news[doc_id] = EvidenceItem(
+            id=doc_id, kind="news", title=document.title, source=document.source, url=str(document.url),
+            publishedAt=document.publishedAt, observedAt=now, nature=document.kind, detail=document.publisher,
+            instruments=sorted(set(document.instruments + (previous.instruments if previous else []))),
+        )
+    return sorted(news.values(), key=lambda article: article.publishedAt or now, reverse=True)
+
+
+def _title_key(title: str) -> str:
+    return re.sub(r"[^\w㐀-鿿]+", "", title.casefold())[:320]
+
+
+def event_groups(
+    news: list[EvidenceItem], existing: list[FinancialEvent], theses: list[Thesis], names: dict[str, str], now: datetime,
+) -> list[FinancialEvent]:
+    cache = {event.id: event for event in existing}
+    for article in news:
+        if article.publishedAt is None:
+            continue
+        title = _title_key(article.title)
+        if not title:
+            continue
+        link = _canonical_url(article.url) if article.url else None
+        similar = next((event for event in cache.values()
+                        if (event.evidence[0].source == "demo") == (article.source == "demo")
+                        and abs((event.publishedAt - article.publishedAt).total_seconds()) <= 3 * 86400
+                        and (_title_key(event.title) == title
+                             or link and any(item.url and _canonical_url(item.url) == link for item in event.evidence)
+                             or len(title) >= 26 and SequenceMatcher(None, _title_key(event.title), title, autojunk=False).ratio() >= 0.91)), None)
+        event_id = similar.id if similar else key("event", title, article.publishedAt.date(), article.source == "demo")
+        previous = {item.id: item for item in similar.evidence} if similar else {}
+        if (archived := previous.get(article.id)) is not None:
+            article = article.model_copy(update={"observedAt": archived.observedAt,
+                "instruments": sorted(set(article.instruments + archived.instruments))})
+        previous[article.id] = article
+        # 同一原文由多个源转报时只保留一条，优先保留明确的官方来源。
+        by_link = {}
+        ranking = {"official": 0, "report": 1, "rumor": 2, None: 3}
+        for item in sorted(previous.values(), key=lambda entry: ranking[entry.nature]):
+            link = _canonical_url(item.url) if item.url else item.id
+            if link in by_link:
+                merged = by_link[link]
+                by_link[link] = merged.model_copy(update={"instruments": sorted(set(merged.instruments + item.instruments))})
+            else:
+                by_link[link] = item
+        evidence = list(by_link.values())[:12]
+        instruments = sorted({instrument for source in evidence for instrument in source.instruments}
+                             | set(assets_for(article.title, names)))
+        topics = [topic for topic, terms in TOPICS.items() if any(_mentions(item.title, term) for item in evidence for term in terms)]
+        thesis_ids = [thesis.id for thesis in theses if set(thesis.instruments).intersection(instruments) or any(
+            _mentions(entry.title, term) for term in thesis.keywords for entry in evidence)]
+        leading = evidence[0]
+        nature: Nature = leading.nature or "report"
+        cache[event_id] = FinancialEvent(
+            id=event_id, title=leading.title, firstSeenAt=similar.firstSeenAt if similar else now, lastSeenAt=now,
+            publishedAt=max(item.publishedAt or now for item in evidence), nature=nature,
+            evidence=evidence, instruments=instruments, topics=topics, thesisIds=thesis_ids,
+            horizon="待核对", reasoning="按标题、原文来源和标的整理，影响方向待核实。",
+            counterpoint="多篇报道可能引用同一消息源。",
+            expectation="需要公告前的市场预期或可比较的价格反应。",
+            nextCheck="核对最早披露和官方原文，再检查发布时间前后标的与基准的变动。",
+        )
+    return sorted((event for event in cache.values() if event.lastSeenAt == now), key=lambda event: event.publishedAt, reverse=True)
+
+
+def price_marks(snapshots: dict[str, Overview], period: ResearchPeriod, now: datetime) -> tuple[list[MarketMark], list[EvidenceItem]]:
+    marks, evidence = [], []
+    for overview in snapshots.values():
+        if not overview.bars:
+            continue
+        instrument = overview.instrument
+        bar = overview.bars[-1]
+        last = overview.indicators[-1]
+        movement = last.dayChangePct
+        if period == "weekly":
+            week_start = bar.sessionDate - timedelta(days=bar.sessionDate.weekday())
+            before = next((past for past in reversed(overview.bars) if past.sessionDate < week_start), None)
+            movement = (bar.close / before.close - 1) * 100 if before and week_start - before.sessionDate <= timedelta(days=7) else None
+        meta = overview.marketMeta
+        unit = instrument.quote or instrument.currency
+        readout = f"{instrument.symbol} 已收盘日线。"
+        if movement is not None:
+            readout += f"{'本周累计' if period == 'weekly' else '单日'}变动 {movement:+.2f}%。"
+        if last.relativeVolume20 is not None:
+            readout += f"成交量为此前 20 日均量的 {last.relativeVolume20:.2f} 倍。"
+        route = "crypto" if instrument.assetClass == "crypto" else "stocks"
+        item = EvidenceItem(
+            id=key("price", instrument.id, meta.source, bar.model_dump_json(), movement, last.relativeVolume20, period == "weekly"),
+            kind="price", title=f"{instrument.symbol} 收盘价",
+            source=meta.source, eventDate=bar.sessionDate, observedAt=meta.fetchedAt or now,
+            url=f"/{route}/{quote(instrument.id, safe='')}", instruments=[instrument.id], value=bar.close, unit=unit, detail=readout,
+        )
+        evidence.append(item)
+        marks.append(MarketMark(id=instrument.id, name=instrument.symbol, category=instrument.assetClass,
+                                value=bar.close, unit=unit, move=movement, moveUnit="percent", date=bar.sessionDate,
+                                asOf=meta.through, source=meta.source, status=meta.status, evidenceId=item.id))
+    return marks, evidence
+
+
+def intraday_marks(
+    snapshots: dict[str, Overview], load: Callable[[str], IntradayPrice | None],
+) -> tuple[list[MarketMark], list[EvidenceItem]]:
+    marks, evidence = [], []
+    for asset, snapshot in snapshots.items():
+        meta = snapshot.marketMeta
+        if snapshot.instrument.assetClass != "equity" or meta.source != "alpaca" or meta.status != "fresh" or not snapshot.bars:
+            continue
+        quote = load(asset)
+        if quote is None:
+            continue
+        session = quote.through.astimezone(NEW_YORK).date()
+        baseline = snapshot.bars[-1]
+        if baseline.sessionDate >= session:
+            continue
+        move = (quote.price / baseline.close - 1) * 100
+        title = f"{snapshot.instrument.symbol} 盘中（延迟）"
+        unit = snapshot.instrument.currency
+        item = EvidenceItem(
+            id=key("intraday", asset, quote.through, quote.price, baseline.sessionDate, baseline.close),
+            kind="price", title=title, source=meta.source, eventDate=session, observedAt=quote.through,
+            instruments=[asset], value=quote.price, unit=unit,
+            detail=f"常规交易时段已完成的 SIP 分钟线，较前一交易日收盘 {baseline.close:g} 变动 {move:+.2f}%。",
+        )
+        evidence.append(item)
+        marks.append(MarketMark(id=f"{asset}:intraday", name=title, category="equity", value=quote.price, unit=unit,
+                                move=move, moveUnit="percent", asOf=quote.through, date=session, source=meta.source,
+                                status="fresh", evidenceId=item.id, quality="delayed"))
+    return marks, evidence
+
+
+def macro_marks(batch: SourceBatch, now: datetime) -> tuple[list[MarketMark], list[EvidenceItem]]:
+    marks, evidence = [], []
+    statuses = {status.source: status for status in batch.statuses}
+    for series in batch.macro:
+        if not series.observations:
+            continue
+        newest = series.observations[-1]
+        movement = newest.value - series.observations[-2].value if len(series.observations) > 1 else None
+        source = f"fred:{series.id}"
+        state = statuses.get(source)
+        unit = "%" if series.unit == "Percent" else "指数点"
+        name = MACRO_NAMES.get(series.id, series.title)
+        item = EvidenceItem(
+            id=key("macro", series.id, newest.date, newest.vintageDate, newest.value), kind="macro", title=name,
+            source=source, eventDate=newest.date, observedAt=state.fetchedAt if state else now, url=str(series.url),
+            value=newest.value, unit=unit, detail=f"ALFRED 查询版本 {newest.vintageDate.isoformat()}。",
+        )
+        evidence.append(item)
+        marks.append(MarketMark(id=series.id, name=name, category="macro", value=newest.value, unit=unit,
+                                move=movement, moveUnit="pp" if unit == "%" else "points", date=newest.date,
+                                asOf=None, source=source, status=state.status if state else "fresh", evidenceId=item.id))
+    return marks, evidence
+
+
+def probability_mark(detail: PredictionDetail, outcome: str, now: datetime) -> tuple[MarketMark, EvidenceItem] | None:
+    selected = next((row for row in detail.outcomes if row.label.casefold() == outcome.casefold()), None)
+    if selected is None or selected.impliedProbability is None or selected.asOf is None:
+        return None
+    stamp = selected.bookAt if selected.method == "midpoint" and selected.bookAt else selected.asOf
+    age = now - stamp
+    current = -timedelta(seconds=10) <= age <= timedelta(minutes=2)
+    spread = selected.spread
+    depth = selected.bidSize is not None and selected.askSize is not None and min(selected.bidSize, selected.askSize) > 0
+    usable_book = detail.source == "demo" or selected.bookAt is not None and depth
+    quality = "midpoint" if usable_book and current and selected.method == "midpoint" and spread is not None and spread <= 0.10 else "indicative"
+    name = f"{detail.question[:130]} · {selected.label}"
+    value = selected.impliedProbability * 100
+    liquidity = f"盘口价差 {spread * 100:.1f} 个百分点" if spread is not None else "盘口价差未知"
+    if depth:
+        liquidity += f"，最优买 / 卖档 {selected.bidSize:,.0f} / {selected.askSize:,.0f} 份"
+    elif detail.source != "demo":
+        liquidity += "，盘口深度未确认"
+    rule = (detail.rulesText or "判定规则暂不可用")[:380]
+    item = EvidenceItem(
+        id=key("probability", detail.conditionId, detail.source, selected.label, stamp, value, quality),
+        kind="probability", title=name, source=detail.source, observedAt=stamp, value=value, unit="%",
+        url=f"/prediction-markets/{detail.conditionId}",
+        detail=f"{liquidity}。{'盘口中点' if selected.method == 'midpoint' else '最近成交价'}。判定规则：{rule}",
+    )
+    return MarketMark(id=f"{detail.conditionId}:{selected.label}", name=name, category="probability", value=value, unit="%",
+                      move=None, moveUnit="pp", asOf=stamp, source=detail.source,
+                      status="fresh" if current else "stale", evidenceId=item.id, liquidity=liquidity, quality=quality), item
+
+
+def compare(marks: list[MarketMark], previous: list[MarketMark]) -> list[Change]:
+    changes = []
+    by_id = {mark.id: mark for mark in previous}
+    for mark in marks:
+        old = by_id.get(mark.id)
+        if (old is None or old.evidenceId == mark.evidenceId or old.source != mark.source or old.unit != mark.unit
+                or old.status != "fresh" or mark.status != "fresh" or old.value == mark.value):
+            continue
+        if mark.category == "probability" and (mark.quality != "midpoint" or old.quality != "midpoint"):
+            continue
+        if (mark.category == "probability" or mark.quality == "delayed") and (
+            old.asOf is None or mark.asOf is None or old.asOf >= mark.asOf
+        ):
+            continue
+        unit = mark.moveUnit
+        if unit == "percent" and old.value == 0:
+            continue
+        delta = (mark.value / old.value - 1) * 100 if unit == "percent" else mark.value - old.value
+        changes.append(Change(id=mark.id, name=mark.name, delta=delta, unit=unit, previousValue=old.value,
+                              previousEvidenceId=old.evidenceId, evidenceId=mark.evidenceId))
+    return changes
+
+
+def _aligned_returns(snapshots: dict[str, Overview]) -> dict[str, dict[date, float]]:
+    return {instrument: {row.sessionDate: row.dayChangePct for row in snapshot.indicators if row.dayChangePct is not None}
+            for instrument, snapshot in snapshots.items() if snapshot.marketMeta.status == "fresh"}
+
+
+def relationships(
+    snapshots: dict[str, Overview], *, window_days: int | None = None, offset_days: int = 0,
+) -> tuple[list[Relationship], list[Analogue]]:
+    changes = _aligned_returns(snapshots)
+    results = []
+    for left, right in ((INDEX_ID, BTC_ID), (INDEX_ID, ETH_ID), (INDEX_ID, SECTOR_ID),
+                        (INDEX_ID, BOND_ID), (BTC_ID, BOND_ID), (BTC_ID, ETH_ID)):
+        if left not in changes or right not in changes or (snapshots[left].marketMeta.source == "demo") != (snapshots[right].marketMeta.source == "demo"):
+            continue
+        dates = sorted(changes[left].keys() & changes[right].keys())
+        window = "最近 30 个共同交易日期"
+        if dates and window_days is not None:
+            cutoff = dates[-1] - timedelta(days=offset_days)
+            floor = cutoff - timedelta(days=window_days)
+            dates = [day for day in dates if floor < day <= cutoff]
+            window = f"{window_days} 个自然日"
+        else:
+            dates = dates[-30:]
+        result = None
+        if len(dates) >= 5:
+            left_values = [changes[left][day] for day in dates]
+            right_values = [changes[right][day] for day in dates]
+            if len(set(left_values)) > 1 and len(set(right_values)) > 1:
+                result = correlation(left_values, right_values)
+        results.append(Relationship(left=left, right=right, observations=len(dates), correlation=result,
+                                    window=window, asOf=dates[-1] if dates else None))
+    assets = [asset for asset in (INDEX_ID, BTC_ID, SECTOR_ID) if asset in changes]
+    if len(assets) < 2 or len({snapshots[asset].marketMeta.source == "demo" for asset in assets}) > 1:
+        return results, []
+    days = sorted(set.intersection(*(set(changes[asset]) for asset in assets)))
+    if not days:
+        return results, []
+    current = [changes[asset][days[-1]] for asset in assets]
+    past = []
+    for day in days[:-1][-120:]:
+        moves = [changes[asset][day] for asset in assets]
+        if all(move * baseline > 0 for move, baseline in zip(moves, current, strict=True)):
+            distance = sum(abs(move - baseline) for move, baseline in zip(moves, current, strict=True))
+            past.append(Analogue(date=day, assets=assets, moves=moves, similarity=1 / (1 + distance)))
+    return results, sorted(past, key=lambda item: item.similarity, reverse=True)[:3]
+
+
+def find_signals(
+    marks: list[MarketMark], changes: list[Change], snapshots: dict[str, Overview], theses: list[ThesisReview],
+    threshold: float = 8,
+) -> list[Signal]:
+    signals = []
+    by_id = {mark.id: mark for mark in marks if mark.status == "fresh"}
+    for mark in by_id.values():
+        if mark.quality == "delayed" and mark.move is not None and abs(mark.move) >= 3:
+            instrument = mark.id.removesuffix(":intraday")
+            signals.append(Signal(id=key("intraday_signal", instrument, mark.date, mark.move > 0), kind="price",
+                                  title=f"{snapshots[instrument].instrument.symbol} 盘中异动",
+                                  detail=f"延迟分钟线较前收盘变动 {mark.move:+.2f}%，达到 3% 筛选阈值。",
+                                  instruments=[instrument], evidenceIds=[mark.evidenceId]))
+    for instrument, snapshot in snapshots.items():
+        if instrument not in by_id or not snapshot.indicators:
+            continue
+        mark, last = by_id[instrument], snapshot.indicators[-1]
+        if last.dayChangePct is not None and abs(last.dayChangePct) >= 3:
+            signals.append(Signal(id=key("price_signal", mark.evidenceId), kind="price", title=f"{mark.name} 单日波动",
+                                  detail=f"已收盘日线变动 {last.dayChangePct:+.2f}%，达到 3% 筛选阈值。",
+                                  instruments=[instrument], evidenceIds=[mark.evidenceId]))
+        if last.relativeVolume20 is not None and last.relativeVolume20 >= 2:
+            signals.append(Signal(id=key("volume_signal", mark.evidenceId), kind="volume", title=f"{mark.name} 放量",
+                                  detail=f"成交量达到此前 20 日均量的 {last.relativeVolume20:.2f} 倍。",
+                                  instruments=[instrument], evidenceIds=[mark.evidenceId]))
+    for left_id, right_id, kind in ((SECTOR_ID, INDEX_ID, "relative"), (BTC_ID, INDEX_ID, "divergence"),
+                                    (BOND_ID, INDEX_ID, "divergence"), (BTC_ID, BOND_ID, "divergence")):
+        left, right = by_id.get(left_id), by_id.get(right_id)
+        if (left is None or right is None or left.move is None or right.move is None or left.date != right.date
+                or (left.source == "demo") != (right.source == "demo")):
+            continue
+        gap = left.move - right.move
+        if kind == "relative" and (abs(gap) >= 1 or left.move * right.move > 0 and min(abs(left.move), abs(right.move)) >= 1):
+            title = f"{left.name} 与 {right.name} 同步变动" if abs(gap) < 1 else f"{left.name} 相对 {right.name} 强弱变化"
+        elif kind == "divergence" and left.move * right.move < 0:
+            title = f"{left.name} 与 {right.name} 方向分化"
+        else:
+            continue
+        signals.append(Signal(id=key(kind, left.evidenceId, right.evidenceId), kind=kind, title=title,
+                              detail=f"两者同一日期变动相差 {gap:+.2f} 个百分点，需结合各自收盘时间。",
+                              instruments=[left_id, right_id], evidenceIds=[left.evidenceId, right.evidenceId]))
+    for change in changes:
+        mark = by_id.get(change.id)
+        if mark and mark.category == "probability" and abs(change.delta) >= threshold:
+            signals.append(Signal(id=key("probability_signal", change.evidenceId), kind="probability", title="预测市场隐含概率异动",
+                                  detail=f"{mark.name} 变动 {change.delta:+.2f} 个百分点。核对盘口、流动性与判定规则。",
+                                  instruments=[instrument for instrument in (INDEX_ID, SECTOR_ID, BTC_ID, ETH_ID) if instrument in by_id],
+                                  evidenceIds=[change.evidenceId, change.previousEvidenceId]))
+    for review in theses:
+        if review.evidenceIds:
+            signals.append(Signal(id=key("thesis", review.thesisId, *review.evidenceIds), kind="thesis", title=f"{review.title} 有待核对的新证据",
+                                  detail=review.conclusion, instruments=[], evidenceIds=review.evidenceIds[:8]))
+    return signals
+
+
+def review_theses(theses: list[Thesis], events: list[FinancialEvent], last_at: datetime | None) -> list[ThesisReview]:
+    reviews = []
+    for thesis in theses:
+        linked = [event for event in events if thesis.id in event.thesisIds]
+        new = [item for event in linked for item in event.evidence if last_at is None or item.observedAt and item.observedAt > last_at]
+        support = sum(item.stance == "support" for item in thesis.evidence)
+        oppose = sum(item.stance == "oppose" for item in thesis.evidence)
+        reviews.append(ThesisReview(
+            thesisId=thesis.id, title=thesis.title, revision=thesis.revision, eventIds=[event.id for event in linked[:12]],
+            evidenceIds=[item.id for item in new[:12]],
+            conclusion=f"已有 {support} 条支持证据、{oppose} 条反证。" + (f"新增 {len(new)} 条关联材料，保存的主题判断待复核。" if new else "本轮没有新增关联证据。"),
+            nextCheck=next((hypothesis.nextCheck for hypothesis in thesis.hypotheses if hypothesis.nextCheck), None),
+        ))
+    return reviews
+
+
+def rule_reading(marks: list[MarketMark], signals: list[Signal], events: list[FinancialEvent], period: ResearchPeriod) -> tuple[str, Reading]:
+    headline, label = "等待可比较的市场证据", "数据待补齐"
+    outcome, risks, checks = [], [], []
+    focus = [mark for mark in marks if mark.id in (INDEX_ID, BTC_ID) and mark.status == "fresh" and mark.move is not None]
+    if len(focus) == 2 and (focus[0].source == "demo") == (focus[1].source == "demo") and focus[0].date == focus[1].date:
+        moves = [mark.move for mark in focus]
+        if all(move > 0 for move in moves):
+            headline, label = "科技股与比特币同向上涨", "风险偏好回升待确认"
+        elif all(move < 0 for move in moves):
+            headline, label = "科技股与比特币同步承压", "风险偏好走弱待确认"
+        elif moves[0] * moves[1] < 0:
+            headline, label = "科技股与比特币走势分化", "分化"
+    elif focus:
+        headline, label = "已有部分已收盘行情", "等待跨市场确认"
+    if focus:
+        scope = "本周累计" if period == "weekly" else "最近收盘日"
+        outcome = [Claim(text=f"{scope}，{mark.name} {mark.move:+.2f}%（{mark.date}）。", evidenceIds=[mark.evidenceId]) for mark in focus]
+        risks.append(Claim(text="不同市场的交易日与收盘时间可能错位。价格方向与相关性无法确认共同驱动因素。",
+                           evidenceIds=[mark.evidenceId for mark in focus]))
+    for signal in signals[:2]:
+        outcome.append(Claim(text=f"{signal.title}。{signal.detail[:220]}", evidenceIds=signal.evidenceIds[:12]))
+    if events:
+        event = next((item for item in events if item.nature == "official"), events[0])
+        citing = [item.id for item in event.evidence[:3]]
+        if citing:
+            checks.append(Claim(text=f"核对「{event.title[:140]}」的原始披露和同期市场反应。", evidenceIds=citing))
+    probability = next((mark for mark in marks if mark.category == "probability"), None)
+    if probability:
+        checks.append(Claim(text="检查预测市场价差、成交深度、参与者结构与判定条件。报价所反映的隐含概率具有不确定性。",
+                            evidenceIds=[probability.evidenceId]))
+    if not checks and focus:
+        checks.append(Claim(text="比较下一个完整收盘时段的价格和成交量，核对走势是否延续。", evidenceIds=[mark.evidenceId for mark in focus]))
+    return label, Reading(headline=headline, summary=outcome, risks=risks, nextChecks=checks)

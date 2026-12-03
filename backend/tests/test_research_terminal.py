@@ -1,0 +1,257 @@
+import json
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import Mock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from backend.alpaca_stocks import AlpacaUsEquityProvider
+from backend.app import create_app
+from backend.crypto import CryptoMarketProvider
+from backend.polymarket import PredictionMarkets
+from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket
+from backend.research import ResearchConflict
+from backend.research_model import LocalResearchModel
+from backend.research_models import EvidenceItem, MonitorDraft
+from backend.models import SourceMeta
+from backend.research_sources import MacroPoint, SourceBatch, _FeedLocation, _fundamentals, _ics_releases, _series
+from backend.research_store import ResearchStore
+
+
+ROOT = "/api/v1/research"
+NOW = datetime(2026, 12, 2, 16, tzinfo=UTC)
+
+
+class ResearchTerminalTest(TestCase):
+    def setUp(self):
+        self.directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.database = Path(self.directory) / "research.sqlite3"
+
+    def make_app(self):
+        app = create_app(crypto_provider=CryptoMarketProvider.from_env(), research_store=ResearchStore(self.database))
+        app.state.research.now = lambda: NOW
+        return app
+
+    def test_reports_theses_and_citations_survive_restart(self):
+        with TestClient(self.make_app()) as client:
+            self.assertIsNone(client.get(f"{ROOT}/overview").json())
+            first = client.post(f"{ROOT}/run", json={"period": "premarket"})
+            self.assertEqual(first.status_code, 201)
+            report = first.json()
+            candidates = client.get(f"{ROOT}/events", params={"instrument": "XNAS:MU"}).json()
+            self.assertTrue(candidates)
+            source = candidates[0]["evidence"][0]
+            draft = {"title": "存储芯片周期", "instruments": ["XNAS:MU"], "keywords": ["供给"],
+                     "hypotheses": [{"text": "供给增速落后于需求", "nextCheck": "核对季度库存"}],
+                     "evidence": [{"evidenceId": source["id"], "stance": "oppose"}]}
+            created = client.post(f"{ROOT}/theses", json=draft)
+            self.assertEqual(created.status_code, 201)
+            thesis = created.json()
+            thesis_url = f"{ROOT}/theses/{thesis['id']}"
+            revision = {**draft, "revision": 1, "updateNote": "初步复核", "status": "challenged"}
+            self.assertEqual(client.put(thesis_url, json=revision).status_code, 200)
+            self.assertEqual(client.put(thesis_url, json=revision).status_code, 409)
+            self.assertEqual(client.post(f"{ROOT}/theses", json={**draft, "evidence": [{"evidenceId": "missing", "stance": "support"}]}).status_code, 422)
+            client.app.state.research.now = lambda: NOW + timedelta(hours=1)
+            next_report = client.post(f"{ROOT}/run", json={"period": "close"}).json()
+            self.assertEqual(next_report["previousId"], report["id"])
+            self.assertEqual(next_report["theses"][0]["revision"], 2)
+            for entry in next_report["reading"]["summary"]:
+                for ref in entry["evidenceIds"]:
+                    self.assertEqual(client.get(f"{ROOT}/evidence/{ref}").status_code, 200)
+        with TestClient(self.make_app()) as restarted:
+            self.assertEqual(restarted.get(f"{ROOT}/history/{report['id']}").json(), report)
+            self.assertEqual([row["revision"] for row in restarted.get(f"{thesis_url}/history").json()], [2, 1])
+            self.assertEqual(restarted.get(f"{ROOT}/overview", params={"period": "close"}).json()["id"], next_report["id"])
+            response = restarted.post(f"{ROOT}/workspace", json={"question": "近 30 天 BTC 与纳斯达克的相关性变化"})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(any("BTC-USD" in row["title"] for row in response.json()["tools"]))
+            with restarted.app.state.research.store.connect() as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_invalid_csv_is_atomic_and_samples_have_separate_portfolio(self):
+        with TestClient(self.make_app()) as client:
+            bad = {"csv": "instrumentId,quantity\nXNAS:AAPL,2\nXNAS:INVALID,3"}
+            self.assertEqual(client.post(f"{ROOT}/portfolio/import", json=bad).status_code, 422)
+            self.assertEqual(client.get(f"{ROOT}/portfolio").json()["positions"], [])
+            good = {"csv": "instrumentId,quantity,sector,leverage\nXNAS:MU,2,科技,2\nCRYPTO:BTC-USDT,0.1,加密货币,1"}
+            self.assertEqual(client.post(f"{ROOT}/portfolio/import", json=good).status_code, 200)
+            self.assertEqual(client.post(f"{ROOT}/run", json={}).status_code, 201)
+            report = client.get(f"{ROOT}/portfolio").json()["analysis"]
+            self.assertEqual(report["byCurrency"], {})
+            self.assertEqual(report["demoPositionCount"], 2)
+            self.assertEqual(set(report["demoByCurrency"]), {"USD", "USDT"})
+            self.assertIn("ratesUp", report["demoByCurrency"]["USD"]["scenarioImpacts"])
+            self.assertEqual(client.delete(f"{ROOT}/portfolio/positions/XNAS:MU").status_code, 204)
+            self.assertEqual(client.delete(f"{ROOT}/portfolio/positions/XNAS:MU").status_code, 404)
+
+    def test_forecast_freezes_baseline_and_price_replay_is_available(self):
+        with TestClient(self.make_app()) as client:
+            result = client.post(f"{ROOT}/lab/predictions", json={"instrumentId": "XNAS:MU", "horizon": 5,
+                                                                      "direction": "bullish", "probability": 0.65})
+            self.assertEqual(result.status_code, 201)
+            self.assertEqual(result.json()["prediction"]["baselineDate"], "2026-11-30")
+            self.assertEqual(result.json()["prediction"]["predictionType"], "direction")
+            self.assertEqual(result.json()["status"], "pending")
+            self.assertIsNone(result.json()["evaluation"])
+            lab = client.get(f"{ROOT}/lab").json()
+            self.assertEqual(lab["statistics"]["sampleCount"], 0)
+            self.assertEqual(lab["demoStatistics"]["sampleCount"], 1)
+            backtest = client.get(f"{ROOT}/lab/backtest", params={"instrument": "XNAS:MU", "lookback": 2}).json()
+            self.assertGreater(backtest["sampleCount"], 0)
+            self.assertTrue(all(row["signalDate"] < row["entryDate"] < row["endDate"] for row in backtest["samples"]))
+
+    def test_delayed_intraday_prices_and_prediction_evaluation_use_separate_bars(self):
+        instant = NOW
+        provider = AlpacaUsEquityProvider("sample-key", "sample-secret", clock=lambda: instant)
+        calls = []
+
+        def upstream(method, url, *, fields, **kwargs):
+            calls.append(fields.copy())
+            if fields["timeframe"] == "1Min":
+                bars = [{"t": "2026-12-02T15:43:00Z", "c": 104}, {"t": "2026-12-02T15:44:00Z", "c": 200}]
+            else:
+                bars = [{"t": f"2026-12-{day:02}T05:00:00Z", "o": close, "c": close,
+                         "l": close, "h": close, "v": 100}
+                        for day, close in ((1, 100), (2, 106), (3, 110), (4, 112), (7, 115)) if day <= instant.day]
+            return Mock(status=200, json=lambda: {"bars": {"QQQ": bars}, "next_page_token": None})
+
+        provider._http.request = upstream
+        with patch.dict("os.environ", {"RICHMAN_RESEARCH_INSTRUMENTS": "XNAS:QQQ"}):
+            app = create_app(provider=provider, research_store=ResearchStore(self.database))
+        app.state.research.now = lambda: instant
+        series = "CPIAUCSL"
+
+        def collect(now):
+            observation = MacroPoint(date=date(2026, 11, 1), value=320 if now.day < 3 else 321,
+                                     vintageDate=now.date() - timedelta(days=1))
+            return SourceBatch(macro=[_series(series, [observation])],
+                               statuses=[SourceMeta(source=f"fred:{series}", status="fresh", fetchedAt=now, through=None)])
+
+        app.state.research.sources = Mock(collect=collect)
+        with TestClient(app) as client:
+            prediction = client.post(f"{ROOT}/lab/predictions", json={"instrumentId": "XNAS:QQQ", "horizon": 1,
+                                                                      "direction": "bullish", "probability": 0.6})
+            self.assertEqual(prediction.status_code, 201)
+            intraday = client.post(f"{ROOT}/run", json={"period": "intraday"}).json()
+            marks = {item["id"]: item for item in intraday["marks"]}
+            mark = marks["XNAS:QQQ:intraday"]
+            self.assertEqual((marks["XNAS:QQQ"]["value"], mark["value"], mark["asOf"]), (100, 104, "2026-12-02T15:44:00Z"))
+            self.assertEqual(calls[-1]["end"], "2026-12-02T15:44:00+00:00")
+            self.assertTrue(any(mark["evidenceId"] in signal["evidenceIds"] for signal in intraday["signals"]))
+            self.assertEqual(client.get(f"{ROOT}/lab").json()["predictions"][0]["status"], "pending")
+
+            instant = datetime(2026, 12, 3, 22, tzinfo=UTC)
+            close = client.post(f"{ROOT}/run", json={"period": "close"}).json()
+            self.assertNotIn("XNAS:QQQ:intraday", {item["id"] for item in close["marks"]})
+            evaluated = client.get(f"{ROOT}/lab").json()["predictions"][0]
+            self.assertEqual(evaluated["status"], "evaluated")
+            self.assertEqual((evaluated["evaluation"]["entryClose"], evaluated["evaluation"]["endClose"]), (106, 110))
+            macro_query = {"instrument": "XNAS:QQQ", "series": series, "horizon": 1}
+            self.assertEqual(client.get(f"{ROOT}/lab/macro-study", params=macro_query).json()["sampleCount"], 0)
+
+            instant = datetime(2026, 12, 7, 22, tzinfo=UTC)
+            self.assertEqual(client.post(f"{ROOT}/run", json={"period": "close"}).status_code, 201)
+            replay = client.get(f"{ROOT}/lab/macro-study", params=macro_query).json()
+            self.assertEqual(replay["sampleCount"], 1)
+            sample = replay["samples"][0]
+            self.assertEqual((sample["availableAt"], sample["entryDate"], sample["endDate"]),
+                             ("2026-12-03T22:00:00Z", "2026-12-04", "2026-12-07"))
+            self.assertEqual(client.get(f"{ROOT}/evidence/{sample['evidenceId']}").json()["value"], 321)
+
+    def test_natural_language_create_and_persist_schedule(self):
+        with TestClient(self.make_app()) as client:
+            plan = client.post(f"{ROOT}/monitors/plan", json={"prompt": "每 2 小时跟踪 MU 的库存并提醒"}).json()
+            self.assertEqual((plan["trigger"], plan["intervalMinutes"], plan["notify"]), ("interval", 120, True))
+            created = client.post(f"{ROOT}/monitors", json=plan)
+            self.assertEqual(created.status_code, 201)
+            monitor = created.json()
+            self.assertEqual(datetime.fromisoformat(monitor["nextRunAt"]), NOW + timedelta(hours=2))
+            self.assertEqual(client.post(f"{ROOT}/monitors/{monitor['id']}/run").status_code, 201)
+            self.assertEqual(client.get(f"{ROOT}/runs").json()[0]["taskId"], monitor["id"])
+        with TestClient(self.make_app()) as restarted:
+            self.assertEqual(restarted.get(f"{ROOT}/monitors").json()[0]["id"], monitor["id"])
+
+
+class ResearchTriggerTest(IsolatedAsyncioTestCase):
+    async def test_probability_monitor_compares_two_persisted_observations(self):
+        class Source(DemoPolymarket):
+            midpoint = 0
+
+            async def book(self, condition_id, asset_id):
+                initial = await super().book(condition_id, asset_id)
+                return Book(initial.bid + self.midpoint, initial.ask + self.midpoint)
+
+        from decimal import Decimal
+
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True):
+            store = ResearchStore(Path(directory) / "test.db")
+            app = create_app(research_store=store)
+            engine = app.state.research
+            instant = NOW
+            engine.now = lambda: instant
+            source = Source()
+            source.midpoint = Decimal("0")
+            markets = PredictionMarkets(source, now=engine.now, elapsed=lambda: instant.timestamp())
+            monitor = store.save_monitor(MonitorDraft(name="观察市场", trigger="probability", conditionId=DEMO_OPEN, thresholdPp=8), instant)
+            running = store.claim("intraday", instant, None, None)
+            with self.assertRaises(ResearchConflict):
+                store.claim("intraday", instant, None, None)
+            store.finish(running, instant, status="skipped")
+            self.assertIsNone(await engine.run("intraday", markets, monitor, scheduled=True))
+            self.assertEqual(store.runs()[0].status, "skipped")
+            first = store.monitor(monitor.id)
+            instant = first.nextRunAt
+            source.midpoint = Decimal("0.15")
+            report = await engine.run("intraday", markets, first, scheduled=True)
+            self.assertIsNotNone(report)
+            signal = next(item for item in report.signals if item.kind == "probability")
+            self.assertAlmostEqual(next(mark.delta for mark in report.changes if mark.id.endswith(":Yes")), 15)
+            self.assertEqual(len(store.evidence(signal.evidenceIds)), 2)
+
+    async def test_local_model_rejects_unknown_model_citations(self):
+        source = EvidenceItem(id="price", kind="price", title="样例数据", source="demo", value=100)
+        tool = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+        seen = []
+
+        def respond(request):
+            data = json.loads(request.content)
+            seen.append(data)
+            payload = {"reading": {"headline": "观察", "summary": [{"text": "样例观测", "evidenceIds": [ref]}],
+                                   "risks": [], "nextChecks": []}, "events": []}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+        ref = "E1"
+        transport = httpx.MockTransport(respond)
+        factory = httpx.AsyncClient
+        with patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=transport, **kwargs)):
+            entry = await tool.read([source], "研究市场")
+            self.assertEqual(entry.reading.summary[0].evidenceIds, ["price"])
+            ref = "E404"
+            self.assertIsNone(await tool.read([source], "研究市场"))
+        self.assertTrue(all("tools" not in body and body["max_tokens"] == 1400 for body in seen))
+
+
+class CalendarAndFilingTest(TestCase):
+    def test_calendar_preserves_precise_and_date_only_entries(self):
+        feed = _FeedLocation.model_validate({"name": "IR", "url": "https://example.com/calendar.ics", "instruments": ["XNAS:MU"]})
+        body = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261203T210000Z\r\nSUMMARY:Earnings call\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:2\r\nDTSTART;VALUE=DATE:20261204\r\nSUMMARY:Reports\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        known, date_only = _ics_releases(body, feed, "calendar:1", NOW)
+        self.assertEqual(known.scheduledAt, datetime(2026, 12, 3, 21, tzinfo=UTC))
+        self.assertIsNone(date_only.scheduledAt)
+        self.assertEqual(known.instruments, ["XNAS:MU"])
+
+    def test_sec_facts_use_only_filings_available_as_of_cutoff(self):
+        original = {"start": "2026-07-01", "end": "2026-09-30", "filed": "2026-11-01", "form": "10-Q",
+                    "accn": "0001193125-26-000227", "val": 15}
+        amended = {**original, "filed": "2026-11-25", "form": "10-Q/A", "val": 25}
+        response = json.dumps({"units": {"USD": [original, amended]}}).encode()
+        past = _fundamentals(response, "NetIncomeLoss", "0000723125", date(2026, 11, 8))
+        later = _fundamentals(response, "NetIncomeLoss", "0000723125", date(2026, 11, 30))
+        self.assertEqual(past[0].value, 15)
+        self.assertEqual(later[0].value, 25)
+        self.assertIn("sec.gov/Archives/", str(past[0].url))

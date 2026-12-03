@@ -1,5 +1,6 @@
 from collections.abc import Callable, Sequence
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
+from math import isfinite
 from os import getenv
 from threading import Lock
 
@@ -8,7 +9,10 @@ from urllib3 import HTTPResponse, PoolManager, Timeout
 from urllib3.exceptions import HTTPError, InvalidHeader
 from urllib3.util import Retry
 
-from .market import HISTORY_SESSIONS, NEW_YORK, US_EQUITY_INSTRUMENTS, MarketData, MarketDataProvider, last_completed_equity_session
+from .market import (
+    HISTORY_SESSIONS, NEW_YORK, US_EQUITY_INSTRUMENTS, IntradayPrice, MarketData, MarketDataProvider,
+    last_completed_equity_session,
+)
 from .massive_stocks import MassiveUsEquityProvider
 from .models import DailyBar, Instrument, SourceMeta
 from .stock_cache import CachedFeed
@@ -58,7 +62,7 @@ class AlpacaUsEquityProvider:
         fields = {
             "symbols": symbol, "timeframe": "1Day", "feed": "sip", "adjustment": "split", "limit": "1000",
             "start": datetime.combine(dates[0], time.min, NEW_YORK).isoformat(),
-            # The prior session's close is outside the free SIP plan's 15-minute delay.
+            # 可读交易日的收盘时间已经越过免费 SIP 的 15 分钟延迟。
             "end": self._calendar.session_close(expected.isoformat()).isoformat(),
         }
         bars: dict[date, DailyBar] = {}
@@ -113,6 +117,43 @@ class AlpacaUsEquityProvider:
         if rows is not None and (cached is None or _coverage(rows) >= _coverage(cached.rows)):
             self._history[symbol] = CachedFeed(now, rows)
         return self._history.get(symbol)
+
+    def intraday_price(self, instrument_id: str) -> IntradayPrice | None:
+        """读取最近几根常规交易时段的 SIP 分钟线，预留一分钟的上游延迟余量。"""
+        symbol = self._instruments[instrument_id].symbol
+        now = self._clock().astimezone(UTC)
+        day = now.astimezone(NEW_YORK).date().isoformat()
+        if not self._calendar.is_session(day):
+            return None
+        opens = self._calendar.session_open(day).to_pydatetime()
+        closes = self._calendar.session_close(day).to_pydatetime()
+        end = min(closes, (now - timedelta(minutes=16)).replace(second=0, microsecond=0))
+        start = max(opens, end - timedelta(minutes=5))
+        if start >= end or now >= closes + timedelta(minutes=20):
+            return None
+
+        with self._lock:
+            if now.timestamp() < self._paused_until:
+                return None
+            try:
+                response = self._http.request("GET", BARS_URL, fields={
+                    "symbols": symbol, "timeframe": "1Min", "feed": "sip", "adjustment": "split", "limit": "10",
+                    "start": start.isoformat(), "end": end.isoformat(),
+                }, headers=self._headers, retries=False, redirect=False)
+                if response.status == 429:
+                    self._pause_for_limit(response)
+                if response.status != 200:
+                    return None
+                quotes = []
+                for row in (response.json()["bars"] or {}).get(symbol, []):
+                    stamp = datetime.fromisoformat(row["t"])
+                    close = float(row["c"])
+                    through = stamp + timedelta(minutes=1)
+                    if stamp.tzinfo and start <= stamp and through <= end and isfinite(close) and close > 0:
+                        quotes.append(IntradayPrice(through.astimezone(UTC), close))
+                return max(quotes, key=lambda quote: quote.through, default=None)
+            except (HTTPError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                return None
 
     def snapshot(self, instrument_id: str) -> MarketData:
         symbol = self._instruments[instrument_id].symbol

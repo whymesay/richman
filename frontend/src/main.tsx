@@ -1,8 +1,8 @@
-import { StrictMode, useEffect, useRef } from 'react';
+import { StrictMode, useEffect, useRef, useState } from 'react';
 import type { PropsWithChildren } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Link, NavLink, Outlet, createBrowserRouter, isRouteErrorResponse, redirect, useLocation, useNavigation,
+  Link, NavLink, Outlet, createBrowserRouter, isRouteErrorResponse, useLocation, useNavigation,
   useRevalidator, useRouteError,
 } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -11,10 +11,46 @@ import { marketListPath } from './prediction-markets/contract';
 import { MarketDetailPage } from './prediction-markets/MarketDetail';
 import { MarketListPage } from './prediction-markets/MarketList';
 import { loadInstruments, loadOverview } from './stocks/api';
-import { stocksPath } from './stocks/contract';
+import { cryptoPath, stocksPath } from './stocks/contract';
+import {
+  loadEvents, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview, loadPortfolio,
+  loadRadar, loadReport, loadSettings, loadTheses, readResearch,
+} from './research/api';
+import { ResearchRouteError } from './research/ui';
 import './styles.css';
+import './research/research.css';
 
 const stockPages = () => import('./stocks/StocksPage');
+const reportPages = () => import('./research/Overview');
+const researchPages = () => import('./research/ResearchPages');
+const personalPages = () => import('./research/PersonalPages');
+const navigationGroups = [
+  { title: '研究中心', items: [['市场总览', '/'], ['情报中心', '/intelligence'], ['机会雷达', '/radar'], ['投资主题', '/thesis']] },
+  { title: '市场数据', items: [['美股', stocksPath], ['加密货币', cryptoPath], ['Polymarket', marketListPath], ['宏观经济', '/macro']] },
+  { title: '个人研究', items: [['个人持仓', '/portfolio'], ['预测与回测', '/lab'], ['AI 研究工作台', '/workspace'], ['自动研究任务', '/agents'], ['研究历史', '/history']] },
+  { title: '系统', items: [['数据源管理', '/sources'], ['系统设置', '/settings']] },
+];
+const compactNavigation = '(max-width: 1100px)';
+
+function TerminalNavigation({ pathname }: { pathname: string }) {
+  const [open, setOpen] = useState(() => !window.matchMedia(compactNavigation).matches);
+  useEffect(() => {
+    const layout = window.matchMedia(compactNavigation);
+    const change = () => setOpen(!layout.matches);
+    layout.addEventListener('change', change);
+    return () => layout.removeEventListener('change', change);
+  }, []);
+  const active = navigationGroups.flatMap((group) => group.items).find(([, path]) => pathname === path || pathname.startsWith(`${path}/`));
+  return <details className="terminal-index" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>终端导航 {active && `· ${active[0]}`}</summary>
+    <nav className="terminal-index-nav" aria-label="终端导航">
+      {navigationGroups.map(({ title, items }) => <section className="terminal-nav-group" key={title}>
+        <h2>{title}</h2>{items.map(([label, path]) => <NavLink to={path} end={path === '/'} key={path}
+          onClick={() => { if (window.matchMedia(compactNavigation).matches) setOpen(false); }}>{label}</NavLink>)}
+      </section>)}
+    </nav>
+  </details>;
+}
 
 function TerminalLayout({ children }: PropsWithChildren) {
   const { pathname } = useLocation();
@@ -31,22 +67,22 @@ function TerminalLayout({ children }: PropsWithChildren) {
       <a className="skip-link" href="#main-content">跳到主要内容</a>
       <header className="terminal-bar">
         <div className="terminal-bar-inner">
-          <Link className="wordmark" to="/" aria-label="richman 首页">
-            richman<span className="wordmark-dot" aria-hidden="true">.</span>
-          </Link>
-          <nav className="terminal-nav" aria-label="终端导航">
-            <NavLink to={stocksPath}>行情</NavLink>
-            <NavLink to={marketListPath}>Polymarket</NavLink>
-          </nav>
+          <div className="terminal-brand">
+            <Link className="wordmark" to="/" aria-label="richman 首页">richman<span className="wordmark-dot" aria-hidden="true">.</span></Link>
+            <span className="terminal-subtitle">Personal Research Terminal</span>
+          </div>
           <span className="terminal-mode">只读终端</span>
         </div>
       </header>
-      <main className="workspace" id="main-content" ref={main} tabIndex={-1}>
-        {navigation.state === 'loading' && navigation.location.pathname !== pathname && (
-          <p className="navigation-progress" role="status">正在加载…</p>
-        )}
-        {children ?? <Outlet />}
-      </main>
+      <div className="terminal-shell">
+        <TerminalNavigation pathname={pathname} />
+        <main className="workspace" id="main-content" ref={main} tabIndex={-1}>
+          {navigation.state === 'loading' && navigation.location.pathname !== pathname && (
+            <p className="navigation-progress" role="status">正在加载…</p>
+          )}
+          {children ?? <Outlet />}
+        </main>
+      </div>
     </>
   );
 }
@@ -81,9 +117,23 @@ const router = createBrowserRouter([
     element: <TerminalLayout />,
     hydrateFallbackElement: <TerminalLayout><p className="empty-state route-state" role="status">正在加载…</p></TerminalLayout>,
     children: [
-      { index: true, loader: () => redirect(marketListPath) },
-      {
-        path: stocksPath,
+      { index: true, loader: loadResearchOverview, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).OverviewPage }) },
+      { path: '/intelligence', loader: loadEvents, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).IntelligencePage }) },
+      { path: '/radar', loader: loadRadar, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).RadarPage }) },
+      { path: '/thesis', loader: loadTheses, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).ThesisPage }) },
+      { path: '/macro', loader: loadMacro, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).MacroPage }) },
+      { path: '/portfolio', loader: loadPortfolio, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).PortfolioPage }) },
+      { path: '/lab', loader: loadLab, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).LabPage }) },
+      { path: '/workspace', errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).WorkspacePage }) },
+      { path: '/agents', loader: loadMonitors, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).AgentsPage }) },
+      { path: '/history', loader: loadHistory, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).HistoryPage }) },
+      { path: '/history/:reportId', loader: loadReport, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).ReportPage }) },
+      { path: '/history/evidence/:id', loader: ({ params, request }) => readResearch(`/evidence/${encodeURIComponent(params.id ?? '')}`, request),
+        errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).EvidencePage }) },
+      { path: '/sources', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SourcesPage }) },
+      { path: '/settings', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SettingsPage }) },
+      ...[stocksPath, cryptoPath].map((path) => ({
+        path,
         loader: loadInstruments,
         lazy: async () => {
           const { StockLayout, StockRouteError } = await stockPages();
@@ -100,7 +150,7 @@ const router = createBrowserRouter([
             },
           },
         ],
-      },
+      })),
       {
         path: marketListPath,
         loader: loadMarketList,

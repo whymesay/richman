@@ -1,0 +1,275 @@
+from datetime import date as Date
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints
+
+from .models import SourceMeta, UtcDatetime
+from .polymarket import CONDITION_ID
+from .research_sources import CalendarRelease, MacroSeries
+
+
+ResearchPeriod = Literal["premarket", "intraday", "close", "weekly"]
+Trigger = Literal["interval", "premarket", "close", "weekly", "probability", "signal"]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+InstrumentId = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]+:[A-Z0-9.\-]+$", max_length=48)]
+ConditionId = Annotated[str, StringConstraints(pattern=CONDITION_ID, to_lower=True)]
+Nature = Literal["official", "report", "rumor"]
+ThesisStatus = Literal["watch", "supported", "challenged", "invalidated"]
+Stance = Literal["support", "oppose", "unclassified"]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class EvidenceItem(BaseModel):
+    id: str
+    kind: Literal["price", "news", "macro", "probability", "derivative"]
+    title: str
+    source: str
+    publishedAt: UtcDatetime | None = None
+    observedAt: UtcDatetime | None = None
+    eventDate: Date | None = None
+    url: str | None = None
+    instruments: list[str] = Field(default_factory=list)
+    value: FiniteFloat | None = None
+    unit: str | None = None
+    detail: str | None = None
+    nature: Nature | None = None
+
+
+class MarketMark(BaseModel):
+    id: str
+    name: str
+    category: Literal["equity", "crypto", "macro", "probability", "derivative"]
+    value: FiniteFloat
+    unit: str
+    move: FiniteFloat | None
+    moveUnit: Literal["percent", "pp", "points"]
+    asOf: UtcDatetime | None
+    date: Date | None = None
+    source: str
+    status: Literal["fresh", "stale", "empty", "unavailable"]
+    evidenceId: str
+    liquidity: str | None = None
+    quality: str | None = None
+
+
+class Change(BaseModel):
+    id: str
+    name: str
+    delta: FiniteFloat
+    unit: Literal["percent", "pp", "points"]
+    previousValue: FiniteFloat
+    previousEvidenceId: str
+    evidenceId: str
+
+
+class Claim(Input):
+    text: Annotated[str, StringConstraints(min_length=1, max_length=450)]
+    evidenceIds: list[str] = Field(min_length=1, max_length=12)
+
+
+class Reading(Input):
+    headline: Annotated[str, StringConstraints(min_length=1, max_length=90)]
+    summary: list[Claim] = Field(max_length=5)
+    risks: list[Claim] = Field(max_length=5)
+    nextChecks: list[Claim] = Field(max_length=5)
+
+
+class FinancialEvent(BaseModel):
+    id: str
+    title: str
+    firstSeenAt: UtcDatetime
+    lastSeenAt: UtcDatetime
+    publishedAt: UtcDatetime
+    nature: Nature
+    evidence: list[EvidenceItem]
+    instruments: list[str]
+    topics: list[str] = Field(default_factory=list)
+    thesisIds: list[str] = Field(default_factory=list)
+    direction: Literal["positive", "negative", "uncertain"] = "uncertain"
+    horizon: str
+    reasoning: str
+    counterpoint: str
+    expectation: str
+    nextCheck: str
+
+
+class Signal(BaseModel):
+    id: str
+    kind: Literal["price", "volume", "relative", "divergence", "probability", "thesis", "event", "derivative", "arbitrage"]
+    title: str
+    detail: str
+    instruments: list[str]
+    evidenceIds: list[str]
+
+
+class Relationship(BaseModel):
+    left: str
+    right: str
+    observations: int
+    correlation: FiniteFloat | None
+    window: str
+    asOf: Date | None
+
+
+class Analogue(BaseModel):
+    date: Date
+    assets: list[str]
+    moves: list[FiniteFloat]
+    similarity: FiniteFloat
+
+
+class ThesisHypothesis(Input):
+    text: Text
+    status: ThesisStatus = "watch"
+    indicators: list[Text] = Field(default_factory=list, max_length=12)
+    invalidation: list[Text] = Field(default_factory=list, max_length=12)
+    nextCheck: Text | None = None
+
+
+class ThesisEvidence(Input):
+    evidenceId: str = Field(min_length=1, max_length=80)
+    stance: Stance
+    note: Text | None = None
+
+
+class ThesisDraft(Input):
+    title: Text
+    description: Text | None = None
+    keywords: list[Text] = Field(default_factory=list, max_length=16)
+    instruments: list[InstrumentId] = Field(default_factory=list, max_length=16)
+    hypotheses: list[ThesisHypothesis] = Field(min_length=1, max_length=12)
+    status: ThesisStatus = "watch"
+    evidence: list[ThesisEvidence] = Field(default_factory=list, max_length=80)
+    updateNote: Text | None = None
+
+
+class Thesis(ThesisDraft):
+    id: str
+    revision: int
+    createdAt: UtcDatetime
+    updatedAt: UtcDatetime
+
+
+class ThesisEdit(ThesisDraft):
+    revision: int = Field(ge=1)
+
+
+class ThesisReview(BaseModel):
+    thesisId: str
+    title: str
+    revision: int
+    eventIds: list[str]
+    evidenceIds: list[str]
+    conclusion: str
+    nextCheck: str | None
+
+
+class ResearchReport(BaseModel):
+    id: str
+    period: ResearchPeriod
+    createdAt: UtcDatetime
+    previousId: str | None
+    taskId: str | None
+    method: Literal["rules", "local_model"]
+    model: str | None
+    statusLabel: str
+    focus: list[str]
+    marks: list[MarketMark]
+    changes: list[Change]
+    evidence: list[EvidenceItem]
+    sources: list[SourceMeta]
+    events: list[FinancialEvent]
+    signals: list[Signal]
+    relationships: list[Relationship]
+    analogues: list[Analogue]
+    theses: list[ThesisReview]
+    calendar: list[CalendarRelease]
+    limitations: list[str]
+    reading: Reading
+
+
+class ReportSummary(BaseModel):
+    id: str
+    period: ResearchPeriod
+    createdAt: UtcDatetime
+    headline: str
+    method: Literal["rules", "local_model"]
+    taskId: str | None
+
+
+class MonitorDraft(Input):
+    name: Text
+    prompt: Text | None = None
+    trigger: Trigger = "interval"
+    intervalMinutes: int = Field(default=240, ge=15, le=10_080)
+    period: ResearchPeriod = "intraday"
+    instruments: list[InstrumentId] = Field(default_factory=list, max_length=12)
+    conditionId: ConditionId | None = None
+    probabilityOutcome: Literal["Yes", "No"] = "Yes"
+    thresholdPp: FiniteFloat = Field(default=8, gt=0, le=100)
+    thesisId: str | None = None
+    notify: bool = False
+    enabled: bool = True
+
+
+class Monitor(MonitorDraft):
+    id: str
+    revision: int
+    nextRunAt: UtcDatetime
+    lastRunAt: UtcDatetime | None = None
+
+
+class MonitorEdit(MonitorDraft):
+    revision: int = Field(ge=1)
+
+
+class PlanInput(Input):
+    prompt: Text
+
+
+class RunRequest(Input):
+    period: ResearchPeriod = "intraday"
+
+
+class RunRecord(BaseModel):
+    id: str
+    period: ResearchPeriod
+    taskId: str | None
+    startedAt: UtcDatetime
+    completedAt: UtcDatetime | None = None
+    status: Literal["running", "completed", "failed", "skipped"] = "running"
+    reason: str | None = None
+
+
+class SourceSettings(BaseModel):
+    automatic: bool
+    localModel: str | None
+    notify: bool
+    configured: list[str]
+    instruments: list[str]
+    conditionId: str | None
+    statuses: list[SourceMeta]
+
+
+class ResearchQuery(Input):
+    question: Text
+
+
+class ToolFinding(BaseModel):
+    title: str
+    text: str
+    evidenceIds: list[str] = Field(default_factory=list)
+    url: str | None = None
+
+
+class WorkspaceResult(BaseModel):
+    question: str
+    reportId: str | None
+    method: Literal["rules", "local_model"]
+    reading: Reading
+    evidence: list[EvidenceItem]
+    tools: list[ToolFinding] = Field(default_factory=list)
+    limitations: list[str]

@@ -52,6 +52,9 @@ class OutcomeQuote(BaseModel):
     impliedProbability: Fraction | None = Field(default=None, description="Fraction from 0 to 1. Multiply by 100 to display percent.")
     spread: Fraction | None = None
     asOf: UtcDatetime | None = None
+    bookAt: UtcDatetime | None = None
+    bidSize: float | None = None
+    askSize: float | None = None
     tradeAt: UtcDatetime | None = None
     reason: QuoteReason | None = None
 
@@ -200,7 +203,10 @@ class PredictionMarkets:
             book = await self.source.book(condition_id, asset_id)
             collected = self.now()
             bid, ask = book.bid, book.ask
-            fields = {"label": label, "assetId": asset_id, "asOf": collected}
+            fields = {"label": label, "assetId": asset_id, "asOf": collected,
+                      "bookAt": book.observed_at,
+                      "bidSize": float(book.bid_size) if book.bid_size is not None else None,
+                      "askSize": float(book.ask_size) if book.ask_size is not None else None}
             if bid is None or ask is None:
                 return OutcomeQuote(**fields, reason="one_sided")
             if not valid_price(bid) or not valid_price(ask) or bid > ask:

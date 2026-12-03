@@ -1,0 +1,386 @@
+import csv
+from datetime import date, timedelta
+from io import StringIO
+from typing import Annotated, Literal
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, Field, ValidationError, computed_field
+
+from .market import NEW_YORK
+from .models import SourceMeta
+from .polymarket import PredictionMarkets, get_prediction_markets
+from .research import ResearchEngine, next_run
+from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES
+from .research_metrics import (
+    BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
+    PredictionStats, analyze_portfolio, backtest_direction, event_study, summarize_predictions,
+)
+from .research_models import (
+    EvidenceItem, FinancialEvent, Input, Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput, ReportSummary,
+    ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest, SourceSettings, Thesis, ThesisDraft,
+    ThesisEdit, WorkspaceResult,
+)
+from .research_sources import CalendarRelease, FundamentalFact, MacroSeries
+from .research_store import ResearchConflict
+
+
+router = APIRouter(prefix="/api/v1/research", tags=["Research terminal"])
+
+
+def engine_from(request: Request) -> ResearchEngine:
+    return request.app.state.research
+
+
+Engine = Annotated[ResearchEngine, Depends(engine_from)]
+Markets = Annotated[PredictionMarkets, Depends(get_prediction_markets)]
+
+
+def _instrument(engine: ResearchEngine, instrument: str) -> None:
+    if instrument not in engine.instruments:
+        raise HTTPException(404, "instrument_not_found")
+
+
+def _thesis(engine: ResearchEngine, thesis_id: str) -> None:
+    if not engine.store.thesis(thesis_id):
+        raise HTTPException(404, "thesis_not_found")
+
+
+def _evidence(engine: ResearchEngine, ids: list[str]) -> None:
+    if set(ids) != {item.id for item in engine.store.evidence(ids)}:
+        raise HTTPException(422, "unknown_research_evidence")
+
+
+@router.get("/overview")
+def overview(engine: Engine, period: ResearchPeriod | None = None) -> ResearchReport | None:
+    return engine.store.latest(period)
+
+
+@router.post("/run", status_code=201)
+async def run(request: RunRequest, engine: Engine, markets: Markets) -> ResearchReport:
+    try:
+        report = await engine.run(request.period, markets)
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
+    if report is None:
+        raise HTTPException(503, "research_unavailable")
+    return report
+
+
+@router.get("/history")
+def history(engine: Engine, limit: Annotated[int, Query(ge=1, le=200)] = 60) -> list[ReportSummary]:
+    return engine.store.history(limit)
+
+
+@router.get("/history/{report_id}")
+def report(report_id: str, engine: Engine) -> ResearchReport:
+    result = engine.store.report(report_id)
+    if result is None:
+        raise HTTPException(404, "report_not_found")
+    return result
+
+
+@router.get("/evidence/{evidence_id}")
+def evidence(evidence_id: str, engine: Engine) -> EvidenceItem:
+    items = engine.store.evidence([evidence_id])
+    if not items:
+        raise HTTPException(404, "research_evidence_not_found")
+    return items[0]
+
+
+@router.get("/events")
+def events(engine: Engine, q: Annotated[str, Query(max_length=120)] = "", instrument: str | None = None,
+           nature: Nature | None = None, thesis: str | None = None) -> list[FinancialEvent]:
+    search = q.strip().casefold()
+    return [event for event in engine.store.events(250) if (not instrument or instrument in event.instruments)
+            and (not nature or nature == event.nature) and (not thesis or thesis in event.thesisIds)
+            and (not search or search in (event.title + " " + " ".join(event.topics) + " " + " ".join(event.instruments)).casefold())][:100]
+
+
+@router.get("/theses")
+def theses(engine: Engine) -> list[Thesis]:
+    return engine.store.theses()
+
+
+@router.post("/theses", status_code=201)
+def create_thesis(draft: ThesisDraft, engine: Engine) -> Thesis:
+    for instrument in draft.instruments:
+        _instrument(engine, instrument)
+    _evidence(engine, [item.evidenceId for item in draft.evidence])
+    return engine.store.save_thesis(draft, engine.now())
+
+
+@router.get("/theses/{thesis_id}/history")
+def thesis_history(thesis_id: str, engine: Engine) -> list[Thesis]:
+    _thesis(engine, thesis_id)
+    return engine.store.revisions(thesis_id)
+
+
+@router.put("/theses/{thesis_id}")
+def update_thesis(thesis_id: str, draft: ThesisEdit, engine: Engine) -> Thesis:
+    for instrument in draft.instruments:
+        _instrument(engine, instrument)
+    _evidence(engine, [item.evidenceId for item in draft.evidence])
+    try:
+        return engine.store.save_thesis(draft, engine.now(), thesis_id)
+    except KeyError:
+        raise HTTPException(404, "thesis_not_found") from None
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@router.get("/monitors")
+def monitors(engine: Engine) -> list[Monitor]:
+    return engine.store.monitors()
+
+
+@router.post("/monitors/plan")
+def plan_monitor(request: PlanInput, engine: Engine) -> MonitorDraft:
+    return engine.plan(request.prompt)
+
+
+def _verify_monitor(draft: MonitorDraft, engine: ResearchEngine):
+    for instrument in draft.instruments:
+        _instrument(engine, instrument)
+    if draft.thesisId:
+        _thesis(engine, draft.thesisId)
+    if draft.trigger == "probability" and not (draft.conditionId or engine.condition):
+        raise HTTPException(422, "probability_market_required")
+
+
+@router.post("/monitors", status_code=201)
+def create_monitor(draft: MonitorDraft, engine: Engine) -> Monitor:
+    _verify_monitor(draft, engine)
+    return engine.store.save_monitor(draft, next_run(draft, engine.now()))
+
+
+@router.put("/monitors/{monitor_id}")
+def update_monitor(monitor_id: str, draft: MonitorEdit, engine: Engine) -> Monitor:
+    _verify_monitor(draft, engine)
+    try:
+        return engine.store.save_monitor(draft, next_run(draft, engine.now()), monitor_id)
+    except KeyError:
+        raise HTTPException(404, "monitor_not_found") from None
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@router.post("/monitors/{monitor_id}/run", status_code=201)
+async def run_monitor(monitor_id: str, engine: Engine, markets: Markets) -> ResearchReport:
+    monitor = engine.store.monitor(monitor_id)
+    if not monitor:
+        raise HTTPException(404, "monitor_not_found")
+    try:
+        result = await engine.run(monitor.period, markets, monitor)
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
+    if result is None:
+        raise HTTPException(503, "research_unavailable")
+    return result
+
+
+@router.get("/runs")
+def runs(engine: Engine) -> list[RunRecord]:
+    return engine.store.runs()
+
+
+@router.get("/settings")
+def settings(engine: Engine) -> SourceSettings:
+    return engine.settings()
+
+
+class MacroView(BaseModel):
+    macro: list[MacroSeries]
+    calendar: list[CalendarRelease]
+    statuses: list[SourceMeta]
+
+
+@router.get("/macro")
+def macro(engine: Engine) -> MacroView:
+    batch = engine.store.source_batch()
+    today = engine.now().astimezone(NEW_YORK).date()
+    return MacroView(macro=batch.macro, calendar=[item for item in batch.calendar if not item.instruments and item.date >= today],
+                     statuses=[item for item in batch.statuses if item.source.startswith(("fred:", "calendar:"))])
+
+
+@router.get("/macro/{series_id}")
+def vintage(series_id: str, asOf: date, engine: Engine) -> MacroSeries:
+    if asOf >= engine.now().astimezone(ZoneInfo("America/Chicago")).date():
+        raise HTTPException(422, "vintage_date_not_complete")
+    try:
+        return engine.sources.macro_at(series_id, asOf)
+    except ValueError:
+        raise HTTPException(404, "macro_series_not_found") from None
+
+
+@router.get("/filings/{instrument}")
+def filings(instrument: str, engine: Engine, asOf: date | None = None) -> list[FundamentalFact]:
+    _instrument(engine, instrument)
+    yesterday = engine.now().astimezone(NEW_YORK).date() - timedelta(days=1)
+    if asOf and asOf > yesterday:
+        raise HTTPException(422, "filing_date_not_complete")
+    return engine.sources.fundamentals_at(instrument, asOf or yesterday)
+
+
+@router.post("/workspace")
+async def workspace(query: ResearchQuery, engine: Engine) -> WorkspaceResult:
+    return await engine.query(query.question)
+
+
+class PredictionRecord(BaseModel):
+    prediction: Prediction
+    evaluation: PredictionEvaluation | None
+
+    @computed_field
+    @property
+    def status(self) -> Literal["pending", "evaluated"]:
+        return "pending" if self.evaluation is None else "evaluated"
+
+
+class Lab(BaseModel):
+    predictions: list[PredictionRecord]
+    statistics: PredictionStats
+    demoStatistics: PredictionStats
+
+
+@router.get("/lab")
+def lab(engine: Engine) -> Lab:
+    predictions, evaluations = engine.store.predictions()
+    return Lab(
+        predictions=[PredictionRecord(prediction=item, evaluation=evaluations.get(item.id)) for item in predictions],
+        statistics=summarize_predictions([item for item in predictions if item.source != "demo"], evaluations),
+        demoStatistics=summarize_predictions([item for item in predictions if item.source == "demo"], evaluations),
+    )
+
+
+@router.post("/lab/predictions", status_code=201)
+def add_prediction(draft: PredictionDraft, engine: Engine) -> PredictionRecord:
+    _instrument(engine, draft.instrumentId)
+    _evidence(engine, draft.evidenceIds)
+    overview = engine.overview(draft.instrumentId)
+    now = engine.now()
+    if not overview.bars or overview.marketMeta.through is None or overview.marketMeta.through > now or overview.marketMeta.status != "fresh":
+        raise HTTPException(422, "prediction_baseline_unavailable")
+    bar = overview.bars[-1]
+    benchmark = BENCHMARK_ID if overview.instrument.assetClass == "equity" else BTC_ID if overview.instrument.quote == "USD" else None
+    prediction = Prediction(**draft.model_dump(), id=uuid4().hex, createdAt=now, baselineDate=bar.sessionDate,
+                            baselineClose=bar.close, source=overview.marketMeta.source,
+                            benchmarkId=benchmark if benchmark in engine.instruments and benchmark != draft.instrumentId else None)
+    engine.store.add_prediction(prediction)
+    return PredictionRecord(prediction=prediction, evaluation=None)
+
+
+@router.get("/lab/backtest")
+def backtest(engine: Engine, instrument: str, horizon: Annotated[int, Query(ge=1, le=60)] = 5,
+             lookback: Annotated[int, Query(ge=1, le=30)] = 3) -> BacktestResult:
+    _instrument(engine, instrument)
+    snapshot = engine.store.snapshot(instrument) or engine.overview(instrument)
+    return backtest_direction(snapshot, horizon, lookback)
+
+
+@router.get("/lab/event-study")
+def historical_events(
+    engine: Engine, instrument: str, q: Annotated[str, Query(max_length=120)] = "",
+    horizon: Annotated[int, Query(ge=1, le=60)] = 5,
+) -> EventStudy:
+    _instrument(engine, instrument)
+    snapshot = engine.store.snapshot(instrument) or engine.overview(instrument)
+    evidence = []
+    for event in engine.store.events(250):
+        sources = [(max(item.publishedAt, item.observedAt), item.id, item.title) for item in event.evidence
+                   if instrument in item.instruments and item.publishedAt is not None and item.observedAt is not None
+                   and (not q or q.casefold() in item.title.casefold())
+                   and (item.source == "demo") == (snapshot.marketMeta.source == "demo")]
+        if sources:
+            available, evidence_id, title = min(sources)
+            evidence.append((title, evidence_id, available))
+    return event_study(snapshot, horizon, evidence)
+
+
+@router.get("/lab/macro-study")
+def historical_macro(
+    engine: Engine, instrument: str, series: str,
+    horizon: Annotated[int, Query(ge=1, le=60)] = 5,
+) -> EventStudy:
+    _instrument(engine, instrument)
+    if series not in MACRO_NAMES:
+        raise HTTPException(404, "macro_series_not_found")
+    snapshot = engine.store.snapshot(instrument) or engine.overview(instrument)
+    updates = engine.store.macro_updates(series) if snapshot.marketMeta.source != "demo" else []
+    return event_study(snapshot, horizon, updates, macro=True)
+
+
+class Portfolio(BaseModel):
+    positions: list[PortfolioPosition]
+    analysis: PortfolioAnalysis
+    calendar: list[CalendarRelease]
+    events: list[FinancialEvent]
+
+
+class PortfolioCSV(Input):
+    csv: str = Field(min_length=1, max_length=65_536)
+
+
+@router.get("/portfolio")
+def portfolio(engine: Engine) -> Portfolio:
+    positions = engine.store.positions()
+    snapshots = {position.instrumentId: snapshot for position in positions if (snapshot := engine.store.snapshot(position.instrumentId))}
+    analysis = analyze_portfolio(positions, snapshots, engine.store.snapshot(BENCHMARK_ID))
+    ids = {position.instrumentId for position in positions}
+    thesis_ids = {position.thesisId for position in positions if position.thesisId}
+    relevant = [event for event in engine.store.events() if ids.intersection(event.instruments) or thesis_ids.intersection(event.thesisIds)]
+    today = engine.now().astimezone(NEW_YORK).date()
+    calendar = [release for release in engine.store.source_batch().calendar
+                if release.date >= today and (not release.instruments or ids.intersection(release.instruments))]
+    return Portfolio(positions=positions, analysis=analysis, calendar=calendar[:24], events=relevant[:16])
+
+
+def _check_position(position: PortfolioPosition, engine: ResearchEngine) -> None:
+    _instrument(engine, position.instrumentId)
+    if position.thesisId:
+        _thesis(engine, position.thesisId)
+
+
+@router.put("/portfolio/positions")
+def save_position(position: PortfolioPosition, engine: Engine) -> PortfolioPosition:
+    _check_position(position, engine)
+    engine.store.save_positions([position])
+    return position
+
+
+@router.post("/portfolio/import")
+def import_positions(request: PortfolioCSV, engine: Engine) -> list[PortfolioPosition]:
+    reader = csv.DictReader(StringIO(request.csv.lstrip("﻿")), strict=True, skipinitialspace=True)
+    rows, seen = [], set()
+    try:
+        fields = reader.fieldnames or []
+        if not {"instrumentId", "quantity"} <= set(fields) or len(fields) != len(set(fields)) or not set(fields) <= set(PortfolioPosition.model_fields):
+            raise HTTPException(422, "portfolio_csv_header")
+        for row in reader:
+            if None in row or len(rows) >= 100:
+                raise ValueError
+            position = PortfolioPosition(
+                instrumentId=(row.get("instrumentId") or "").strip(), quantity=float(row.get("quantity") or 0),
+                entryPrice=float(row["entryPrice"]) if row.get("entryPrice") else None,
+                sector=(row.get("sector") or "未分类").strip(), leverage=float(row.get("leverage") or 1),
+                thesisId=(row.get("thesisId") or "").strip() or None,
+            )
+            if position.instrumentId in seen:
+                raise ValueError
+            _check_position(position, engine)
+            seen.add(position.instrumentId)
+            rows.append(position)
+    except (ValueError, ValidationError, csv.Error, HTTPException):
+        raise HTTPException(422, f"portfolio_csv_row:{reader.line_num}") from None
+    if not rows:
+        raise HTTPException(422, "portfolio_csv_empty")
+    engine.store.save_positions(rows)
+    return rows
+
+
+@router.delete("/portfolio/positions/{instrument}", status_code=204)
+def delete_position(instrument: str, engine: Engine) -> Response:
+    if not engine.store.remove_position(instrument):
+        raise HTTPException(404, "position_not_found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

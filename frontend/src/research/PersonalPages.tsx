@@ -1,0 +1,243 @@
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { Link, useLoaderData, useSearchParams } from 'react-router';
+import { FixtureBadge, UtcTime } from '../shared/display';
+import { stockPath } from '../stocks/contract';
+import type { loadLab, loadPortfolio } from './api';
+import { readResearch, writeResearch } from './api';
+import type { Backtest, EventStudy, Metrics, Position, PredictionDraft, PredictionRecord } from './contract';
+import {
+  CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, PageHeading, Panel, UseChosenEvidence,
+  formatNumber, labelSymbol, ratio, sourceLabel, useResearchAction,
+} from './ui';
+
+const directionLabel = { bullish: '看涨', bearish: '看跌' };
+
+function MetricTable({ result }: { result: Metrics }) {
+  return <dl className="research-metrics">
+    {[['预测样本', result.sampleCount], ['已验证', result.evaluatedCount], ['方向命中率', ratio(result.hitRate)],
+      ['相对基准', ratio(result.meanRelativeReturnRatio)], ['平均最大不利波动', ratio(result.meanMaxAdverseExcursionRatio)],
+      ['Brier Score', formatNumber(result.brierScore)]].map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
+  </dl>;
+}
+
+export function LabPage() {
+  const { lab, instruments, latest } = useLoaderData<typeof loadLab>();
+  const [query, setQuery] = useSearchParams();
+  const demo = query.get('data') === 'demo';
+  const statistics = demo ? lab.demoStatistics : lab.statistics;
+  const predictions = lab.predictions.filter(({ prediction }) => (prediction.source === 'demo') === demo);
+  const [backtest, setBacktest] = useState<Backtest | null>(null);
+  const [study, setStudy] = useState<EventStudy | null>(null);
+  const [replayMode, setReplayMode] = useState('price');
+  const record = useResearchAction();
+  const replay = useResearchAction();
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const draft: PredictionDraft = {
+      instrumentId: String(data.get('instrumentId')), direction: String(data.get('direction')) as PredictionDraft['direction'],
+      horizon: Number(data.get('horizon')), probability: Number(data.get('probability')) / 100,
+      signalType: String(data.get('signalType')), modelVersion: String(data.get('modelVersion')),
+      evidenceIds: data.getAll('evidenceIds').map(String), invalidationConditions: String(data.get('conditions') ?? '').split('\n').map((line) => line.trim()).filter(Boolean),
+    };
+    void record.execute(async () => {
+      const result = await writeResearch<PredictionRecord>('/lab/predictions', draft);
+      setQuery(result.prediction.source === 'demo' ? { data: 'demo' } : {});
+      await record.refresh();
+    }, '已冻结预测基线，后台研究会评估到期结果。');
+  }
+  return <><PageHeading title="预测与回测" />
+    <div className="research-periods" role="group" aria-label="预测样本范围">
+      <button type="button" aria-pressed={!demo} onClick={() => setQuery({})}>实际行情</button>
+      <button type="button" aria-pressed={demo} onClick={() => setQuery({ data: 'demo' })}>本地样例</button>
+    </div>
+    <div className="research-stack">
+      <Panel title="预测表现" action={demo && <FixtureBadge />}><MetricTable result={statistics} />
+        <details className="research-details"><summary>概率校准与分组表现</summary>
+          <DataTable caption="概率校准" labels={['预测概率区间', '已验证样本', '平均概率', '实际命中率']}>
+            {statistics.calibration.map((bucket) => <tr key={bucket.lowerProbability}><th scope="row">{ratio(bucket.lowerProbability)} 至 {ratio(bucket.upperProbability)}</th>
+              <td>{bucket.sampleCount}</td><td>{ratio(bucket.meanProbability)}</td><td>{ratio(bucket.hitRate)}</td></tr>)}
+          </DataTable>
+          {Object.entries({ '信号类型': statistics.bySignalType, '模型版本': statistics.byModelVersion }).map(([label, groups]) => Object.keys(groups).length > 0 && (
+            <DataTable key={label} caption={`按${label}比较`} labels={[label, '已验证 / 样本', '命中率', '相对基准', '最大不利波动', 'Brier Score']}>
+              {Object.entries(groups).map(([group, value]) => <tr key={group}><th scope="row">{group}</th><td>{value.evaluatedCount} / {value.sampleCount}</td>
+                <td>{ratio(value.hitRate)}</td><td>{ratio(value.meanRelativeReturnRatio)}</td><td>{ratio(value.meanMaxAdverseExcursionRatio)}</td><td>{formatNumber(value.brierScore)}</td></tr>)}
+            </DataTable>))}
+        </details>
+      </Panel>
+      <div className="research-grid">
+        <Panel title="记录预测"><form className="research-form" onSubmit={submit}>
+          <div className="research-fields"><label className="research-field"><span>标的</span><select name="instrumentId" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
+            <label className="research-field"><span>预测方向</span><select name="direction"><option value="bullish">看涨</option><option value="bearish">看跌</option></select></label>
+            <label className="research-field"><span>预测期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label>
+            <label className="research-field"><span>方向概率（%）</span><input name="probability" type="number" min={0} max={100} defaultValue={65} step="0.1" required /></label>
+            <label className="research-field"><span>信号类型</span><input name="signalType" defaultValue="manual" required maxLength={160} /></label>
+            <label className="research-field"><span>模型版本</span><input name="modelVersion" defaultValue="manual" required maxLength={160} /></label></div>
+          <UseChosenEvidence items={latest?.evidence ?? []} />
+          <label className="research-field"><span>失效条件（每行一项）</span><textarea name="conditions" rows={2} /></label>
+          <div><button className="research-primary" disabled={record.busy} type="submit">保存预测</button></div><Feedback {...record} />
+        </form></Panel>
+        <Panel title="历史回放"><form className="research-form" onSubmit={(event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          const params = new URLSearchParams({ instrument: String(data.get('instrument')), horizon: String(data.get('horizon')) });
+          void replay.execute(async () => {
+            if (replayMode === 'macro') {
+              setStudy(null);
+              params.set('series', String(data.get('series')));
+              setStudy(await readResearch<EventStudy>(`/lab/macro-study?${params}`));
+            } else if (replayMode === 'event') {
+              setStudy(null);
+              params.set('q', String(data.get('q') ?? ''));
+              setStudy(await readResearch<EventStudy>(`/lab/event-study?${params}`));
+            } else {
+              params.set('lookback', String(data.get('lookback')));
+              setBacktest(await readResearch<Backtest>(`/lab/backtest?${params}`));
+            }
+          });
+        }}><label className="research-field"><span>回放方法</span><select value={replayMode} disabled={replay.busy} onChange={(event) => {
+          setReplayMode(event.target.value);
+          setStudy(null);
+        }}>
+          <option value="price">连续同向价格规则</option><option value="event">本地归档新闻事件</option>
+          <option value="macro">ALFRED 宏观观测更新</option></select></label>
+          <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
+          <div className="research-fields">
+            {replayMode === 'event' && <label className="research-field"><span>事件关键词（可选）</span><input name="q" maxLength={120} /></label>}
+            {replayMode === 'price' && <label className="research-field"><span>连续同向天数</span><input name="lookback" type="number" min={1} max={30} defaultValue={3} required /></label>}
+            {replayMode === 'macro' && <label className="research-field"><span>宏观指标</span><select name="series">
+              <option value="CPIAUCSL">美国 CPI（季调）</option><option value="UNRATE">美国失业率</option>
+              <option value="DGS10">美国 10 年期国债收益率</option><option value="DTWEXBGS">广义美元指数</option></select></label>}
+            <label className="research-field"><span>观察期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label></div>
+          <div><button className="research-primary" type="submit" disabled={replay.busy}>运行回测</button></div><Feedback {...replay} />
+        </form>
+          {study && replayMode !== 'price' && <div className="research-subsection">
+            <div className="research-row-title"><h3>{labelSymbol(study.instrumentId)} · {replayMode === 'macro' ? '宏观回放' : '事件回放'}</h3>{study.source === 'demo' && <FixtureBadge />}</div>
+            <p>{study.sampleCount} 个样本 · 平均标的收益 {ratio(study.meanReturnRatio)}</p>
+            {study.limitations.map((item) => <p className="research-muted" key={item}>{item}</p>)}
+            {study.samples.length > 0 && <DataTable labels={['事件', '实际可知时间', '入场', '到期', '收益']} caption="事件回放样本">
+              {study.samples.slice(0, 12).map((sample) => <tr key={sample.evidenceId}><th scope="row">{sample.title}<EvidenceLinks ids={[sample.evidenceId]} /></th>
+                <td><UtcTime value={sample.availableAt} /></td><td>{sample.entryDate}</td><td>{sample.endDate}</td><td>{ratio(sample.returnRatio)}</td></tr>)}
+            </DataTable>}
+          </div>}
+          {backtest && replayMode === 'price' && <div className="research-subsection"><div className="research-row-title"><h3>{labelSymbol(backtest.instrumentId)} · {sourceLabel[backtest.source] ?? backtest.source}</h3>
+            {backtest.source === 'demo' && <FixtureBadge />}</div>
+            <p>{backtest.rule}</p><p>{backtest.sampleCount} 个样本 · 命中率 {ratio(backtest.hitRate)} · 平均方向收益 {ratio(backtest.meanDirectionalReturnRatio)}</p>
+            {backtest.limitations.map((item) => <p className="research-muted" key={item}>{item}</p>)}
+            {backtest.samples.length > 0 && <details className="research-details"><summary>最近的样本</summary>
+              <DataTable caption="历史价格回放样本" labels={['信号日期', '入场', '到期', '方向', '收益']}>
+                {backtest.samples.slice(-12).reverse().map((sample) => <tr key={sample.signalDate}><th scope="row">{sample.signalDate}</th><td>{sample.entryDate}</td>
+                  <td>{sample.endDate}</td><td>{directionLabel[sample.direction]}</td><td>{ratio(sample.returnRatio)}</td></tr>)}
+              </DataTable></details>}
+          </div>}
+        </Panel>
+      </div>
+      <Panel title="预测记录">{predictions.length ? <DataTable caption="预测记录及到期评估" labels={['标的', '预测', '冻结基线', '状态 / 结果', '证据与失效条件']}>
+        {predictions.map(({ prediction, evaluation, status }) => <tr key={prediction.id}><th scope="row"><Link className="text-link" to={stockPath(prediction.instrumentId)}>{labelSymbol(prediction.instrumentId)}</Link></th>
+          <td>{directionLabel[prediction.direction]} · {ratio(prediction.probability)} · {prediction.horizon} 日<br />
+            <span className="research-muted">{prediction.signalType} · {prediction.modelVersion}</span></td>
+          <td>{prediction.baselineDate} · {formatNumber(prediction.baselineClose)}<br /><UtcTime value={prediction.createdAt} /></td>
+          <td>{status === 'evaluated' && evaluation ? <>{evaluation.hit ? '命中' : '未命中'} · 标的收益 {ratio(evaluation.returnRatio)}<br />最大不利波动 {ratio(evaluation.maxAdverseExcursionRatio)} · Brier {formatNumber(evaluation.brierScore)}</> : '等待验证'}</td>
+          <td>{prediction.invalidationConditions.join('、') || '—'}<EvidenceLinks ids={prediction.evidenceIds} evidence={latest?.evidence} /></td></tr>)}
+      </DataTable> : <p className="research-muted">当前样本范围暂无预测。</p>}</Panel>
+    </div>
+  </>;
+}
+
+export function PortfolioPage() {
+  const { portfolio, instruments, theses } = useLoaderData<typeof loadPortfolio>();
+  const { analysis } = portfolio;
+  const [selected, setSelected] = useState<Position | null>(null);
+  const [remove, setRemove] = useState<string | null>(null);
+  const task = useResearchAction();
+  const csv = useResearchAction();
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const position: Position = {
+      instrumentId: String(data.get('instrumentId')), quantity: Number(data.get('quantity')),
+      entryPrice: data.get('entryPrice') ? Number(data.get('entryPrice')) : null, sector: String(data.get('sector') || '未分类'),
+      leverage: Number(data.get('leverage') || 1), thesisId: String(data.get('thesisId') || '') || null,
+    };
+    void task.execute(async () => {
+      await writeResearch('/portfolio/positions', position, 'PUT');
+      setSelected(null);
+      await task.refresh();
+    }, '持仓已保存。最近可用快照会用于估值。');
+  }
+  return <><PageHeading title="个人持仓"><Link className="text-link" to="/">更新研究行情</Link></PageHeading>
+    <div className="research-stack">
+      <Panel title="持仓与收益">
+        {analysis.demoPositionCount > 0 && <p className="research-note"><FixtureBadge /> {analysis.demoPositionCount} 条持仓使用样例价格。</p>}
+        {analysis.missingPositionCount > 0 && <p className="research-note">{analysis.missingPositionCount} 条持仓缺少行情。下一轮研究将覆盖已登记标的。</p>}
+        {analysis.leveragedPositionCount > 0 && <p className="research-note">{analysis.leveragedPositionCount} 条持仓标记有杠杆情景放大。</p>}
+        {analysis.positions.length ? <DataTable caption="个人持仓与每日收益贡献" labels={['标的', '数量', '市值', '浮动损益', '单日贡献', '行情', '操作']}>
+          {analysis.positions.map((position) => <tr key={position.instrumentId}><th scope="row"><Link className="text-link" to={stockPath(position.instrumentId)}>{labelSymbol(position.instrumentId)}</Link></th>
+            <td>{position.quantity}</td><td>{formatNumber(position.marketValue)} {position.currency}</td><td>{formatNumber(position.unrealizedPnl)} · {ratio(position.unrealizedReturnRatio)}</td>
+            <td>{ratio(position.day?.contributionRatio)}</td><td>{{ demo: '本地样例', fresh: '可用', stale: '已过期', missing: '待采集' }[position.status]} {position.priceDate}</td>
+            <td><button className="research-inline-button" type="button" onClick={() => setSelected(position)}>编辑</button>
+              <button className="research-inline-button" type="button" onClick={() => setRemove(position.instrumentId)}>移除</button></td></tr>)}
+        </DataTable> : <p className="research-muted">尚未登记持仓。</p>}
+        {remove && <div className="research-actions research-subsection"><p>移除 {labelSymbol(remove)} 的持仓记录？</p>
+          <button className="secondary-button" type="button" disabled={task.busy} onClick={() => void task.execute(async () => {
+            await writeResearch(`/portfolio/positions/${encodeURIComponent(remove)}`, undefined, 'DELETE');
+            setRemove(null); await task.refresh();
+          }, '持仓已移除。')}>确认移除</button><button className="secondary-button" type="button" onClick={() => setRemove(null)}>取消</button></div>}
+        <Feedback {...task} />
+      </Panel>
+      {[...Object.entries(analysis.byCurrency).map(([currency, summary]) => ({ currency, summary, sample: false })),
+        ...Object.entries(analysis.demoByCurrency).map(([currency, summary]) => ({ currency, summary, sample: true }))].map(({ currency, summary, sample }) =>
+        <Panel key={`${currency}-${sample}`} title={`${currency} · ${formatNumber(summary.marketValue)}`} action={sample && <FixtureBadge />}>
+        <p className="research-note">{summary.pricedPositionCount} 条估值 · {summary.stalePositionCount} 条过期 · 最早报价 <UtcTime value={summary.oldestPriceAt} /></p>
+        <div className="research-grid">
+          <DataTable caption={`${currency} 行业暴露`} labels={['行业', '市值', '敞口']}>
+            {Object.entries(summary.sectorExposures).map(([name, sector]) => <tr key={name}><th scope="row">{name}</th><td>{formatNumber(sector.marketValue)}</td><td>{ratio(sector.weightRatio)}</td></tr>)}
+          </DataTable>
+          <DataTable caption={`${currency} 压力测试`} labels={['压力情景', '估计损益', '估计收益率']}>
+            {analysis.scenarioDefinitions.map((scenario) => { const impact = summary.scenarioImpacts[scenario.id]; return <tr key={scenario.id}><th scope="row">{scenario.label}</th><td>{formatNumber(impact?.pnl)}</td><td>{ratio(impact?.returnRatio)}</td></tr>; })}
+          </DataTable>
+        </div>
+        {summary.dailyAttributions.length > 0 && <details className="research-details"><summary>同区间归因与基准</summary>
+          <DataTable caption={`${currency} 同区间归因`} labels={['截至时间', '组合收益', '基准收益', '相对收益', '行业贡献']}>
+            {summary.dailyAttributions.map((row) => <tr key={row.endAt}><th scope="row"><UtcTime value={row.endAt} /></th><td>{ratio(row.returnRatio)}</td>
+              <td>{ratio(row.benchmarkReturnRatio)}</td><td>{ratio(row.relativeReturnRatio)}</td>
+              <td>{Object.entries(row.bySector).map(([name, sector]) => `${name} ${ratio(sector.contributionRatio)}`).join(' / ')}</td></tr>)}
+          </DataTable></details>}
+      </Panel>)}
+      {analysis.correlations.length > 0 && <Panel title="收益相关性"><DataTable caption="持仓和基准相关性" labels={['标的组合', '共同样本', '相关系数']}>
+        {analysis.correlations.map((item) => <tr key={`${item.instrumentId}-${item.otherInstrumentId}`}><th scope="row">{labelSymbol(item.instrumentId)} / {labelSymbol(item.otherInstrumentId)}</th><td>{item.sampleCount}</td><td>{formatNumber(item.correlation)}</td></tr>)}
+      </DataTable></Panel>}
+      <div className="research-grid">
+        <Panel title={selected ? `编辑 ${labelSymbol(selected.instrumentId)}` : '手动录入持仓'}>
+          <form className="research-form" key={selected?.instrumentId ?? 'add'} onSubmit={save}>
+            <label className="research-field"><span>标的</span><select name="instrumentId" required defaultValue={selected?.instrumentId ?? ''}>
+              <option value="">选择标的</option><InstrumentOptions items={selected ? instruments.filter((item) => item.id === selected.instrumentId) : instruments} /></select></label>
+            <div className="research-fields"><label className="research-field"><span>持有数量</span><input required name="quantity" type="number" min={0.000000000001} step="any" defaultValue={selected?.quantity} /></label>
+              <label className="research-field"><span>单位成本</span><input name="entryPrice" type="number" min={0.000000000001} step="any" defaultValue={selected?.entryPrice ?? ''} /></label>
+              <label className="research-field"><span>行业</span><input name="sector" maxLength={160} defaultValue={selected?.sector ?? ''} placeholder="例如：科技" /></label>
+              <label className="research-field"><span>压力情景乘数</span><input name="leverage" type="number" min="0.01" max={10} step="any" defaultValue={selected?.leverage ?? 1} /></label></div>
+            <label className="research-field"><span>关联投资主题</span><select name="thesisId" defaultValue={selected?.thesisId ?? ''}><option value="">不关联</option>
+              {theses.map((thesis) => <option key={thesis.id} value={thesis.id}>{thesis.title}</option>)}</select></label>
+            <div className="research-actions"><button type="submit" disabled={task.busy} className="research-primary">保存持仓</button>{selected &&
+              <button type="button" className="secondary-button" onClick={() => setSelected(null)}>新建持仓</button>}</div>
+          </form>
+        </Panel>
+        <Panel title="导入 CSV"><form className="research-form" onSubmit={(event) => {
+          event.preventDefault();
+          const file = new FormData(event.currentTarget).get('file');
+          if (file instanceof File && file.size) void csv.execute(async () => {
+            await writeResearch('/portfolio/import', { csv: await file.text() });
+            await csv.refresh();
+          }, '持仓已导入。');
+        }}><p className="research-muted">UTF-8 文件至少包含 instrumentId 和 quantity。同一标的更新已有持仓。</p>
+          <label className="research-field"><span>选择持仓 CSV</span><input type="file" name="file" accept=".csv,text/csv" required /></label>
+          <div><button className="research-primary" type="submit" disabled={csv.busy}>导入持仓</button></div><Feedback {...csv} />
+        </form></Panel>
+        <Panel title="相关情报"><EventList events={portfolio.events} detailed /></Panel>
+        <Panel title="风险日历"><CalendarList releases={portfolio.calendar} /></Panel>
+      </div>
+      <details className="research-details"><summary>估值、归因与压力测试口径</summary><ul className="research-claims">{analysis.limitations.map((limit) => <li key={limit}>{limit}</li>)}</ul></details>
+    </div>
+  </>;
+}

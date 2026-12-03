@@ -1,4 +1,5 @@
 export const stocksPath = '/stocks';
+export const cryptoPath = '/crypto';
 export const instrumentsApiPath = '/api/v1/instruments';
 
 export interface Instrument {
@@ -82,5 +83,5 @@ export interface Brief {
 }
 
 export function stockPath(instrumentId: string) {
-  return `${stocksPath}/${encodeURIComponent(instrumentId)}`;
+  return `${instrumentId.startsWith('CRYPTO:') ? cryptoPath : stocksPath}/${encodeURIComponent(instrumentId)}`;
 }

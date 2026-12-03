@@ -8,7 +8,11 @@ logger = logging.getLogger("uvicorn.error.richman.notifications")
 
 
 def brief_notifier_from_env() -> Apprise | None:
-    urls = getenv("RICHMAN_BRIEF_NOTIFICATION_URLS", "").split()
+    return notifier_from_env("RICHMAN_BRIEF_NOTIFICATION_URLS")
+
+
+def notifier_from_env(variable: str) -> Apprise | None:
+    urls = getenv(variable, "").split()
     if not urls:
         return None
 

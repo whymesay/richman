@@ -5,7 +5,7 @@ import {
 } from 'react-router';
 import { UtcTime } from '../shared/display';
 import type { loadInstruments, loadOverview } from './api';
-import { stockPath } from './contract';
+import { cryptoPath, stockPath } from './contract';
 import type { Evidence, Instrument, Overview } from './contract';
 import { StockBrief } from './StockBrief';
 import { StockDaily } from './StockDaily';
@@ -16,21 +16,23 @@ const sentiments = { positive: '正面', negative: '负面', neutral: '中性' }
 
 export function StockLayout() {
   const instruments = useLoaderData<typeof loadInstruments>();
-  const activeInstrument = useMatches().at(-1)?.params.instrumentId;
+  const matches = useMatches();
+  const activeInstrument = matches.at(-1)?.params.instrumentId;
+  const crypto = matches.some(({ pathname }) => pathname === cryptoPath);
   const navigation = useNavigation();
   const navigate = useNavigate();
   const selected = instruments.find(({ id }) => stockPath(id) === navigation.location?.pathname)
     ?? instruments.find(({ id }) => id === activeInstrument);
   const groups = [
-    { label: '美股', items: instruments.filter(({ assetClass }) => assetClass !== 'crypto') },
+    { label: '美股', items: crypto ? [] : instruments.filter(({ assetClass }) => assetClass !== 'crypto') },
     { label: '加密货币', items: instruments.filter(({ assetClass }) => assetClass === 'crypto') },
   ];
 
   return (
     <>
       <header className="stock-toolbar">
-        <h1 tabIndex={-1}>行情研究</h1>
-        {instruments.length > 0 && (
+        <h1 tabIndex={-1}>{crypto ? '加密货币' : '行情研究'}</h1>
+        {groups.some((group) => group.items.length > 0) && (
           <label className="stock-field stock-picker">
             <span>选择标的</span>
             <select value={selected?.id ?? ''} onChange={(event) => void navigate(stockPath(event.currentTarget.value))}>
@@ -53,7 +55,8 @@ export function StockLayout() {
 
 export function StockLanding() {
   const instruments = useOutletContext<Instrument[]>();
-  const first = instruments[0];
+  const crypto = useMatches().some(({ pathname }) => pathname === cryptoPath);
+  const first = instruments.find(({ assetClass }) => (assetClass === 'crypto') === crypto);
   return first
     ? <Navigate to={stockPath(first.id)} replace />
     : <section className="empty-state"><h2>暂无可选标的</h2></section>;

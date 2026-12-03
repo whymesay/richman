@@ -9,12 +9,16 @@ import type {
 export const researchApi = '/api/v1/research';
 export type ResearchReadOptions = Pick<RequestInit, 'signal' | 'cache'>;
 
-export async function readResearch<T>(path: string, options?: ResearchReadOptions): Promise<T> {
+async function fetchResearch(path: string, options?: ResearchReadOptions) {
   const response = await fetch(`${researchApi}${path}`, {
     signal: options?.signal, cache: options?.cache, headers: { Accept: 'application/json' },
   });
   if (!response.ok) throw new Response(null, { status: response.status });
-  return response.json();
+  return response;
+}
+
+export async function readResearch<T>(path: string, options?: ResearchReadOptions): Promise<T> {
+  return (await fetchResearch(path, options)).json();
 }
 
 export async function writeResearch<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
@@ -49,7 +53,19 @@ export async function submitWorkspace({ request }: ActionFunctionArgs) {
   }
 }
 
-export const loadHistory = ({ request }: LoaderFunctionArgs) => readResearch<ReportSummary[]>('/history', request);
+async function loadArchive<T>(path: '/history' | '/events', args: LoaderFunctionArgs) {
+  const query = new URL(args.request.url).searchParams;
+  const search = new URLSearchParams([...query].filter(([, value]) => value !== ''));
+  const [response, instruments, theses, monitors] = await Promise.all([
+    fetchResearch(`${path}?${search}`, args.request), loadInstruments(args),
+    readResearch<Thesis[]>('/theses', args.request), readResearch<Monitor[]>('/monitors', args.request),
+  ]);
+  const items: T[] = await response.json();
+  return { items, instruments, theses, monitors, previousCursor: response.headers.get('Previous-Cursor'),
+    nextCursor: response.headers.get('Next-Cursor') };
+}
+
+export const loadHistory = (args: LoaderFunctionArgs) => loadArchive<ReportSummary>('/history', args);
 export const loadReport = ({ params, request }: LoaderFunctionArgs) => readResearch<Report>(`/history/${encodeURIComponent(params.reportId ?? '')}`, request);
 export const loadEvidence = ({ params, request }: LoaderFunctionArgs) => {
   const reportId = new URL(request.url).searchParams.get('reportId');
@@ -81,12 +97,7 @@ export async function loadOverview(args: LoaderFunctionArgs) {
   return { report, settings };
 }
 
-export async function loadEvents(args: LoaderFunctionArgs) {
-  const query = new URL(args.request.url).searchParams;
-  const search = new URLSearchParams([...query].filter(([, value]) => value !== ''));
-  const [events, instruments] = await Promise.all([readResearch<FinancialEvent[]>(`/events?${search}`, args.request), loadInstruments(args)]);
-  return { events, instruments };
-}
+export const loadEvents = (args: LoaderFunctionArgs) => loadArchive<FinancialEvent>('/events', args);
 
 export async function loadTheses(args: LoaderFunctionArgs) {
   const id = new URL(args.request.url).searchParams.get('id');

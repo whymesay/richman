@@ -1,5 +1,5 @@
 import csv
-from datetime import UTC, date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from io import StringIO
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -25,7 +25,7 @@ from .research_models import (
     ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
 )
 from .research_sources import CalendarRelease, FundamentalFact, MacroSeries
-from .research_store import ResearchConflict
+from .research_store import ArchiveFilters, ArchivePage, ResearchConflict
 
 
 router = APIRouter(prefix="/api/v1/research", tags=["Research terminal"])
@@ -37,6 +37,40 @@ def engine_from(request: Request) -> ResearchEngine:
 
 Engine = Annotated[ResearchEngine, Depends(engine_from)]
 Markets = Annotated[PredictionMarkets, Depends(get_prediction_markets)]
+ARCHIVE_PAGINATION = {200: {"headers": {
+    "Previous-Cursor": {"description": "Cursor for the previous page", "schema": {"type": "string"}},
+    "Next-Cursor": {"description": "Cursor for the next page", "schema": {"type": "string"}},
+}}}
+
+
+def _archive_filters(
+    start: Annotated[date | None, Query(description="First date in UTC, inclusive")] = None,
+    end: Annotated[date | None, Query(description="Last date in UTC, inclusive")] = None,
+    instrument: str | None = None, thesis: str | None = None, task: str | None = None,
+    cursor: Annotated[str | None, Query(max_length=180, description="Cursor from a page with the same filters")] = None,
+) -> ArchiveFilters:
+    if start is not None and end is not None and start > end:
+        raise HTTPException(422, "invalid_archive_date_range")
+    if cursor is None:
+        return ArchiveFilters(start, end, instrument, thesis, task)
+    try:
+        direction, at, entry_id = cursor.split("/")
+        if direction not in ("newer", "older") or not entry_id or datetime.fromisoformat(at).utcoffset() != timedelta(0):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "invalid_archive_cursor") from None
+    return ArchiveFilters(start, end, instrument, thesis, task, (at, entry_id), direction == "newer")
+
+
+ArchiveQuery = Annotated[ArchiveFilters, Depends(_archive_filters)]
+
+
+def _archive_items[Item](page: ArchivePage[Item], response: Response) -> list[Item]:
+    if page.previous is not None:
+        response.headers["Previous-Cursor"] = "/".join(("newer", *page.previous))
+    if page.next is not None:
+        response.headers["Next-Cursor"] = "/".join(("older", *page.next))
+    return page.items
 
 
 def _instrument(engine: ResearchEngine, instrument: str) -> None:
@@ -84,9 +118,11 @@ async def run(request: RunRequest, engine: Engine, markets: Markets) -> Research
     return report
 
 
-@router.get("/history")
-def history(engine: Engine, limit: Annotated[int, Query(ge=1, le=200)] = 60) -> list[ReportSummary]:
-    return engine.store.history(limit)
+@router.get("/history", responses=ARCHIVE_PAGINATION)
+def history(
+    engine: Engine, filters: ArchiveQuery, response: Response, limit: Annotated[int, Query(ge=1, le=200)] = 60,
+) -> list[ReportSummary]:
+    return _archive_items(engine.store.search_history(limit, filters), response)
 
 
 @router.get("/history/{report_id}")
@@ -107,13 +143,12 @@ def evidence(
     return items[0]
 
 
-@router.get("/events")
-def events(engine: Engine, q: Annotated[str, Query(max_length=120)] = "", instrument: str | None = None,
-           nature: Nature | None = None, thesis: str | None = None) -> list[FinancialEvent]:
-    search = q.strip().casefold()
-    return [event for event in engine.store.events(250) if (not instrument or instrument in event.instruments)
-            and (not nature or nature == event.nature) and (not thesis or thesis in event.thesisIds)
-            and (not search or search in (event.title + " " + " ".join(event.topics) + " " + " ".join(event.instruments)).casefold())][:100]
+@router.get("/events", responses=ARCHIVE_PAGINATION)
+def events(
+    engine: Engine, filters: ArchiveQuery, response: Response, q: Annotated[str, Query(max_length=120)] = "",
+    nature: Nature | None = None, limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[FinancialEvent]:
+    return _archive_items(engine.store.search_events(limit, filters, q=q, nature=nature), response)
 
 
 @router.get("/theses")

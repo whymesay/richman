@@ -12,7 +12,7 @@ import type {
 import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
 import type { EvidenceLinkFor } from './ui';
 import {
-  CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel,
+  ArchiveForm, ArchivePager, CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel,
   NewResearchNotice, PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, modelDiagnosticLabel,
   natureLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel, useResearchAction,
 } from './ui';
@@ -30,21 +30,19 @@ const runReason: Record<string, string> = {
 const deliveryLabel = { pending: '待发送', sent: '已送达', retry: '待重试' };
 
 export function IntelligencePage() {
-  const { events, instruments } = useLoaderData<typeof loadEvents>();
+  const { items: events, instruments, theses, monitors, previousCursor, nextCursor } = useLoaderData<typeof loadEvents>();
   const [query] = useSearchParams();
   return <><PageHeading title="情报中心" />
-    <Form className="research-form research-filters" key={query.toString()}>
-      <label className="research-field"><span>搜索事件</span><input name="q" type="search" defaultValue={query.get('q') ?? ''} maxLength={120} placeholder="标题、行业或标的" /></label>
+    <ArchiveForm instruments={instruments} theses={theses} monitors={monitors}>
+      <label className="research-field research-event-search"><span>搜索事件</span><input name="q" type="search" defaultValue={query.get('q') ?? ''} maxLength={120} placeholder="标题、行业或标的" /></label>
       <label className="research-field"><span>信息性质</span><select name="nature" defaultValue={query.get('nature') ?? ''}>
         <option value="">不限</option>{Object.entries(natureLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
       </select></label>
-      <label className="research-field"><span>标的</span><select name="instrument" defaultValue={query.get('instrument') ?? ''}>
-        <option value="">全部标的</option><InstrumentOptions items={instruments} />
-      </select></label>
-      {query.has('thesis') && <input type="hidden" name="thesis" value={query.get('thesis') ?? ''} />}
-      <button type="submit" className="research-primary">筛选</button><Link className="text-link" to="/intelligence">清除</Link>
-    </Form>
-    <Panel title="归并事件" action={<span className="research-muted">{events.length} 条</span>}><EventList events={events} detailed /></Panel>
+    </ArchiveForm>
+    <Panel title="归并事件" action={<span className="research-muted">本页 {events.length} 条</span>}>
+      <EventList events={events} detailed />
+      <ArchivePager previousCursor={previousCursor} nextCursor={nextCursor} />
+    </Panel>
   </>;
 }
 

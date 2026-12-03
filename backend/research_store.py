@@ -1,7 +1,8 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from json import dumps
 from pathlib import Path
@@ -15,7 +16,7 @@ from .models import Overview
 from .research_analysis import EVENT_WINDOW, event_evidence_versions, macro_evidence, with_event_analysis
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
-    EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, NotificationDelivery, ReportSummary,
+    EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
     ResearchPeriod, ResearchReport, RunRecord, StoredEventAnalysis, StoredFinancialEvent, StoredRun, Thesis, ThesisDraft, ThesisEdit,
     WorkspaceResult,
 )
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS research_run (
 );
 CREATE INDEX IF NOT EXISTS active_research ON research_run(status, started);
 CREATE INDEX IF NOT EXISTS research_run_started ON research_run(started);
+CREATE INDEX IF NOT EXISTS research_run_task ON research_run(task_id) WHERE task_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS research_report (
     id TEXT PRIMARY KEY REFERENCES research_run(id), period TEXT NOT NULL, created TEXT NOT NULL,
     data TEXT NOT NULL, sources TEXT NOT NULL
@@ -98,6 +100,55 @@ MONITOR_SELECT = """
                     '$.lastError', r.last_error, '$.lastSuccessAt', r.last_success)
     FROM monitor_rule AS m LEFT JOIN monitor_recovery AS r ON r.monitor_id = m.id AND r.revision = m.revision
 """
+
+
+@dataclass(frozen=True)
+class ArchiveFilters:
+    start: date | None = None
+    end: date | None = None
+    instrument: str | None = None
+    thesis: str | None = None
+    task: str | None = None
+    cursor: tuple[str, str] | None = None
+    newer: bool = False
+
+
+@dataclass
+class ArchivePage[Item]:
+    items: list[Item]
+    previous: tuple[str, str] | None
+    next: tuple[str, str] | None
+
+
+def _archive_page(
+    db: sqlite3.Connection, select: str, timestamp: Literal["created", "published"], limit: int,
+    filters: ArchiveFilters, conditions: list[str], params: list[str],
+) -> ArchivePage[tuple]:
+    column = f"entry.{timestamp}"
+    if filters.start is not None:
+        conditions.append(f"{column} >= ?")
+        params.append(filters.start.isoformat())
+    if filters.end is not None and filters.end < date.max:
+        conditions.append(f"{column} < ?")
+        params.append((filters.end + timedelta(days=1)).isoformat())
+    if filters.cursor is not None:
+        at, entry_id = filters.cursor
+        comparison, id_comparison = (">", "<") if filters.newer else ("<", ">")
+        conditions.append(f"{column} {comparison}= ? AND ({column} {comparison} ? OR entry.id {id_comparison} ?)")
+        params.extend((at, at, entry_id))
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
+    order = f"{column} ASC, entry.id DESC" if filters.newer else f"{column} DESC, entry.id ASC"
+    rows = db.execute(f"{select} {where} ORDER BY {order} LIMIT ?", (*params, limit + 1)).fetchall()
+    has_more = len(rows) > limit
+    if has_more:
+        rows.pop()
+    if not rows:
+        return ArchivePage(rows, None, None)
+    if filters.newer:
+        rows.reverse()
+    has_previous, has_next = ((has_more, True) if filters.newer else (filters.cursor is not None, has_more))
+    return ArchivePage(rows, (rows[0][1], rows[0][0]) if has_previous else None,
+                       (rows[-1][1], rows[-1][0]) if has_next else None)
 
 
 def _iso(value: datetime) -> str:
@@ -410,13 +461,35 @@ class ResearchStore:
                     for title, period, value, unit, evidence_id, observed in rows]
 
     def history(self, limit: int) -> list[ReportSummary]:
+        return self.search_history(limit).items
+
+    def search_history(self, limit: int, filters: ArchiveFilters = ArchiveFilters()) -> ArchivePage[ReportSummary]:
+        conditions, params = [], []
+        if filters.instrument:
+            conditions.append("""
+                (EXISTS (SELECT 1 FROM report_snapshot WHERE report_id = entry.id AND instrument_id = ?)
+                 OR EXISTS (SELECT 1 FROM json_each(entry.data, '$.evidence') AS evidence
+                            CROSS JOIN json_each(evidence.value, '$.instruments') AS instrument WHERE instrument.value = ?))
+            """)
+            params.extend((filters.instrument, filters.instrument))
+        if filters.thesis:
+            conditions.append("""
+                EXISTS (SELECT 1 FROM json_each(entry.data, '$.theses') AS review
+                        WHERE json_extract(review.value, '$.thesisId') = ?)
+            """)
+            params.append(filters.thesis)
+        if filters.task:
+            conditions.append("entry.id IN (SELECT id FROM research_run WHERE task_id = ?)")
+            params.append(filters.task)
         with self.connect() as db:
-            query = list(db.execute("""
-                SELECT id, period, created, json_extract(data, '$.reading.headline'),
-                       json_extract(data, '$.method'), json_extract(data, '$.taskId')
-                FROM research_report ORDER BY created DESC LIMIT ?
-            """, (limit,)))
-        return [ReportSummary(id=row[0], period=row[1], createdAt=row[2], headline=row[3], method=row[4], taskId=row[5]) for row in query]
+            page = _archive_page(db, """
+                SELECT entry.id, entry.created, entry.period, json_extract(entry.data, '$.reading.headline'),
+                       json_extract(entry.data, '$.method'), json_extract(entry.data, '$.taskId')
+                FROM research_report AS entry
+            """, "created", limit, filters, conditions, params)
+        reports = [ReportSummary(id=entry_id, createdAt=created, period=period, headline=headline, method=method, taskId=task)
+                   for entry_id, created, period, headline, method, task in page.items]
+        return ArchivePage(reports, page.previous, page.next)
 
     def runs(self, limit: int = 30) -> list[RunRecord]:
         with self.connect() as db:
@@ -527,12 +600,47 @@ class ResearchStore:
         return {event_id: StoredEventAnalysis.model_validate_json(data) for event_id, data in rows}
 
     def events(self, limit: int = 100) -> list[FinancialEvent]:
+        return self.search_events(limit).items
+
+    def search_events(
+        self, limit: int, filters: ArchiveFilters = ArchiveFilters(), *, q: str = "", nature: Nature | None = None,
+    ) -> ArchivePage[FinancialEvent]:
+        conditions, params = [], []
+        if filters.instrument:
+            conditions.append("EXISTS (SELECT 1 FROM json_each(entry.data, '$.instruments') WHERE value = ?)")
+            params.append(filters.instrument)
+        if filters.thesis:
+            conditions.append("EXISTS (SELECT 1 FROM json_each(entry.data, '$.thesisIds') WHERE value = ?)")
+            params.append(filters.thesis)
+        if filters.task:
+            conditions.append("""
+                entry.id IN (SELECT json_extract(event.value, '$.id') FROM research_run AS run
+                             JOIN research_report AS report ON report.id = run.id
+                             CROSS JOIN json_each(report.data, '$.events') AS event WHERE run.task_id = ?)
+            """)
+            params.append(filters.task)
+        if nature:
+            conditions.append("json_extract(entry.data, '$.nature') = ?")
+            params.append(nature)
+        search = q.strip().casefold()
+        if search:
+            conditions.append("""
+                instr(casefold(json_extract(entry.data, '$.title') || ' ' ||
+                      coalesce((SELECT group_concat(value, ' ') FROM json_each(entry.data, '$.topics')), '') || ' ' ||
+                      coalesce((SELECT group_concat(value, ' ') FROM json_each(entry.data, '$.instruments')), '')), ?) > 0
+            """)
+            params.append(search)
         with self.connect() as db:
+            if search:
+                db.create_function("casefold", 1, str.casefold, deterministic=True)
             db.execute("BEGIN")
-            events = _rows(db.execute("SELECT data FROM financial_event ORDER BY published DESC, id LIMIT ?", (limit,)), FinancialEvent)
+            page = _archive_page(db, "SELECT entry.id, entry.published, entry.data FROM financial_event AS entry",
+                                 "published", limit, filters, conditions, params)
+            events = [FinancialEvent.model_validate_json(data) for _, _, data in page.items]
             analyses = self._event_analyses(db, [event.id for event in events]) if events else {}
-        return [with_event_analysis(event, analysis, event_evidence_versions(event.evidence))
-                if (analysis := analyses.get(event.id)) else event for event in events]
+        events = [with_event_analysis(event, analysis, event_evidence_versions(event.evidence))
+                  if (analysis := analyses.get(event.id)) else event for event in events]
+        return ArchivePage(events, page.previous, page.next)
 
     def theses(self) -> list[Thesis]:
         with self.connect() as db:

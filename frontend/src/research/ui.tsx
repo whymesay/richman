@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
-import { Link, useRevalidator, useRouteError, isRouteErrorResponse } from 'react-router';
+import { Form, Link, useRevalidator, useRouteError, useSearchParams, isRouteErrorResponse } from 'react-router';
 import type { LinkProps } from 'react-router';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
-import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, ModelDiagnostic, Nature, Period, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
+import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, ModelDiagnostic, Monitor, Nature, Period, Thesis, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
 import { describeFredSource } from './macroSources';
 
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
@@ -223,6 +223,41 @@ export function SourcesTable({ items }: { items: SourceMeta[] }) {
 
 export function InstrumentOptions({ items }: { items: Instrument[] }) {
   return <>{items.map(({ id, symbol, name }) => <option key={id} value={id}>{symbol}{symbol === name ? '' : ` · ${name}`}</option>)}</>;
+}
+
+export function ArchiveForm({ instruments, theses, monitors, children }: PropsWithChildren<{
+  instruments: Instrument[]; theses: Thesis[]; monitors: Monitor[];
+}>) {
+  const [query] = useSearchParams();
+  return <Form className="research-form research-filters" key={query.toString()} method="get">
+    {children}
+    <label className="research-field"><span>开始日期（UTC）</span><input name="start" type="date" defaultValue={query.get('start') ?? ''} /></label>
+    <label className="research-field"><span>结束日期（UTC）</span><input name="end" type="date" defaultValue={query.get('end') ?? ''} /></label>
+    <label className="research-field"><span>标的</span><select name="instrument" defaultValue={query.get('instrument') ?? ''}>
+      <option value="">全部标的</option><InstrumentOptions items={instruments} />
+    </select></label>
+    <label className="research-field"><span>投资主题</span><select name="thesis" defaultValue={query.get('thesis') ?? ''}>
+      <option value="">全部主题</option>{theses.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
+    </select></label>
+    <label className="research-field"><span>研究任务</span><select name="task" defaultValue={query.get('task') ?? ''}>
+      <option value="">全部任务</option>{monitors.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
+    </select></label>
+    <div className="research-actions"><button type="submit" className="research-primary">筛选</button><Link className="text-link" to=".">清除</Link></div>
+  </Form>;
+}
+
+export function ArchivePager({ previousCursor, nextCursor }: { previousCursor: string | null; nextCursor: string | null }) {
+  const [query] = useSearchParams();
+  if (!previousCursor && !nextCursor) return null;
+  function url(cursor: string) {
+    const params = new URLSearchParams(query);
+    params.set('cursor', cursor);
+    return `?${params}`;
+  }
+  return <nav className="research-actions research-pagination" aria-label="分页">
+    {previousCursor && <Link className="text-link" to={url(previousCursor)}>上一页</Link>}
+    {nextCursor && <Link className="text-link" to={url(nextCursor)}>下一页</Link>}
+  </nav>;
 }
 
 export function UseChosenEvidence({ items, name = 'evidenceIds' }: { items: Evidence[]; name?: string }) {

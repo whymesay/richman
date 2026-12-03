@@ -11,11 +11,11 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from .models import Overview
-from .research_analysis import macro_evidence
+from .research_analysis import EVENT_WINDOW, macro_evidence
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, ReportSummary,
-    ResearchPeriod, ResearchReport, RunRecord, Thesis, ThesisDraft, ThesisEdit,
+    ResearchPeriod, ResearchReport, RunRecord, StoredFinancialEvent, Thesis, ThesisDraft, ThesisEdit,
 )
 from .research_sources import SourceBatch
 
@@ -313,6 +313,15 @@ class ResearchStore:
         placeholders = ",".join("?" for _ in ids)
         with self.connect() as db:
             return _rows(db.execute(f"SELECT data FROM research_evidence WHERE id IN ({placeholders})", ids), EvidenceItem)
+
+    def event_candidates(self, news: list[EvidenceItem]) -> list[StoredFinancialEvent]:
+        published = [item.publishedAt for item in news if item.publishedAt is not None]
+        if not published:
+            return []
+        with self.connect() as db:
+            return _rows(db.execute("""
+                SELECT data FROM financial_event WHERE published BETWEEN ? AND ? ORDER BY published DESC, id
+            """, (_iso(min(published) - EVENT_WINDOW), _iso(max(published) + EVENT_WINDOW))), StoredFinancialEvent)
 
     def events(self, limit: int = 100) -> list[FinancialEvent]:
         with self.connect() as db:

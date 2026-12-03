@@ -13,7 +13,7 @@ from .models import Overview
 from .polymarket import PredictionDetail
 from .research_models import (
     Analogue, Change, Claim, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, Nature, Reading, Relationship,
-    ResearchPeriod, Signal, Thesis, ThesisReview,
+    ResearchPeriod, Signal, StoredFinancialEvent, Thesis, ThesisReview,
 )
 from .research_sources import MacroPoint, MacroSeries, SourceBatch
 
@@ -25,6 +25,7 @@ BOND_ID = "XNAS:TLT"
 BTC_ID = "CRYPTO:BTC-USD"
 ETH_ID = "CRYPTO:ETH-USD"
 DEFAULT_ASSETS = (INDEX_ID, BTC_ID, SECTOR_ID, ETH_ID, BENCHMARK_ID, BOND_ID, "XNAS:MU", "XNAS:WDC")
+EVENT_WINDOW = timedelta(days=3)
 TOPICS = {
     "半导体": ("半导体", "芯片", "semiconductor", "nvidia", "micron", "hbm", "nand", "dram", "ddr5"),
     "存储": ("存储", "memory", "micron", "hbm", "nand", "dram", "ddr5"),
@@ -98,27 +99,40 @@ def _title_key(title: str) -> str:
 
 
 def event_groups(
-    news: list[EvidenceItem], existing: list[FinancialEvent], theses: list[Thesis], names: dict[str, str], now: datetime,
+    news: list[EvidenceItem], existing: list[StoredFinancialEvent], theses: list[Thesis], names: dict[str, str], now: datetime,
+    *, archived: dict[str, EvidenceItem],
 ) -> list[FinancialEvent]:
     cache = {event.id: event for event in existing}
+    owners = {item.id: event.id for event in existing for item in event.evidence}
+    earliest = {
+        event.id: event.firstPublishedAt or min((item.publishedAt for item in event.evidence if item.publishedAt is not None),
+                                               default=event.publishedAt)
+        for event in existing
+    }
     for article in news:
-        if article.publishedAt is None:
+        published = article.publishedAt
+        if published is None:
             continue
         title = _title_key(article.title)
         if not title:
             continue
-        link = _canonical_url(article.url) if article.url else None
-        similar = next((event for event in cache.values()
-                        if (event.evidence[0].source == "demo") == (article.source == "demo")
-                        and abs((event.publishedAt - article.publishedAt).total_seconds()) <= 3 * 86400
-                        and (_title_key(event.title) == title
-                             or link and any(item.url and _canonical_url(item.url) == link for item in event.evidence)
-                             or len(title) >= 26 and SequenceMatcher(None, _title_key(event.title), title, autojunk=False).ratio() >= 0.91)), None)
-        event_id = similar.id if similar else key("event", title, article.publishedAt.date(), article.source == "demo")
+        event_id = owners.get(article.id) or key("event", article.id)
+        similar = cache.get(event_id)
+        if similar is None:
+            link = _canonical_url(article.url) if article.url else None
+            similar = next((event for event in cache.values()
+                            if (event.evidence[0].source == "demo") == (article.source == "demo")
+                            and event.publishedAt - EVENT_WINDOW <= published <= earliest[event.id] + EVENT_WINDOW
+                            and (_title_key(event.title) == title
+                                 or link and any(item.url and _canonical_url(item.url) == link for item in event.evidence)
+                                 or len(title) >= 26 and SequenceMatcher(None, _title_key(event.title), title, autojunk=False).ratio() >= 0.91)), None)
+            if similar is not None:
+                event_id = similar.id
         previous = {item.id: item for item in similar.evidence} if similar else {}
-        if (archived := previous.get(article.id)) is not None:
-            article = article.model_copy(update={"observedAt": archived.observedAt,
-                "instruments": sorted(set(article.instruments + archived.instruments))})
+        member = previous.get(article.id)
+        if original := archived.get(article.id) or member:
+            article = article.model_copy(update={"observedAt": original.observedAt,
+                "instruments": sorted(set(article.instruments + (member or original).instruments))})
         previous[article.id] = article
         # 同一原文由多个源转报时只保留一条，优先保留明确的官方来源。
         by_link = {}
@@ -131,6 +145,8 @@ def event_groups(
             else:
                 by_link[link] = item
         evidence = list(by_link.values())[:12]
+        first_published = min(earliest.get(event_id, published), published)
+        earliest[event_id] = first_published
         instruments = sorted({instrument for source in evidence for instrument in source.instruments}
                              | set(assets_for(article.title, names)))
         topics = [topic for topic, terms in TOPICS.items() if any(_mentions(item.title, term) for item in evidence for term in terms)]
@@ -138,9 +154,10 @@ def event_groups(
             _mentions(entry.title, term) for term in thesis.keywords for entry in evidence)]
         leading = evidence[0]
         nature: Nature = leading.nature or "report"
-        cache[event_id] = FinancialEvent(
+        cache[event_id] = StoredFinancialEvent(
             id=event_id, title=leading.title, firstSeenAt=similar.firstSeenAt if similar else now, lastSeenAt=now,
-            publishedAt=max(item.publishedAt or now for item in evidence), nature=nature,
+            firstPublishedAt=first_published, publishedAt=max(similar.publishedAt, published) if similar else published,
+            nature=nature,
             evidence=evidence, instruments=instruments, topics=topics, thesisIds=thesis_ids,
             horizon="待核对", reasoning="按标题、原文来源和标的整理，影响方向待核实。",
             counterpoint="多篇报道可能引用同一消息源。",

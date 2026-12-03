@@ -96,6 +96,10 @@ class FinancialEvent(BaseModel):
     nextCheck: str
 
 
+class StoredFinancialEvent(FinancialEvent):
+    firstPublishedAt: UtcDatetime | None = None
+
+
 class Signal(BaseModel):
     id: str
     kind: Literal["price", "volume", "relative", "divergence", "probability", "thesis", "event", "derivative", "arbitrage"]

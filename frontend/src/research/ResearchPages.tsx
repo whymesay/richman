@@ -4,17 +4,18 @@ import { Form, Link, useLoaderData, useNavigate, useSearchParams } from 'react-r
 import { safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses } from './api';
-import { readResearch, writeResearch } from './api';
+import { readResearch, readTasks, writeResearch } from './api';
 import type {
   Evidence, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period, Report, Settings, Stance,
   Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
 import {
-  CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel, PageHeading,
-  Panel, SourcesTable, ThesisReviewDetails, formatNumber, modelDiagnosticLabel, natureLabel, periodLabel, sourceLabel,
-  thesisLabel, triggerLabel, useResearchAction,
+  CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel,
+  NewResearchNotice, PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, modelDiagnosticLabel,
+  natureLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel, useResearchAction,
 } from './ui';
+import { useVisibleResearch } from './useVisibleResearch';
 
 const splitLines = (value: string) => value.split(/[\n,，]/).map((line) => line.trim()).filter(Boolean);
 const statusOptions = Object.entries(thesisLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>);
@@ -185,12 +186,16 @@ function MonitorEditor({ draft, instruments, theses, onSaved }: { draft: Monitor
 }
 
 export function AgentsPage() {
-  const { monitors, runs, instruments, theses, settings } = useLoaderData<typeof loadMonitors>();
+  const { tasks: initial, instruments, theses, settings } = useLoaderData<typeof loadMonitors>();
   const [draft, setDraft] = useState<MonitorDraft | Monitor | null>(null);
   const [version, setVersion] = useState(0);
   const action = useResearchAction();
+  const { monitors, runs } = useVisibleResearch(initial, (_current, options) => readTasks(options), action.busy);
+  const latestReportId = runs.find((run) => run.status === 'completed')?.id;
+  const initialReportId = initial.runs.find((run) => run.status === 'completed')?.id;
   function startEdit(item: MonitorDraft | Monitor) { setDraft(item); setVersion((counter) => counter + 1); }
   return <><PageHeading title="自动研究任务" description={settings.automatic ? '后台调度正在运行。' : '当前部署已暂停后台调度，可手动运行任务。'} />
+    <NewResearchNotice reportId={latestReportId} initialId={initialReportId} />
     <div className="research-grid">
       <Panel title="设置研究任务" action={<button className="secondary-button" type="button" onClick={() => startEdit(emptyMonitor)}>手动设置</button>}>
         <form className="research-form" onSubmit={(event) => {

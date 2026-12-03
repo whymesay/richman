@@ -249,6 +249,12 @@ export function Feedback({ message, problem }: { message?: string; problem?: str
   return <>{message && <p className="research-feedback" role="status">{message}</p>}{problem && <p className="research-feedback is-error" role="alert">{problem}</p>}</>;
 }
 
+export function NewResearchNotice({ reportId, initialId }: { reportId?: string; initialId?: string }) {
+  return <div role="status">{reportId && reportId !== initialId && <p className="research-feedback">
+    有新研究可查看。<Link className="text-link" to={`/history/${encodeURIComponent(reportId)}`}>查看归档 ↗</Link>
+  </p>}</div>;
+}
+
 export function ResearchRouteError() {
   const error = useRouteError();
   const missing = isRouteErrorResponse(error) && error.status === 404;

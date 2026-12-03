@@ -84,6 +84,7 @@ export interface Report {
   calendar: CalendarRelease[]; limitations: string[]; reading: Reading;
   dailyStatusLabel: string | null; freshnessCheckedAt: string | null;
 }
+export interface ResearchStatus { reportId: string | null }
 export interface ReportSummary { id: string; period: Period; createdAt: string; headline: string; method: Method; taskId: string | null }
 
 export interface MonitorDraft {

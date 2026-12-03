@@ -1,13 +1,14 @@
-import { useEffect } from 'react';
-import { Link, useLoaderData, useRevalidator, useSearchParams } from 'react-router';
+import { Link, useLoaderData, useSearchParams } from 'react-router';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import type { loadEvidence, loadHistory, loadOverview, loadRadar, loadReport } from './api';
-import { writeResearch } from './api';
+import { readOverview, readResearchStatus, writeResearch } from './api';
 import type { Evidence, Mark, Period, Report, Signal } from './contract';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
-  PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol, modelDiagnosticLabel, periodLabel, signed, sourceLabel, useResearchAction,
+  NewResearchNotice, PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol,
+  modelDiagnosticLabel, periodLabel, signed, sourceLabel, useResearchAction,
 } from './ui';
+import { useVisibleResearch } from './useVisibleResearch';
 
 const kinds: Record<string, string> = {
   price: '量价异动', volume: '成交量', relative: '相对强弱', divergence: '跨市场背离', probability: '隐含概率',
@@ -139,18 +140,22 @@ function ReportContent({ report }: { report: Report }) {
   </div>;
 }
 
+function useLatestReport(initial: { report: Report | null }, period: Period | null, paused = false) {
+  return useVisibleResearch(initial, async (current, options) => {
+    const { reportId } = await readResearchStatus(period, options);
+    if (options.signal?.aborted || reportId === (current.report?.id ?? null)) return current;
+    return { report: reportId === null ? null : await readOverview(period, options) };
+  }, paused).report;
+}
+
 export function OverviewPage() {
-  const { report, settings } = useLoaderData<typeof loadOverview>();
+  const initial = useLoaderData<typeof loadOverview>();
+  const { settings } = initial;
   const [query, setQuery] = useSearchParams();
   const requested = query.get('period') as Period | null;
-  const period = requested ?? report?.period ?? 'intraday';
   const task = useResearchAction();
-  const { revalidate } = useRevalidator();
-  useEffect(() => {
-    if (report || !settings.automatic || requested) return;
-    const timeout = window.setInterval(() => void revalidate(), 3500);
-    return () => window.clearInterval(timeout);
-  }, [report, settings.automatic, requested, revalidate]);
+  const report = useLatestReport(initial, requested, task.busy);
+  const period = requested ?? report?.period ?? 'intraday';
   return <>
     <PageHeading title="市场总览"><Link className="text-link" to="/history">研究历史</Link>
       <button className="research-primary" type="button" disabled={task.busy} onClick={() => void task.execute(async () => {
@@ -163,6 +168,7 @@ export function OverviewPage() {
         aria-pressed={period === value} onClick={() => setQuery({ period: value })}>{label}</button>)}
     </div>
     <Feedback {...task} />
+    <NewResearchNotice reportId={report?.id} initialId={initial.report?.id} />
     {report ? <ReportContent report={report} /> : <Empty title={`暂无${periodLabel[period]}报告`}>
       <p>{settings.automatic && !requested ? '启动时会自动生成研究。也可以手动发起。' : '生成研究以刷新行情、新闻和已配置的数据源。'}</p>
     </Empty>}
@@ -170,10 +176,12 @@ export function OverviewPage() {
 }
 
 export function RadarPage() {
-  const report = useLoaderData<typeof loadRadar>();
+  const initial = useLoaderData<typeof loadRadar>();
+  const report = useLatestReport(initial, null);
   const [query, setQuery] = useSearchParams();
   const kind = query.get('kind') ?? '';
   return <><PageHeading title="机会雷达" description="按可复核的规则筛选值得研究的变化。" />
+    <NewResearchNotice reportId={report?.id} initialId={initial.report?.id} />
     <label className="research-field research-filter-select"><span>信号类型</span><select value={kind} onChange={(event) => setQuery(event.target.value ? { kind: event.target.value } : {})}>
       <option value="">全部信号</option>{Object.entries(kinds).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
     </select></label>

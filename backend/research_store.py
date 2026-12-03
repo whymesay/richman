@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS prediction (
 );
 CREATE TABLE IF NOT EXISTS prediction_evaluation (id TEXT PRIMARY KEY REFERENCES prediction(id), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS portfolio_position (instrument_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS research_watchlist (instrument_id TEXT PRIMARY KEY NOT NULL);
 """
 Model = TypeVar("Model", bound=BaseModel)
 RETRY_DELAY = timedelta(minutes=5)
@@ -245,6 +246,14 @@ class ResearchStore:
                 yield db
         finally:
             db.close()
+
+    def watched_instruments(self) -> list[str]:
+        with self.connect() as db:
+            return [instrument_id for (instrument_id,) in db.execute("SELECT instrument_id FROM research_watchlist ORDER BY rowid")]
+
+    def follow_instrument(self, instrument_id: str) -> None:
+        with self.connect() as db:
+            db.execute("INSERT INTO research_watchlist VALUES (?) ON CONFLICT(instrument_id) DO NOTHING", (instrument_id,))
 
     def claim(self, period: ResearchPeriod, now: datetime, task: Monitor | None, next_at: datetime | None) -> StoredRun:
         attempt = 0

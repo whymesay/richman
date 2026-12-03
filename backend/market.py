@@ -57,6 +57,10 @@ US_EQUITY_INSTRUMENTS = tuple(
         ("XNAS", "MU", "Micron Technology"),
         ("XNAS", "WDC", "Western Digital"),
         ("XNAS", "TLT", "iShares 20+ Year Treasury Bond ETF"),
+        ("XNAS", "AMD", "Advanced Micro Devices"),
+        ("XNAS", "MRVL", "Marvell Technology"),
+        ("XNAS", "ARM", "Arm Holdings"),
+        ("XNAS", "ALAB", "Astera Labs"),
     )
 )
 

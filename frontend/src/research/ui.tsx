@@ -32,6 +32,7 @@ const errorLabel: Record<string, string> = {
   unknown_research_evidence: '有引用尚未入库，请刷新证据列表。', probability_market_required: '隐含概率监控需要填写 Polymarket 条件 ID。',
   prediction_baseline_unavailable: '该标的没有可用于预测的最新完整日线。', portfolio_csv_header: 'CSV 表头至少包含 instrumentId 和 quantity。',
   portfolio_csv_empty: 'CSV 没有可导入的持仓。', instrument_not_found: '找不到所选标的。',
+  market_source_unavailable: '行情源暂不可用。添加关注需要最新完整日线。',
 };
 
 export function formatNumber(value: number | null | undefined) {

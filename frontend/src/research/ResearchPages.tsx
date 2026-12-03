@@ -2,16 +2,18 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Form, Link, useLoaderData, useNavigate, useSearchParams } from 'react-router';
 import { safeSourceUrl } from '../shared/display';
-import type { Instrument } from '../stocks/contract';
-import type { loadEvents, loadMacro, loadMonitors, loadSettings, loadTheses } from './api';
+import type { Instrument, SourceMeta } from '../stocks/contract';
+import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses } from './api';
 import { readResearch, writeResearch } from './api';
 import type {
-  Evidence, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period, Report, Stance, Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
+  Evidence, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period, Report, Settings, Stance,
+  Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel, PageHeading,
-  Panel, SourcesTable, ThesisReviewDetails, formatNumber, modelDiagnosticLabel, natureLabel, periodLabel, thesisLabel, triggerLabel, useResearchAction,
+  Panel, SourcesTable, ThesisReviewDetails, formatNumber, modelDiagnosticLabel, natureLabel, periodLabel, sourceLabel,
+  thesisLabel, triggerLabel, useResearchAction,
 } from './ui';
 
 const splitLines = (value: string) => value.split(/[\n,，]/).map((line) => line.trim()).filter(Boolean);
@@ -332,8 +334,38 @@ export function SourcesPage() {
   </>;
 }
 
+function WatchlistPanel({ settings, instruments }: { settings: Settings; instruments: Instrument[] }) {
+  const [query, setQuery] = useState('');
+  const [checked, setChecked] = useState<{ id: string; source?: string } | null>(null);
+  const task = useResearchAction();
+  const search = query.trim().toLowerCase();
+  const matches = search ? instruments.filter(({ id, name }) => `${id} ${name}`.toLowerCase().includes(search)) : [];
+  return <Panel title="关注标的">
+    <dl className="research-facts"><div><dt>当前关注</dt><dd>{settings.instruments.join('、') || '暂无关注标的'}</dd></div></dl>
+    {settings.unknownInstruments.length > 0 && <p className="research-feedback is-error" role="alert">
+      关注列表中的标的 {settings.unknownInstruments.join('、')} 未注册。
+    </p>}
+    <label className="research-field"><span>搜索标的</span><input type="search" value={query} maxLength={120}
+      onChange={(event) => setQuery(event.target.value)} placeholder="代码、名称或标的 ID" /></label>
+    {search && (matches.length ? <DataTable caption="匹配的标的" labels={['标的', '交易所', '币种', '关注']}>
+      {matches.map((item) => <tr key={item.id}>
+        <th scope="row">{item.symbol} · {item.name}</th><td>{item.mic ?? '加密现货'}</td><td>{item.currency}</td>
+        <td>{settings.instruments.includes(item.id) ? '已关注' : <button className="research-primary" type="button"
+          aria-label={`验证并添加 ${item.symbol}`} disabled={task.busy} onClick={() => void task.execute(async () => {
+            setChecked({ id: item.id });
+            const source = await writeResearch<SourceMeta>('/settings/watchlist', { instrumentId: item.id });
+            await task.refresh();
+            setChecked({ id: item.id, source: sourceLabel[source.source] ?? source.source });
+          })}>验证并添加</button>}</td>
+      </tr>)}
+    </DataTable> : <p className="research-feedback is-error" role="status">未找到已注册标的。</p>)}
+    <Feedback message={checked?.source ? `已关注 ${checked.id}，行情来源为${checked.source}。` : task.busy ? '正在验证行情来源…' : ''}
+      problem={task.problem && checked ? `${checked.id} ${task.problem}` : ''} />
+  </Panel>;
+}
+
 export function SettingsPage() {
-  const settings = useLoaderData<typeof loadSettings>();
+  const { settings, instruments } = useLoaderData<typeof loadInstrumentSettings>();
   const [modelTest, setModelTest] = useState<ModelDiagnostic | null>(null);
   const task = useResearchAction();
   return <><PageHeading title="系统设置" />
@@ -343,6 +375,7 @@ export function SettingsPage() {
         <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
         <div><dt>更改配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
       </dl></Panel>
+      <WatchlistPanel settings={settings} instruments={instruments} />
       <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" disabled={task.busy}
         onClick={() => void task.execute(async () => {
           setModelTest(null);

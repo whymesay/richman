@@ -16,7 +16,7 @@ import { loadInstruments, loadOverview } from './stocks/api';
 import { cryptoPath, stocksPath } from './stocks/contract';
 import {
   loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
-  loadPortfolio, loadRadar, loadReport, loadSettings, loadTheses,
+  loadInstrumentSettings, loadPortfolio, loadRadar, loadReport, loadSettings, loadTheses,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
 import './styles.css';
@@ -145,7 +145,7 @@ const router = createBrowserRouter([
       { path: '/history/evidence/:id', loader: loadEvidence,
         errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).EvidencePage }) },
       { path: '/sources', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SourcesPage }) },
-      { path: '/settings', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SettingsPage }) },
+      { path: '/settings', loader: loadInstrumentSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SettingsPage }) },
       ...[stocksPath, cryptoPath].map((path) => ({
         path,
         loader: loadInstruments,

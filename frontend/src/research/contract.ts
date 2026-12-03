@@ -103,7 +103,7 @@ export interface Run {
 }
 export interface Settings {
   automatic: boolean; localModel: string | null; modelConfigError: string | null; notify: boolean; configured: string[];
-  instruments: string[]; conditionId: string | null; statuses: SourceMeta[];
+  instruments: string[]; unknownInstruments: string[]; conditionId: string | null; statuses: SourceMeta[];
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
 export interface MacroData { macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }

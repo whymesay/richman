@@ -110,10 +110,12 @@ class ResearchEngine:
             raise ValueError("Invalid RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS") from None
         if any(asset not in instruments for association in self.polymarket_associations.values() for asset in association.instruments):
             raise ValueError("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS contains an unknown instrument ID")
-        configured_assets = [value.strip() for value in getenv("RICHMAN_RESEARCH_INSTRUMENTS", "").split(",")]
-        self.assets = [asset for asset in (configured_assets if any(configured_assets) else DEFAULT_ASSETS) if asset in instruments]
-        if not self.assets:
-            self.assets = list(instruments)[:6]
+        configured_assets = [asset for value in getenv("RICHMAN_RESEARCH_INSTRUMENTS", "").split(",") if (asset := value.strip())]
+        defaults = [asset for asset in DEFAULT_ASSETS if asset in instruments]
+        self.assets = configured_assets or defaults or list(instruments)[:6]
+
+    def _watched_assets(self) -> list[str]:
+        return list(dict.fromkeys((*self.assets, *self.store.watched_instruments())))
 
     def settings(self) -> SourceSettings:
         channels = {
@@ -124,10 +126,13 @@ class ResearchEngine:
             "Binance USDⓈ-M 衍生品": self.use_derivatives, "官方发布日历": bool(getenv("RICHMAN_RESEARCH_CALENDARS")),
         }
         latest = self.store.latest()
+        watched = self._watched_assets()
         return SourceSettings(automatic=self.automatic, localModel=self.local_model.name if self.local_model else None,
                               modelConfigError=self.model_config_error,
                               notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
-                              instruments=self.assets, conditionId=self.condition, statuses=latest.sources if latest else [])
+                              instruments=[asset for asset in watched if asset in self.instruments],
+                              unknownInstruments=[asset for asset in watched if asset not in self.instruments],
+                              conditionId=self.condition, statuses=latest.sources if latest else [])
 
     def plan(self, prompt: str) -> MonitorDraft:
         names = {asset: instrument.name for asset, instrument in self.instruments.items()}
@@ -227,15 +232,25 @@ class ResearchEngine:
             draft = MonitorDraft(name=name, trigger=trigger, period=period)
             self.store.seed_monitor(Monitor(**draft.model_dump(), id=f"sys-{period}", revision=1, nextRunAt=next_run(draft, self.now())))
 
+    def _snapshot(self, asset: str) -> Overview | None:
+        try:
+            return self.overview(asset)
+        except (OSError, UpstreamUnavailable, ValueError):
+            LOGGER.warning("Research instrument unavailable")
+            return None
+
+    def follow_instrument(self, instrument_id: str) -> SourceMeta | None:
+        snapshot = self._snapshot(instrument_id)
+        if snapshot is None or not snapshot.bars or snapshot.marketMeta.status != "fresh":
+            return None
+        self.store.follow_instrument(instrument_id)
+        return snapshot.marketMeta
+
     def _collect_snapshots(self, target: list[str]) -> dict[str, Overview]:
         snapshots = {}
         for asset in dict.fromkeys(target):
-            if asset not in self.instruments:
-                continue
-            try:
-                snapshots[asset] = self.overview(asset)
-            except (ConnectionError, TimeoutError, UpstreamUnavailable, ValueError, OSError):
-                LOGGER.warning("Research instrument unavailable")
+            if asset in self.instruments and (snapshot := self._snapshot(asset)) is not None:
+                snapshots[asset] = snapshot
         return snapshots
 
     async def _quote(self, markets: PredictionMarkets, condition: str, outcome: str) -> tuple[MarketMark, EvidenceItem, PredictionDetail] | None:
@@ -316,7 +331,8 @@ class ResearchEngine:
         positions = await run_in_threadpool(self.store.positions)
         theses = await run_in_threadpool(self.store.theses)
         pending = await run_in_threadpool(self.store.pending)
-        target = [*(monitor.instruments if monitor else []), *self.assets,
+        watched = await run_in_threadpool(self._watched_assets)
+        target = [*(monitor.instruments if monitor else []), *watched,
                   *(item.instrumentId for item in positions), *(asset for thesis in theses for asset in thesis.instruments),
                   *(asset for item in pending for asset in (item.instrumentId, item.benchmarkId) if asset)]
         snapshots, fresh_sources = await asyncio.gather(
@@ -329,7 +345,8 @@ class ResearchEngine:
         arb = (await complete_set_signal(markets.source, probability[2], self.now)
                if probability and isinstance(markets.source, PublicPolymarket) else None)
         return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
-                                   (quote_mark, quote_evidence) if probability else None, quote_previous, observation, extras, arb)
+                                   (quote_mark, quote_evidence) if probability else None, quote_previous, observation, extras, arb,
+                                   watched=watched)
 
     async def _publish(
         self, run: StoredRun, monitor: Monitor | None, scheduled: bool, prior: ResearchReport | None,
@@ -337,6 +354,7 @@ class ResearchEngine:
         probability: tuple[MarketMark, EvidenceItem] | None, quote_previous: MarketMark | None,
         observation: tuple[str, MarketMark, EvidenceItem] | None,
         extras: tuple[list[MarketMark], list[EvidenceItem]], arb: tuple[Signal, EvidenceItem] | None,
+        *, watched: list[str],
     ) -> ResearchReport | None:
         period = run.period
         now = self.now()
@@ -516,8 +534,8 @@ class ResearchEngine:
                                       status=mark.status if mark else "unavailable", venue=symbol)
                            for symbol in ("BTCUSDT", "ETHUSDT")
                            for mark in [next((item for item in extras[0] if item.id == f"{symbol}:mark"), None)])
-        for asset in self.assets:
-            if asset not in snapshots:
+        for asset in watched:
+            if asset in self.instruments and asset not in snapshots:
                 sources.append(SourceMeta(source="instrument", fetchedAt=None, through=None, status="unavailable", venue=asset))
         report = ResearchReport(
             id=run.id, period=period, createdAt=created_at, previousId=prior.id if prior else None,

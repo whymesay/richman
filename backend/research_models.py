@@ -344,8 +344,13 @@ class SourceSettings(BaseModel):
     notify: bool
     configured: list[str]
     instruments: list[str]
+    unknownInstruments: list[str]
     conditionId: str | None
     statuses: list[SourceMeta]
+
+
+class WatchlistEntry(Input):
+    instrumentId: InstrumentId
 
 
 class ResearchQuery(Input):

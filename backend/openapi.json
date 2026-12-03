@@ -2894,6 +2894,47 @@
         ],
         "title": "DailyIndicators"
       },
+      "EarningsOutlook": {
+        "properties": {
+          "period": {
+            "type": "string",
+            "title": "Period"
+          },
+          "comparisonPeriod": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparisonperiod"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          },
+          "ranges": {
+            "items": {
+              "$ref": "#/components/schemas/GuidanceRange"
+            },
+            "type": "array",
+            "title": "Ranges"
+          }
+        },
+        "type": "object",
+        "required": [
+          "period",
+          "comparisonPeriod",
+          "url",
+          "ranges"
+        ],
+        "title": "EarningsOutlook"
+      },
       "EventAnalysis": {
         "properties": {
           "revision": {
@@ -3202,6 +3243,16 @@
                 "type": "null"
               }
             ]
+          },
+          "material": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchMaterial"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3406,6 +3457,94 @@
         ],
         "title": "FinancialEvent"
       },
+      "FinancialMetric": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "previousValue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousvalue"
+          },
+          "previousStart": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousstart"
+          },
+          "previousEnd": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousend"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "value",
+          "unit",
+          "start",
+          "end",
+          "previousValue",
+          "previousStart",
+          "previousEnd",
+          "url"
+        ],
+        "title": "FinancialMetric"
+      },
       "FundamentalFact": {
         "properties": {
           "field": {
@@ -3495,6 +3634,44 @@
           "url"
         ],
         "title": "FundamentalFact"
+      },
+      "GuidanceRange": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis"
+          },
+          "low": {
+            "type": "number",
+            "title": "Low"
+          },
+          "high": {
+            "type": "number",
+            "title": "High"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "approximate": {
+            "type": "boolean",
+            "title": "Approximate",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "basis",
+          "low",
+          "high",
+          "unit"
+        ],
+        "title": "GuidanceRange"
       },
       "HTTPValidationError": {
         "properties": {
@@ -3943,6 +4120,38 @@
           "evidenceId"
         ],
         "title": "MarketMark"
+      },
+      "MaterialExcerpt": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "text"
+        ],
+        "title": "MaterialExcerpt"
       },
       "ModelDiagnostic": {
         "properties": {
@@ -6376,6 +6585,107 @@
           "taskId"
         ],
         "title": "ReportSummary"
+      },
+      "ResearchMaterial": {
+        "properties": {
+          "accession": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accession"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form"
+          },
+          "filed": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filed"
+          },
+          "reportDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportdate"
+          },
+          "financials": {
+            "items": {
+              "$ref": "#/components/schemas/FinancialMetric"
+            },
+            "type": "array",
+            "title": "Financials"
+          },
+          "outlook": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EarningsOutlook"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "excerpts": {
+            "items": {
+              "$ref": "#/components/schemas/MaterialExcerpt"
+            },
+            "type": "array",
+            "title": "Excerpts"
+          },
+          "reportedFrom": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportedfrom"
+          },
+          "reportedFromUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportedfromurl"
+          }
+        },
+        "type": "object",
+        "title": "ResearchMaterial"
       },
       "ResearchQuery": {
         "properties": {

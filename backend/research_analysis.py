@@ -42,6 +42,9 @@ MACRO_NAMES = {"CPIAUCSL": "美国 CPI（季调）", "UNRATE": "美国失业率"
 COMPANY_ALIASES = {"XNAS:MU": ("美光科技", "美光", "Micron"), "XNAS:WDC": ("西部数据",)}
 
 
+_NEWS_NATURE_RANK = {"official": 0, "report": 1, "rumor": 2, None: 3}
+
+
 def key(*parts: object) -> str:
     return sha256("\x1f".join(map(str, parts)).encode()).hexdigest()
 
@@ -90,10 +93,17 @@ def collect_news(snapshots: dict[str, Overview], batch: SourceBatch, now: dateti
             continue
         doc_id = key("article", _canonical_url(str(document.url)), document.publishedAt, document.title, False)
         previous = news.get(doc_id)
+        instruments = sorted(set(document.instruments + (previous.instruments if previous else [])))
+        if previous and (_NEWS_NATURE_RANK[previous.nature] < _NEWS_NATURE_RANK[document.kind]
+                         or (previous.nature == document.kind and previous.material and previous.material.has_content
+                             and not (document.material and document.material.has_content))):
+            previous.instruments = instruments
+            continue
         news[doc_id] = EvidenceItem(
-            id=doc_id, kind="news", title=document.title, source=document.source, url=str(document.url),
+            id=key(doc_id, str(document.url), document.material.model_dump_json()) if document.material else doc_id,
+            kind="news", title=document.title, source=document.source, url=str(document.url), material=document.material,
             publishedAt=document.publishedAt, observedAt=now, nature=document.kind, detail=document.publisher,
-            instruments=sorted(set(document.instruments + (previous.instruments if previous else []))),
+            instruments=instruments,
         )
     return sorted(news.values(), key=lambda article: article.publishedAt or now, reverse=True)
 
@@ -112,7 +122,7 @@ _RULE_EVENT_CONCLUSION = EventConclusion(
 
 def event_evidence_versions(evidence: list[EvidenceItem]) -> dict[str, str]:
     # Preserve the archived news fingerprint across collection times and evidence schema changes.
-    return {item.id: key(item.model_dump_json(exclude={"observedAt", "url", "filing", "calculation", "polymarket"}))
+    return {item.id: key(item.model_dump_json(exclude={"observedAt", "url", "filing", "calculation", "polymarket", "material"}))
             for item in evidence}
 
 
@@ -165,12 +175,17 @@ def event_groups(
         previous[article.id] = article
         # 同一原文由多个源转报时只保留一条，优先保留明确的官方来源。
         by_link = {}
-        ranking = {"official": 0, "report": 1, "rumor": 2, None: 3}
-        for item in sorted(previous.values(), key=lambda entry: ranking[entry.nature]):
+        for item in sorted(previous.values(), key=lambda entry: _NEWS_NATURE_RANK[entry.nature]):
             link = _canonical_url(item.url) if item.url else item.id
             if link in by_link:
                 merged = by_link[link]
-                by_link[link] = merged.model_copy(update={"instruments": sorted(set(merged.instruments + item.instruments))})
+                instruments = sorted(set(merged.instruments + item.instruments))
+                if (item.id == article.id and item.source == merged.source and item.nature == merged.nature and item.material
+                        and (merged.material is None or item.material.has_original_detail
+                             or (item.material.has_content and not merged.material.has_original_detail)
+                             or not merged.material.has_content)):
+                    merged = item
+                by_link[link] = merged.model_copy(update={"instruments": instruments})
             else:
                 by_link[link] = item
         evidence = list(by_link.values())[:12]
@@ -178,9 +193,10 @@ def event_groups(
         earliest[event_id] = first_published
         instruments = sorted({instrument for source in evidence for instrument in source.instruments}
                              | set(assets_for(article.title, names)))
-        topics = [topic for topic, terms in TOPICS.items() if any(_mentions(item.title, term) for item in evidence for term in terms)]
+        descriptions = [text for entry in evidence for text in _material_text(entry)]
+        topics = [topic for topic, terms in TOPICS.items() if any(_mentions(text, term) for text in descriptions for term in terms)]
         thesis_ids = [thesis.id for thesis in theses if set(thesis.instruments).intersection(instruments) or any(
-            _mentions(entry.title, term) for term in thesis.keywords for entry in evidence)]
+            _mentions(text, term) for term in thesis.keywords for text in descriptions)]
         leading = evidence[0]
         nature: Nature = leading.nature or "report"
         material = dict(
@@ -553,6 +569,10 @@ def _statement(text: str, prefixes: dict[str, re.Pattern[str]]) -> tuple[str | N
     return issuer, text
 
 
+def _material_text(item: EvidenceItem) -> list[str]:
+    return [item.title, *(excerpt.text for excerpt in item.material.excerpts)] if item.material else [item.title]
+
+
 def thesis_statements(
     theses: list[Thesis], reviews: list[ThesisReview], evidence: dict[str, EvidenceItem],
 ) -> dict[ThesisStatement, list[str]]:
@@ -598,7 +618,7 @@ def review_theses(
                               if item.instruments else assets_for(item.title, scoped_names, include_sector_aliases=False))
                     if not assets:
                         continue
-                elif any(_mentions(item.title, term) for term in thesis.keywords):
+                elif any(_mentions(text, term) for term in thesis.keywords for text in _material_text(item)):
                     assets = []
                 else:
                     continue
@@ -614,8 +634,14 @@ def review_theses(
                 linked.append(event.id)
         titles: dict[str, list[tuple[str, list[str]]]] = {}
         for item, fact, assets in new.values():
-            if fact and item.source != "demo" and item.nature in ("official", "report") and not _UNCERTAIN_TITLE.search(item.title):
+            if (fact and item.source != "demo" and not _UNCERTAIN_TITLE.search(item.title)
+                    and (item.nature == "official" or item.nature == "report" and item.material is None)):
                 titles.setdefault(fact, []).append((item.id, assets))
+            if item.source != "demo" and item.nature == "official" and item.material is not None:
+                for metric in item.material.financials:
+                    if statement := metric.direction_statement():
+                        _, normalized = _statement(statement, {})
+                        titles.setdefault(normalized, []).append((item.id, assets))
 
         def matching_ids(index: int, text: str) -> list[str]:
             issuer, fact = _statement(text, prefixes)
@@ -649,6 +675,8 @@ def review_theses(
             finding = f"新增 {len(new)} 条关联材料，单条假设仍待核对。"
         else:
             finding = "本轮没有新增关联证据。"
+        if (challenge_ids or support_ids) and any(item.material is not None for item, _, _ in new.values()):
+            finding = f"新增 {len(new)} 条关联材料。{finding}"
         support = sum(item.stance == "support" for item in thesis.evidence)
         oppose = sum(item.stance == "oppose" for item in thesis.evidence)
         reviews.append(ThesisReview(
@@ -659,6 +687,38 @@ def review_theses(
                 (hypothesis.nextCheck for hypothesis in thesis.hypotheses if hypothesis.nextCheck), None),
         ))
     return reviews
+
+
+def material_claims(items: list[EvidenceItem], last_at: datetime | None) -> list[Claim]:
+    fresh = [item for item in items if item.material and item.material.has_content and item.observedAt is not None
+             and (last_at is None or item.observedAt > last_at)]
+    claims = []
+    for item in fresh:
+        material = item.material
+        if material is None or not material.financials:
+            continue
+        parts = []
+        for metric in material.financials:
+            value = f"{metric.value:.2f}%" if metric.unit == "%" else f"{metric.value:,.0f} USD"
+            change = metric.direction_statement()
+            parts.append(f"{metric.label} {value}" + (f"（{change.removeprefix(metric.label)}）" if change else ""))
+        claims.append(Claim(text=f"新增 MU 财务披露（截至 {material.reportDate}） · " + "，".join(parts), evidenceIds=[item.id]))
+        break
+    for item in fresh:
+        if item.material and (outlook := item.material.outlook):
+            ranges = [row for row in outlook.ranges if row.basis == "GAAP"][:2]
+            if ranges:
+                values = "，".join(f"{row.label} 约 {row.low:,.2f} {row.unit}" if row.approximate
+                                  else f"{row.label} {row.low:,.2f}–{row.high:,.2f} {row.unit}" for row in ranges)
+                claims.append(Claim(text=f"新增 MU {outlook.period} 管理层 GAAP 指引 · {values}。后续核对实际披露。", evidenceIds=[item.id]))
+            break
+    for item in fresh:
+        if item.material and item.material.excerpts and not item.material.outlook and not item.material.financials:
+            label = {"official": "新增官方披露摘录", "rumor": "新增待核实传闻", "report": "新增媒体报道，待核对原始出处"}.get(item.nature, "新增材料")
+            excerpt = item.material.excerpts[-1].text[:180]
+            claims.append(Claim(text=f"{label} · {item.title[:160]}。{excerpt}", evidenceIds=[item.id]))
+            break
+    return claims
 
 
 def rule_reading(

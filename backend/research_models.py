@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints
 
 from .models import SourceMeta, UtcDatetime
+from .research_materials import ResearchMaterial
 from .polymarket import CONDITION_ID
 from .research_sources import CalendarRelease, FilingReference, MacroSeries
 
@@ -63,6 +64,7 @@ class EvidenceItem(BaseModel):
     filing: FilingReference | None = None
     calculation: CalculationTrace | None = None
     polymarket: PolymarketEvidence | None = None
+    material: ResearchMaterial | None = None
 
 
 class MarketMark(BaseModel):

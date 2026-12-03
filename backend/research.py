@@ -22,7 +22,7 @@ from .polymarket import PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
 from .research_analysis import (
     BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, assets_for, collect_news, compare, current_mark_status,
-    event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks,
+    event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks, material_claims,
     price_marks, probability_mark, probability_signal, relationships, review_theses, rule_reading, thesis_signals,
     thesis_statements, with_event_analysis,
 )
@@ -77,6 +77,14 @@ def _with_fallback(batch: SourceBatch, prior: SourceBatch, now: datetime) -> Sou
         if event.source in failed and event.date >= now.astimezone(NEW_YORK).date():
             recovered.add(event.source)
             batch.calendar.append(event)
+    prior_outlooks = {doc.id: doc.material for doc in prior.documents if doc.material and doc.material.outlook}
+    for document in batch.documents:
+        current = document.material
+        previous = prior_outlooks.get(document.id)
+        if (current and current.outlook and previous and current.outlook == previous.outlook
+                and not any(item.url and item.url.fragment and item.url.fragment.startswith("page=") for item in current.excerpts)):
+            current.excerpts.extend(item for item in previous.excerpts
+                                    if item.url and item.url.fragment and item.url.fragment.startswith("page="))
     batch.calendar.sort(key=lambda item: (item.date, item.title))
     fallback = {status.source: status for status in prior.statuses}
     batch.statuses = [fallback.get(status.source, status).model_copy(update={"status": "stale"})
@@ -463,11 +471,15 @@ class ResearchEngine:
         statements = thesis_statements(theses, reviews, article_ids) if model else {}
         statement_keys = {f"H{index}": key for index, key in enumerate(statements, 1)}
         statement_refs = list(dict.fromkeys(ref for refs in statements.values() for ref in refs))[:12]
+        materials = material_claims(evidence, last_report_at)
         index_intraday = next((mark for mark in marks if mark.id == f"{INDEX_ID}:intraday"), None)
         prioritized = dict.fromkeys([*([index_intraday.evidenceId] if index_intraday else []),
                                      *statement_refs, *(ref for ids in event_refs.values() for ref in ids),
+                                     *(ref for claim in materials for ref in claim.evidenceIds),
                                      *(mark.evidenceId for mark in marks), *old_ids, *article_ids])
         question = f"生成{period}市场综述。关注主题状态、主要变化、潜在反证以及下一项检查。"
+        if materials:
+            question += "分别指出新增披露、影响哪条假设及还需什么数据。区分已披露财务数据、管理层指引和媒体转述。"
         if period == "intraday":
             question += "盘中延迟行情请注明时点和前收盘基准，完整日线状态请注明对应交易日。"
         if monitor and monitor.prompt:
@@ -525,6 +537,8 @@ class ResearchEngine:
         if synthesis:
             reading = (synthesis.reading.model_copy(update={"headline": reading.headline})
                        if index_intraday else synthesis.reading)
+        if materials:
+            reading = reading.model_copy(update={"summary": [*materials, *reading.summary][:5]})
         sources = [status.model_copy(update={"venue": status.venue or asset})
                    for asset, snapshot in snapshots.items() for status in (snapshot.marketMeta, snapshot.newsMeta)] + batch.statuses
         if probability:

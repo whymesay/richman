@@ -5,7 +5,7 @@ import type { LinkProps } from 'react-router';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
-import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, ModelDiagnostic, Monitor, Nature, Period, Thesis, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
+import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, ModelDiagnostic, Monitor, Nature, Period, ResearchMaterial, Thesis, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
 import { describeFredSource } from './macroSources';
 
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
@@ -101,6 +101,51 @@ export function EvidenceLinks({ ids, evidence = [], reportId, evidenceLink }: {
   ))}</span>;
 }
 
+function MaterialDetails({ material, nature }: { material: ResearchMaterial; nature: Nature | null }) {
+  const outlook = material.outlook;
+  const outlookUrl = safeSourceUrl(outlook?.url);
+  const originUrl = safeSourceUrl(material.reportedFromUrl);
+  return <>
+    {material.accession && <p>SEC 文件编号 {material.accession} · {material.form}
+      {material.filed && ` · 申报日 ${material.filed}`}{material.reportDate && ` · 报告日期 ${material.reportDate}`}</p>}
+    {material.financials.length > 0 && <DataTable caption="已披露财务数据" labels={['指标', '报告期', '披露值', '对照期', '对照值', '变动']}>
+      {material.financials.map((row) => {
+        const url = safeSourceUrl(row.url);
+        const delta = row.previousValue === null ? null : row.value - row.previousValue;
+        return <tr key={row.label}>
+          <th scope="row">{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{row.label} ↗</a> : row.label}</th>
+          <td>{row.start ? `${row.start} 至 ` : '截至 '}{row.end}</td><td>{formatNumber(row.value)} {row.unit}</td>
+          <td>{row.previousEnd ? `${row.previousStart ? `${row.previousStart} 至 ` : '截至 '}${row.previousEnd}` : '—'}</td>
+          <td>{row.previousValue === null ? '—' : `${formatNumber(row.previousValue)} ${row.unit}`}</td>
+          <td>{delta === null ? '—' : `${delta > 0 ? '+' : ''}${formatNumber(delta)} ${row.unit === '%' ? '个百分点' : row.unit}`}</td>
+        </tr>;
+      })}
+    </DataTable>}
+    {outlook && <>
+      <p>{outlookUrl ? <a className="text-link" href={outlookUrl} target="_blank" rel="noreferrer">{outlook.period} 管理层指引 ↗</a> : `${outlook.period} 管理层指引`}
+        {outlook.comparisonPeriod && ` · 公告对照财季 ${outlook.comparisonPeriod}`} · 待实际披露验证</p>
+      <DataTable caption="管理层指引区间" labels={['指标', '口径', '下限', '上限']}>
+        {outlook.ranges.map((row) => <tr key={`${row.label}-${row.basis}`}>
+          <th scope="row">{row.label}</th><td>{row.basis}</td>
+          {row.approximate ? <td colSpan={2}>约 {formatNumber(row.low)} {row.unit}</td>
+            : <><td>{formatNumber(row.low)} {row.unit}</td><td>{formatNumber(row.high)} {row.unit}</td></>}
+        </tr>)}
+      </DataTable>
+    </>}
+    {originUrl ? <p>转述来源 <a className="text-link" href={originUrl} target="_blank" rel="noreferrer">{material.reportedFrom ?? new URL(originUrl).hostname} ↗</a></p>
+      : material.reportedFrom && <p>转述来源 {material.reportedFrom}</p>}
+    {(nature === 'report' || nature === 'rumor') && <p className="research-muted">
+      {material.reportedFrom || originUrl ? '转述内容待核对原始披露。' : '订阅未声明是否转述，报道内容待交叉核对。'}
+    </p>}
+    {material.excerpts.map((excerpt) => {
+      const url = safeSourceUrl(excerpt.url);
+      return <p className="source-text" key={`${excerpt.label}-${excerpt.text}`}>
+        <strong>{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{excerpt.label} ↗</a> : excerpt.label}</strong>{' · '}{excerpt.text}
+      </p>;
+    })}
+  </>;
+}
+
 export function EvidenceRow({ item, evidence, evidenceLink }: { item: Evidence; evidence?: Evidence[]; evidenceLink?: EvidenceLinkFor }) {
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
@@ -122,6 +167,7 @@ export function EvidenceRow({ item, evidence, evidenceLink }: { item: Evidence; 
         {conceptUrl && <p><a className="text-link" href={conceptUrl} target="_blank" rel="noreferrer">us-gaap:{item.filing.field} ↗</a></p>}
       </>}
       {item.detail && <p>{item.detail}</p>}
+      {item.material && <MaterialDetails material={item.material} nature={item.nature} />}
       {rules && !item.detail?.includes(rules) && <>
         <h3>归档判定规则</h3>
         <p className="source-text">{rules}</p>

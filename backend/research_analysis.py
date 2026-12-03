@@ -107,8 +107,8 @@ _RULE_EVENT_CONCLUSION = EventConclusion(
 
 
 def event_evidence_versions(evidence: list[EvidenceItem]) -> dict[str, str]:
-    # Evidence IDs already capture the canonical URL. Collection times do not change the material.
-    return {item.id: key(item.model_dump_json(exclude={"observedAt", "url"})) for item in evidence}
+    # Preserve the archived news fingerprint across collection times and evidence schema changes.
+    return {item.id: key(item.model_dump_json(exclude={"observedAt", "url", "filing", "calculation"})) for item in evidence}
 
 
 def event_evidence_version(versions: dict[str, str]) -> str:

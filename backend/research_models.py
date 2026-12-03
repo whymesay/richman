@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraint
 
 from .models import SourceMeta, UtcDatetime
 from .polymarket import CONDITION_ID
-from .research_sources import CalendarRelease, MacroSeries
+from .research_sources import CalendarRelease, FilingReference, MacroSeries
 
 
 ResearchPeriod = Literal["premarket", "intraday", "close", "weekly"]
@@ -22,9 +22,14 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class CalculationTrace(BaseModel):
+    formula: str
+    inputEvidenceIds: list[str]
+
+
 class EvidenceItem(BaseModel):
     id: str
-    kind: Literal["price", "news", "macro", "probability", "derivative"]
+    kind: Literal["price", "news", "macro", "probability", "derivative", "fundamental", "calculation"]
     title: str
     source: str
     publishedAt: UtcDatetime | None = None
@@ -36,6 +41,8 @@ class EvidenceItem(BaseModel):
     unit: str | None = None
     detail: str | None = None
     nature: Nature | None = None
+    filing: FilingReference | None = None
+    calculation: CalculationTrace | None = None
 
 
 class MarketMark(BaseModel):

@@ -1992,6 +1992,27 @@
         ],
         "title": "BriefRequest"
       },
+      "CalculationTrace": {
+        "properties": {
+          "formula": {
+            "type": "string",
+            "title": "Formula"
+          },
+          "inputEvidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Inputevidenceids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "formula",
+          "inputEvidenceIds"
+        ],
+        "title": "CalculationTrace"
+      },
       "CalendarRelease": {
         "properties": {
           "id": {
@@ -2628,7 +2649,9 @@
               "news",
               "macro",
               "probability",
-              "derivative"
+              "derivative",
+              "fundamental",
+              "calculation"
             ],
             "title": "Kind"
           },
@@ -2742,6 +2765,26 @@
               }
             ],
             "title": "Nature"
+          },
+          "filing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilingReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calculation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalculationTrace"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2752,6 +2795,73 @@
           "source"
         ],
         "title": "EvidenceItem"
+      },
+      "FilingReference": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "filed": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed"
+          },
+          "cik": {
+            "type": "string",
+            "title": "Cik"
+          },
+          "accession": {
+            "type": "string",
+            "title": "Accession"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "10-K",
+              "10-Q",
+              "10-K/A",
+              "10-Q/A"
+            ],
+            "title": "Form"
+          },
+          "conceptUrl": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Concepturl"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "start",
+          "end",
+          "filed",
+          "cik",
+          "accession",
+          "form",
+          "conceptUrl"
+        ],
+        "title": "FilingReference"
       },
       "FinancialEvent": {
         "properties": {
@@ -2885,10 +2995,6 @@
             "type": "string",
             "title": "Field"
           },
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
           "start": {
             "anyOf": [
               {
@@ -2911,6 +3017,35 @@
             "format": "date",
             "title": "Filed"
           },
+          "cik": {
+            "type": "string",
+            "title": "Cik"
+          },
+          "accession": {
+            "type": "string",
+            "title": "Accession"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "10-K",
+              "10-Q",
+              "10-K/A",
+              "10-Q/A"
+            ],
+            "title": "Form"
+          },
+          "conceptUrl": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Concepturl"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
           "value": {
             "type": "number",
             "title": "Value"
@@ -2930,10 +3065,14 @@
         "type": "object",
         "required": [
           "field",
-          "title",
           "start",
           "end",
           "filed",
+          "cik",
+          "accession",
+          "form",
+          "conceptUrl",
+          "title",
           "value",
           "unit",
           "url"

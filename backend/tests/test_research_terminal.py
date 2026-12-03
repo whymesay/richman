@@ -20,7 +20,9 @@ from backend.research_analysis import collect_news, key
 from backend.research_model import LocalResearchModel
 from backend.research_models import EvidenceItem, FinancialEvent, MonitorDraft
 from backend.models import SourceMeta
-from backend.research_sources import MacroPoint, SourceBatch, SourceDocument, _FeedLocation, _fundamentals, _ics_releases, _series
+from backend.research_sources import (
+    MacroPoint, ResearchSources, SourceBatch, SourceDocument, _FeedLocation, _fundamentals, _ics_releases, _series,
+)
 from backend.research_store import ResearchStore
 
 
@@ -118,6 +120,103 @@ class ResearchTerminalTest(TestCase):
             self.assertTrue(any("BTC-USD" in row["title"] for row in response.json()["tools"]))
             with restarted.app.state.research.store.connect() as db:
                 self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_workspace_sec_citations_open_calculation_operands_and_original_filings_after_restart(self):
+        cases = json.loads(Path(__file__).with_name("sec_workbench_cases.json").read_text(encoding="utf-8"))
+        filing_root = "https://www.sec.gov/Archives/edgar/data/723125"
+        concept_path = "/api/xbrl/companyconcept/CIK0000723125/us-gaap/"
+        app = self.make_app()
+        engine = app.state.research
+        engine.assets = ["XNAS:MU"]
+
+        def sec_response(request):
+            self.assertEqual(request.url.host, "data.sec.gov")
+            self.assertTrue(request.url.path.startswith(concept_path))
+            field = request.url.path.removeprefix(concept_path).removesuffix(".json")
+            return httpx.Response(200, json=cases.get(field, {"units": {}}))
+
+        def model_response(request):
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            findings = {item["title"]: item for item in payload["calculations"]}
+            by_ref = {item["ref"]: item for item in payload["evidence"]}
+            margin_ref, = findings["XNAS:MU · 净利率"]["refs"]
+            income_ref, = findings["XNAS:MU · 净利润"]["refs"]
+            income_input, revenue_input = by_ref[margin_ref]["inputRefs"]
+            self.assertEqual(income_input, income_ref)
+            self.assertEqual((by_ref[margin_ref]["value"], by_ref[income_ref]["value"], by_ref[revenue_input]["value"]),
+                             (25, 150_000_000, 600_000_000))
+            self.assertEqual(findings["XNAS:MU · 净利润"]["url"], by_ref[income_ref]["url"])
+            self.assertTrue(by_ref[income_ref]["url"].startswith(filing_root + "/"))
+            self.assertEqual(by_ref[income_ref]["filing"]["filed"], "2026-11-06")
+            reading = {"headline": "财报核对", "summary": [
+                {"text": "净利润 150,000,000 USD。", "evidenceIds": [income_ref]},
+                {"text": "同期净利率 25%。", "evidenceIds": [margin_ref]},
+            ], "risks": [], "nextChecks": []}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"reading": reading})}}]})
+
+        question = {"question": "MU 的财报净利润和净利率是多少？"}
+        with TestClient(app) as client:
+            self.assertEqual(client.post(f"{ROOT}/run", json={"period": "close"}).status_code, 201)
+            with patch.dict("os.environ", {"RICHMAN_SEC_USER_AGENT": "Richman test contact@example.com",
+                                          "RICHMAN_SEC_CIKS": '{"XNAS:MU":"723125"}'}):
+                engine.sources = ResearchSources.from_env()
+            engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+            factory = httpx.AsyncClient
+            with (
+                patch("backend.research_sources._client", side_effect=lambda: httpx.Client(transport=httpx.MockTransport(sec_response))),
+                patch("backend.research_model.httpx.AsyncClient",
+                      side_effect=lambda **kwargs: factory(transport=httpx.MockTransport(model_response), **kwargs)),
+            ):
+                response = client.post(f"{ROOT}/workspace", json=question)
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertEqual(result["method"], "local_model")
+                income_claim, margin_claim = result["reading"]["summary"]
+                income_ref, = income_claim["evidenceIds"]
+                margin_ref, = margin_claim["evidenceIds"]
+                by_id = {item["id"]: item for item in result["evidence"]}
+                engine.now = lambda: NOW + timedelta(hours=1)
+                repeated = client.post(f"{ROOT}/workspace", json=question).json()
+                self.assertEqual({item["id"]: item for item in repeated["evidence"] if item["kind"] in {"fundamental", "calculation"}},
+                                 {ref: item for ref, item in by_id.items() if item["kind"] in {"fundamental", "calculation"}})
+
+                engine.local_model = None
+                engine.now = lambda: NOW + timedelta(days=1)
+                amended = client.post(f"{ROOT}/workspace", json=question).json()
+                revised_margin, = amended["reading"]["summary"][0]["evidenceIds"]
+                self.assertNotEqual(revised_margin, margin_ref)
+                revised, = [item for item in amended["evidence"] if item["id"] == revised_margin]
+                self.assertEqual((revised["kind"], revised["value"]), ("calculation", 30))
+
+        with TestClient(self.make_app()) as restarted:
+            response = restarted.get(f"{ROOT}/evidence/{margin_ref}")
+            self.assertEqual(response.status_code, 200, response.text)
+            margin = response.json()
+            self.assertEqual(margin, by_id[margin_ref])
+            self.assertEqual((margin["kind"], margin["value"], margin["unit"]), ("calculation", 25, "%"))
+            trace = margin["calculation"]
+            self.assertEqual(trace["formula"], "净利润 ÷ 营业收入 × 100")
+            numerator, denominator = trace["inputEvidenceIds"]
+            self.assertEqual(numerator, income_ref)
+            self.assertEqual(restarted.get(f"{ROOT}/evidence/{revised_margin}").json(), revised)
+
+            for ref, value, accession, field in (
+                (numerator, 150_000_000, "0000723125-26-000013", "NetIncomeLoss"),
+                (denominator, 600_000_000, "0000723125-26-000014", "RevenueFromContractWithCustomerExcludingAssessedTax"),
+            ):
+                with self.subTest(field=field):
+                    response = restarted.get(f"{ROOT}/evidence/{ref}")
+                    self.assertEqual(response.status_code, 200, response.text)
+                    item = response.json()
+                    self.assertEqual(item, by_id[ref])
+                    self.assertEqual((item["kind"], item["value"], item["unit"], item["instruments"]),
+                                     ("fundamental", value, "USD", ["XNAS:MU"]))
+                    self.assertEqual(item["url"], f"{filing_root}/{accession.replace('-', '')}/{accession}-index.htm")
+                    self.assertEqual(item["filing"], {
+                        "field": field, "start": "2026-07-01", "end": "2026-09-30", "filed": "2026-11-06",
+                        "cik": "0000723125", "accession": accession, "form": "10-Q",
+                        "conceptUrl": f"https://data.sec.gov{concept_path}{field}.json",
+                    })
 
     def test_report_reviews_hypotheses_with_citations_and_preserves_thesis_revisions(self):
         instant = NOW

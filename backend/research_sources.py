@@ -56,12 +56,19 @@ class CalendarRelease(BaseModel):
     instruments: list[str] = Field(default_factory=list)
 
 
-class FundamentalFact(BaseModel):
+class FilingReference(BaseModel):
     field: str
-    title: str
     start: date | None
     end: date
     filed: date
+    cik: str
+    accession: str
+    form: Literal["10-K", "10-Q", "10-K/A", "10-Q/A"]
+    conceptUrl: HttpUrl
+
+
+class FundamentalFact(FilingReference):
+    title: str
     value: FiniteFloat
     unit: str
     url: HttpUrl
@@ -418,6 +425,10 @@ def _feed_documents(body: bytes, feed: _Feed, source: str, now: datetime) -> lis
     return _newest_documents(documents)
 
 
+def _sec_concept_url(field: str, cik: str) -> str:
+    return f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{field}.json"
+
+
 def _fundamentals(body: bytes, field: str, cik: str, cutoff: date) -> list[FundamentalFact]:
     payload = json.loads(body)
     if not isinstance(payload, dict) or not isinstance((units := payload.get("units")), dict):
@@ -426,21 +437,26 @@ def _fundamentals(body: bytes, field: str, cik: str, cutoff: date) -> list[Funda
     rows = units.get("USD", [])
     if not isinstance(rows, list):
         return []
+    concept_url = _sec_concept_url(field, cik)
     for item in rows[:20_000]:
-        if not isinstance(item, dict) or item.get("form") not in ("10-K", "10-Q", "10-K/A", "10-Q/A"):
+        if not isinstance(item, dict) or (form := item.get("form")) not in ("10-K", "10-Q", "10-K/A", "10-Q/A"):
             continue
         start, end, filed = (_iso_date(item.get(key)) for key in ("start", "end", "filed"))
         accession = item.get("accn")
         if (end is None or filed is None or not end <= filed <= cutoff or not isinstance(accession, str)
                 or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession)):
             continue
+        if item.get("start") is not None and (start is None or start > end):
+            continue
         pair = start, end
         if pair in reported and reported[pair].filed >= filed:
             continue
         try:
             url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{accession}-index.htm"
-            reported[pair] = FundamentalFact(field=field, title=_SEC_FACT_FIELDS[field], start=start, end=end, filed=filed,
-                                             value=item.get("val"), unit="USD", url=url)
+            reported[pair] = FundamentalFact(
+                field=field, title=_SEC_FACT_FIELDS[field], start=start, end=end, filed=filed,
+                cik=cik, accession=accession, form=form, conceptUrl=concept_url, value=item.get("val"), unit="USD", url=url,
+            )
         except ValueError:
             continue
     return sorted(reported.values(), key=lambda item: (item.end, item.filed), reverse=True)[:4]
@@ -530,7 +546,7 @@ class ResearchSources:
         facts = []
         with _client() as client:
             for field in _SEC_FACT_FIELDS:
-                url = f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{field}.json"
+                url = _sec_concept_url(field, cik)
                 rows = _fetch(client, url, lambda body: _fundamentals(body, field, cik, as_of),
                               headers={"User-Agent": self._sec_user_agent})
                 if rows:

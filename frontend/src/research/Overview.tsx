@@ -14,6 +14,14 @@ const kinds: Record<string, string> = {
   thesis: '投资逻辑', event: '事件线索', derivative: '衍生品', arbitrage: '盘口价差',
 };
 
+function MarkFreshness({ mark }: { mark: Mark }) {
+  return <span>{mark.currentStatus ? '当前时效' : '报告时效'} · {sourceLabel[mark.currentStatus ?? mark.status]}</span>;
+}
+
+function MarkTime({ mark }: { mark: Mark }) {
+  return mark.asOf ? <UtcTime value={mark.asOf} /> : mark.date ?? '—';
+}
+
 function Tile({ mark, report }: { mark: Mark; report: Report }) {
   const change = report.changes.find((item) => item.id === mark.id);
   const move = mark.category === 'probability' ? change?.delta ?? null : mark.move;
@@ -24,9 +32,10 @@ function Tile({ mark, report }: { mark: Mark; report: Report }) {
       <div className="research-tile-value"><strong>{formatNumber(mark.value)}</strong><span>{mark.unit}</span></div>
       <div className="research-tile-bottom">
         <span className="research-delta" data-direction={move && move < 0 ? 'down' : move && move > 0 ? 'up' : undefined}>{signed(move, unit)}</span>
-        <span>{mark.status === 'stale' ? '已过期' : mark.quality === 'delayed' || !mark.date ? <LocalTime value={mark.asOf} /> : mark.date}</span>
+        <MarkFreshness mark={mark} />
         <EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} />
       </div>
+      <p className="research-muted">数据时点 <MarkTime mark={mark} /></p>
     </li>
   );
 }
@@ -66,7 +75,9 @@ function CrossMarket({ report }: { report: Report }) {
 }
 
 function ReportContent({ report }: { report: Report }) {
-  const headlineMarks = [report.marks.find((mark) => mark.id === 'XNAS:QQQ:intraday') ?? report.marks.find((mark) => mark.id === 'XNAS:QQQ'),
+  const intraday = report.marks.find((mark) => mark.id === 'XNAS:QQQ:intraday');
+  const availableIntraday = intraday && (intraday.currentStatus ?? intraday.status) === 'fresh' ? intraday : undefined;
+  const headlineMarks = [availableIntraday ?? report.marks.find((mark) => mark.id === 'XNAS:QQQ') ?? intraday,
     report.marks.find((mark) => mark.id === 'CRYPTO:BTC-USD'),
     report.marks.find((mark) => mark.category === 'probability') ?? report.marks.find((mark) => mark.id === 'DGS10') ?? report.marks.find((mark) => mark.id === 'XNAS:SOXX')];
   const highlights = [...new Map(headlineMarks.filter((mark) => mark !== undefined).map((mark) => [mark.id, mark])).values()];
@@ -74,14 +85,20 @@ function ReportContent({ report }: { report: Report }) {
   return <div className="research-stack">
     <section className="research-lead" aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
-        <div className="research-meta"><span>{periodLabel[report.period]}研判</span><MethodLabel method={report.method} />
+        <div className="research-meta"><span>{periodLabel[report.period]}报告</span><MethodLabel method={report.method} />
           {report.marks.some((mark) => mark.source === 'demo') && <FixtureBadge />}</div>
         <h2 id="research-lead-title">{report.reading.headline}</h2>
         <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} />
       </div>
-      <dl className="research-lead-aside"><div><dt>市场状态</dt><dd>{report.statusLabel}</dd></div>
+      <dl className="research-lead-aside">
+        <div><dt>{report.period === 'weekly' ? '周累计状态' : '完整日线状态'}</dt><dd>{report.dailyStatusLabel ?? report.statusLabel}</dd></div>
+        {report.period === 'intraday' && <div>
+          <dt>{report.freshnessCheckedAt ? '当前盘中' : '报告时盘中'}</dt>
+          <dd>{availableIntraday ? `QQQ ${signed(availableIntraday.move)}` : intraday ? '盘中行情已过期' : '暂无可用盘中行情'}</dd>
+        </div>}
         <div><dt>研究焦点</dt><dd>{report.focus.length ? report.focus.join(' / ') : '等待有效线索'}</dd></div>
-        <div><dt>研究时间</dt><dd><UtcTime value={report.createdAt} /></dd></div>
+        <div><dt>报告生成</dt><dd><UtcTime value={report.createdAt} /></dd></div>
+        {report.freshnessCheckedAt && <div><dt>时效核对</dt><dd><UtcTime value={report.freshnessCheckedAt} /></dd></div>}
       </dl>
     </section>
     {highlights.length > 0 && <ul className="research-tiles" aria-label="主要市场观察">{highlights.map((mark) => <Tile key={mark.id} mark={mark} report={report} />)}</ul>}
@@ -106,10 +123,11 @@ function ReportContent({ report }: { report: Report }) {
       <Panel title="经济事件日历" action={<Link className="text-link" to="/macro">宏观数据 ↗</Link>}><CalendarList releases={report.calendar.slice(0, 5)} /></Panel>
     </div>
     <details className="research-details research-extra"><summary>全部行情、来源和研究局限</summary>
-      <DataTable caption="本轮全部市场观测" labels={['标的或指标', '最新值', '本期变化', '来源', '数据时点', '引用']}>
+      <DataTable caption="本轮全部市场观测" labels={['标的或指标', '最新值', '本期变化', '来源', '数据时点', '时效', '引用']}>
         {report.marks.map((mark) => <tr key={mark.id}><th scope="row">{mark.name}</th><td>{formatNumber(mark.value)} {mark.unit}</td>
           <td>{signed(mark.move, mark.moveUnit)}</td><td>{sourceLabel[mark.source] ?? mark.source}</td>
-          <td>{mark.quality === 'delayed' || !mark.date ? <UtcTime value={mark.asOf} /> : mark.date}</td><td><EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} /></td></tr>)}
+          <td>{mark.date && mark.asOf && <>{mark.date}<br /></>}<MarkTime mark={mark} /></td><td><MarkFreshness mark={mark} /></td>
+          <td><EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} /></td></tr>)}
       </DataTable>
       <SourcesTable items={report.sources} />
       <ul className="research-claims">{report.limitations.map((limit) => <li key={limit}>{limit}</li>)}</ul>

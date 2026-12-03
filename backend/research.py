@@ -16,9 +16,10 @@ from .notifications import notifier_from_env
 from .polymarket import PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
 from .research_analysis import (
-    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, assets_for, collect_news, compare, event_evidence_version, event_evidence_versions,
-    event_groups, find_signals, intraday_marks, key, macro_marks, price_marks, probability_mark, relationships,
-    review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
+    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, assets_for, collect_news, compare, current_mark_status,
+    event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks,
+    price_marks, probability_mark, relationships, review_theses, rule_reading, thesis_signals, thesis_statements,
+    with_event_analysis,
 )
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
@@ -297,7 +298,7 @@ class ResearchEngine:
         marks.extend(other_marks)
         evidence.extend(other_evidence)
         if period == "intraday" and self.intraday is not None:
-            minutes, price_evidence = await run_in_threadpool(intraday_marks, snapshots, self.intraday)
+            minutes, price_evidence = await run_in_threadpool(intraday_marks, snapshots, self.intraday, self.now)
             marks.extend(minutes)
             evidence.extend(price_evidence)
         marks.extend(extras[0])
@@ -350,7 +351,6 @@ class ResearchEngine:
                 await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="no_new_signal")
                 return None
         relations, analogues = relationships(snapshots)
-        status_label, reading = rule_reading(marks, signals, events, period)
         limits = ["美股日线在实际收盘满 20 分钟后更新。盘中报告有可用的 Alpaca 延迟分钟线时同时显示，相关性和历史对照仍以完整日线计算。",
                   "跨市场比较使用共同交易日期，各市场收盘时点不同。相似日期按同方向及涨跌幅接近程度匹配，因果关系待验证。"]
         if not batch.macro:
@@ -378,9 +378,13 @@ class ResearchEngine:
         statements = thesis_statements(theses, reviews, article_ids) if model else {}
         statement_keys = {f"H{index}": key for index, key in enumerate(statements, 1)}
         statement_refs = list(dict.fromkeys(ref for refs in statements.values() for ref in refs))[:12]
-        prioritized = dict.fromkeys([*statement_refs, *(ref for ids in event_refs.values() for ref in ids),
+        index_intraday = next((mark for mark in marks if mark.id == f"{INDEX_ID}:intraday"), None)
+        prioritized = dict.fromkeys([*([index_intraday.evidenceId] if index_intraday else []),
+                                     *statement_refs, *(ref for ids in event_refs.values() for ref in ids),
                                      *(mark.evidenceId for mark in marks), *old_ids, *article_ids])
         question = f"生成{period}市场综述。关注主题状态、主要变化、潜在反证以及下一项检查。"
+        if period == "intraday":
+            question += "盘中延迟行情请注明时点和前收盘基准，完整日线状态请注明对应交易日。"
         if monitor and monitor.prompt:
             question += f" 任务要求：{monitor.prompt}"
         synthesis = await self._synthesize(
@@ -389,7 +393,6 @@ class ResearchEngine:
         )
         new_analyses = {}
         if synthesis and model is not None:
-            reading = synthesis.reading
             analyzed_at = self.now()
             for assessment in synthesis.events:
                 event_id = assessment.id
@@ -424,6 +427,14 @@ class ResearchEngine:
                 for item in await run_in_threadpool(self.store.evidence, missing, report_id=event.analysis.reportId):
                     article_ids[item.id] = item
                     evidence.append(item)
+        created_at = self.now()
+        for mark in marks:
+            if (status := current_mark_status(mark, created_at, completed_equity=True)) is not None:
+                mark.status = status
+        status_label, daily_status_label, reading = rule_reading(marks, signals, events, period)
+        if synthesis:
+            reading = (synthesis.reading.model_copy(update={"headline": reading.headline})
+                       if index_intraday else synthesis.reading)
         sources = [status.model_copy(update={"venue": status.venue or asset})
                    for asset, snapshot in snapshots.items() for status in (snapshot.marketMeta, snapshot.newsMeta)] + batch.statuses
         if probability:
@@ -438,12 +449,13 @@ class ResearchEngine:
             if asset not in snapshots:
                 sources.append(SourceMeta(source="instrument", fetchedAt=None, through=None, status="unavailable", venue=asset))
         report = ResearchReport(
-            id=run.id, period=period, createdAt=now, previousId=prior.id if prior else None,
+            id=run.id, period=period, createdAt=created_at, previousId=prior.id if prior else None,
             taskId=monitor.id if monitor else None, method="local_model" if synthesis else "rules",
             model=model.name if synthesis and model else None, statusLabel=status_label,
             focus=list(dict.fromkeys(topic for event in events[:8] for topic in event.topics))[:4], marks=marks, changes=changes,
             evidence=evidence, sources=sources, events=displayed_events, signals=signals, relationships=relations, analogues=analogues,
             theses=reviews, calendar=batch.calendar[:40], limitations=limits, reading=reading,
+            dailyStatusLabel=daily_status_label,
         )
         evaluations = await run_in_threadpool(self._evaluate, pending, snapshots)
         await run_in_threadpool(self.store.finish, run, self.now(), report=report, snapshots=snapshots, batch=batch,
@@ -476,7 +488,7 @@ class ResearchEngine:
         known = {item.id: item for event in events for item in event.evidence}
         known.update({item.id: item for item in report.evidence})
         matched_assets = assets_for(question, {asset: instrument.name for asset, instrument in self.instruments.items()})
-        tools = await run_in_threadpool(research_tools, question, matched_assets, report, self.store)
+        tools = await run_in_threadpool(research_tools, question, matched_assets, report, self.store, now=self.now())
         sec_tools: list[ToolFinding] = []
         sec_evidence: dict[str, EvidenceItem] = {}
         wants_margin = any(term in question for term in ("净利率", "净利润率"))

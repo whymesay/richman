@@ -209,14 +209,16 @@ export function PortfolioPage() {
   }
   return <><PageHeading title="个人持仓"><Link className="text-link" to="/">更新研究行情</Link></PageHeading>
     <div className="research-stack">
-      <Panel title="持仓与收益">
+      <Panel title="持仓与收益" action={<span className="research-muted">时效核对 <UtcTime value={portfolio.freshnessCheckedAt} /></span>}>
         {analysis.demoPositionCount > 0 && <p className="research-note"><FixtureBadge /> {analysis.demoPositionCount} 条持仓使用样例价格。</p>}
         {analysis.missingPositionCount > 0 && <p className="research-note">{analysis.missingPositionCount} 条持仓缺少行情。下一轮研究将覆盖已登记标的。</p>}
         {analysis.leveragedPositionCount > 0 && <p className="research-note">{analysis.leveragedPositionCount} 条持仓标记有杠杆情景放大。</p>}
-        {analysis.positions.length ? <DataTable caption="个人持仓与每日收益贡献" labels={['标的', '数量', '市值', '浮动损益', '单日贡献', '行情', '操作']}>
+        {analysis.positions.length ? <DataTable caption="个人持仓与每日收益贡献" labels={['标的', '数量', '市值', '浮动损益', '单日贡献', '收盘价时点', '当前时效', '操作']}>
           {analysis.positions.map((position) => <tr key={position.instrumentId}><th scope="row"><Link className="text-link" to={stockPath(position.instrumentId)}>{labelSymbol(position.instrumentId)}</Link></th>
             <td>{position.quantity}</td><td>{formatNumber(position.marketValue)} {position.currency}</td><td>{formatNumber(position.unrealizedPnl)} · {ratio(position.unrealizedReturnRatio)}</td>
-            <td>{ratio(position.day?.contributionRatio)}</td><td>{{ demo: '本地样例', fresh: '可用', stale: '已过期', missing: '待采集' }[position.status]} {position.priceDate}</td>
+            <td>{ratio(position.day?.contributionRatio)}</td>
+            <td>{position.priceDate && <>{position.priceDate}<br /></>}<UtcTime value={position.priceAt} /></td>
+            <td>{{ demo: '本地样例', fresh: sourceLabel.fresh, stale: sourceLabel.stale, missing: '待采集' }[position.status]}</td>
             <td><button className="research-inline-button" type="button" onClick={() => setSelected(position)}>编辑</button>
               <button className="research-inline-button" type="button" onClick={() => setRemove(position.instrumentId)}>移除</button></td></tr>)}
         </DataTable> : <p className="research-muted">尚未登记持仓。</p>}

@@ -200,7 +200,7 @@ class PortfolioAnalysisTest(TestCase):
             BTC: overview(BTC, [bar(7, 90), bar(8, 100)], source="coinbase"),
             ETH: overview(ETH, [bar(7, 50), bar(8, 60)], source="okx"),
             demo_id: overview(demo_id, [bar(5, 100), bar(8, 110)], source="demo"),
-        }, overview(INDEX, [bar(5, 200), bar(8, 210)]))
+        }, overview(INDEX, [bar(5, 200), bar(8, 210)]), now=utc(9, 1))
         tech, bank, _, _, demo, missing = result.positions
         self.assertEqual((result.missingPositionCount, result.demoPositionCount, result.leveragedPositionCount), (1, 1, 1))
         self.assertEqual((demo.status, missing.status, missing.missingReason), ("demo", "missing", "overview_missing"))
@@ -236,6 +236,7 @@ class PortfolioAnalysisTest(TestCase):
                 stale: overview(stale, [bar(5, 100), bar(8, 110), bar(9, 1e300)]),
                 invalid: overview(invalid, [bar(8, 110, low=111)]),
             },
+            now=utc(9, 1),
         )
         self.assertEqual([row.status for row in result.positions], ["fresh", "stale", "missing"])
         self.assertEqual([row.day for row in result.positions], [None, None, None])
@@ -253,7 +254,7 @@ class PortfolioAnalysisTest(TestCase):
         benchmark = overview(INDEX, [bar(3, 1000), bar(5, 1100), bar(8, 1210), bar(9, 1331)])
         result = analyze_portfolio(
             [PortfolioPosition(instrumentId=key, quantity=1) for key in (A, B, BTC)],
-            {A: asset, B: gapped, BTC: crypto}, benchmark,
+            {A: asset, B: gapped, BTC: crypto}, benchmark, now=utc(10, 1),
         )
         matching = {frozenset((row.instrumentId, row.otherInstrumentId)): row for row in result.correlations}
         pair = matching[frozenset((A, B))]

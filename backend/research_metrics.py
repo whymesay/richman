@@ -9,10 +9,10 @@ from math import fsum, isclose
 from statistics import correlation, fmean
 from typing import Annotated, Literal
 
-from exchange_calendars import ExchangeCalendar, get_calendar
 from pydantic import BaseModel, ConfigDict, Field, validate_call
 
 from .demo import DEMO_SOURCE
+from .market import current_price_session, equity_calendar
 from .models import DailyBar, Overview, UtcDatetime
 
 
@@ -251,11 +251,6 @@ class _Observation:
     previous_date: date | None
 
 
-@lru_cache(maxsize=16)
-def _equity_calendar(year: int) -> ExchangeCalendar:
-    return get_calendar("XNYS", start=f"{year - 1:04}-12-01", end=f"{year + 1:04}-02-01")
-
-
 @lru_cache(maxsize=4096)
 def _session(asset_class: _AssetClass, day: date) -> tuple[datetime, datetime, date | None] | None:
     if asset_class == "crypto":
@@ -265,7 +260,7 @@ def _session(asset_class: _AssetClass, day: date) -> tuple[datetime, datetime, d
         return start, start + _DAY, day - _DAY if day > date.min else None
 
     try:
-        calendar = _equity_calendar(day.year)
+        calendar = equity_calendar(day.year)
         label = day.isoformat()
         if calendar.is_session(label):
             previous = calendar.previous_session(label).date() if day > calendar.first_session.date() else None
@@ -513,7 +508,9 @@ def event_study(
                       ])
 
 
-def _position_analysis(position: PortfolioPosition, overview: Overview | None, history: list[_Observation]) -> PositionAnalysis:
+def _position_analysis(
+    position: PortfolioPosition, overview: Overview | None, history: list[_Observation], now: datetime,
+) -> PositionAnalysis:
     row = PositionAnalysis(**position.model_dump())
     if overview is None:
         row.missingReason = "overview_missing"
@@ -531,10 +528,10 @@ def _position_analysis(position: PortfolioPosition, overview: Overview | None, h
 
     latest = history[-1]
     meta = overview.marketMeta
-    fresh = meta.status == "fresh" and latest.close_at == meta.through
-    row.status = "fresh" if fresh else "stale"
-    if row.source == DEMO_SOURCE:
-        row.status = "demo"
+    demo = row.source == DEMO_SOURCE
+    fresh = (meta.status == "fresh" and latest.close_at == meta.through
+             and (demo or latest.bar.sessionDate == current_price_session(overview.instrument.assetClass, now)))
+    row.status = "demo" if demo else "fresh" if fresh else "stale"
     row.priceDate = latest.bar.sessionDate
     row.priceAt = latest.close_at
     row.close = latest.bar.close
@@ -640,6 +637,7 @@ def _currency_analysis(
 
 def analyze_portfolio(
     positions: list[PortfolioPosition], overviews: dict[str, Overview], benchmark: Overview | None = None,
+    *, now: datetime,
 ) -> PortfolioAnalysis:
     """按报价币种汇总真实行情下的持仓，收益、权重和冲击均使用小数比率。"""
     scenarios = [
@@ -660,7 +658,7 @@ def analyze_portfolio(
         if (overview := overviews.get(instrument_id)) is not None and overview.instrument.id == instrument_id
     }
     rows = [
-        _position_analysis(position, overviews.get(position.instrumentId), histories.get(position.instrumentId, []))
+        _position_analysis(position, overviews.get(position.instrumentId), histories.get(position.instrumentId, []), now)
         for position in positions
     ]
     by_currency = defaultdict(list)
@@ -698,7 +696,7 @@ def analyze_portfolio(
         leveragedPositionCount=sum(row.leverage > 1 for row in rows),
         benchmarkId=benchmark_id, correlations=correlations, scenarioDefinitions=scenarios,
         limitations=[
-            "按报价币种分别汇总真实行情和合成样例。陈旧价格按最后收盘列示。",
+            "按报价币种分别汇总真实行情和合成样例。美股开盘后，上一交易日收盘价在当前估值中标为已过期。",
             "单日贡献以同币种、同收盘区间且有完整日线的持仓期初市值为分母，按期内数量不变计算。",
             "相关性使用相同起止时刻的本币日收益，至少需要三个重合区间和两组非常数序列。",
             "压力情景使用预设价格冲击。持仓的杠杆参数只放大或缩小情景冲击，实际账户杠杆需另行测算。",

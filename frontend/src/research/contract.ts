@@ -20,6 +20,7 @@ export interface Mark {
   id: string; name: string; category: 'equity' | 'crypto' | 'macro' | 'probability' | 'derivative'; value: number;
   unit: string; move: number | null; moveUnit: Unit; asOf: string | null; date: string | null; source: string;
   status: SourceMeta['status']; evidenceId: string; liquidity: string | null; quality: string | null;
+  currentStatus: SourceMeta['status'] | null;
 }
 
 export interface Claim { text: string; evidenceIds: string[] }
@@ -70,6 +71,7 @@ export interface Report {
   statusLabel: string; focus: string[]; marks: Mark[]; changes: Change[]; evidence: Evidence[]; sources: SourceMeta[];
   events: FinancialEvent[]; signals: Signal[]; relationships: Relationship[]; analogues: Analogue[]; theses: ThesisReview[];
   calendar: CalendarRelease[]; limitations: string[]; reading: Reading;
+  dailyStatusLabel: string | null; freshnessCheckedAt: string | null;
 }
 export interface ReportSummary { id: string; period: Period; createdAt: string; headline: string; method: Method; taskId: string | null }
 
@@ -122,6 +124,7 @@ export interface EventStudy { instrumentId: string; source: string; horizon: num
 export interface Position { instrumentId: string; quantity: number; entryPrice: number | null; sector: string; leverage: number; thesisId: string | null }
 export interface PositionAnalysis extends Position {
   status: 'fresh' | 'stale' | 'demo' | 'missing'; source: string | null; currency: string | null; priceDate: string | null;
+  priceAt: string | null;
   close: number | null; marketValue: number | null; unrealizedPnl: number | null; unrealizedReturnRatio: number | null;
   day: { pnl: number; returnRatio: number; contributionRatio: number | null } | null;
 }
@@ -134,6 +137,7 @@ export interface CurrencyAnalysis {
 }
 export interface Portfolio {
   positions: Position[]; calendar: CalendarRelease[]; events: FinancialEvent[];
+  freshnessCheckedAt: string;
   analysis: { positions: PositionAnalysis[]; byCurrency: Record<string, CurrencyAnalysis>; demoByCurrency: Record<string, CurrencyAnalysis>; missingPositionCount: number;
     demoPositionCount: number; leveragedPositionCount: number; benchmarkId: string | null; limitations: string[];
     correlations: { instrumentId: string; otherInstrumentId: string; otherIsBenchmark: boolean; sampleCount: number; correlation: number | null }[];

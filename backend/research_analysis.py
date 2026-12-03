@@ -1,19 +1,21 @@
 import re
 from collections import Counter
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from difflib import SequenceMatcher
 from hashlib import sha256
 from statistics import correlation
 from unicodedata import normalize
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-from .market import NEW_YORK, IntradayPrice
+from .market import (
+    NEW_YORK, IntradayPrice, current_price_session, delayed_equity_window, equity_calendar, last_completed_equity_session,
+)
 from .models import Overview
 from .polymarket import PredictionDetail
 from .research_models import (
     Analogue, Change, Claim, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, Nature, Reading, Relationship,
-    EventConclusion, ResearchPeriod, Signal, StoredEventAnalysis, StoredFinancialEvent, Thesis, ThesisReview,
+    EventConclusion, MarkStatus, ResearchPeriod, Signal, StoredEventAnalysis, StoredFinancialEvent, Thesis, ThesisReview,
 )
 from .research_sources import MacroPoint, MacroSeries, SourceBatch
 
@@ -26,6 +28,7 @@ BTC_ID = "CRYPTO:BTC-USD"
 ETH_ID = "CRYPTO:ETH-USD"
 DEFAULT_ASSETS = (INDEX_ID, BTC_ID, SECTOR_ID, ETH_ID, BENCHMARK_ID, BOND_ID, "XNAS:MU", "XNAS:WDC")
 EVENT_WINDOW = timedelta(days=3)
+QUOTE_MAX_AGE = timedelta(minutes=2)
 TOPICS = {
     "半导体": ("半导体", "芯片", "semiconductor", "nvidia", "micron", "hbm", "nand", "dram", "ddr5"),
     "存储": ("存储", "memory", "micron", "hbm", "nand", "dram", "ddr5"),
@@ -232,8 +235,42 @@ def price_marks(snapshots: dict[str, Overview], period: ResearchPeriod, now: dat
     return marks, evidence
 
 
+def _current_delayed_quote(through: datetime, now: datetime) -> bool:
+    calendar = equity_calendar(now.astimezone(NEW_YORK).year)
+    window = delayed_equity_window(calendar, now)
+    return window is not None and window[0] < through <= window[1]
+
+
+def _current_probability_quote(through: datetime, now: datetime) -> bool:
+    return -timedelta(seconds=10) <= now - through <= QUOTE_MAX_AGE
+
+
+def current_mark_status(mark: MarketMark, now: datetime, *, completed_equity: bool = False) -> MarkStatus | None:
+    if mark.source == "demo" or mark.category == "macro":
+        return None
+    if mark.status != "fresh":
+        return mark.status
+    through = mark.asOf
+    if through is None:
+        return "stale"
+    if mark.quality == "delayed":
+        fresh = _current_delayed_quote(through, now)
+    elif mark.category in ("equity", "crypto"):
+        if completed_equity and mark.category == "equity":
+            calendar = equity_calendar(now.astimezone(NEW_YORK).year)
+            expected = last_completed_equity_session(calendar, now)
+        else:
+            expected = current_price_session(mark.category, now)
+        fresh = through <= now and mark.date == expected
+    elif mark.category == "probability":
+        fresh = _current_probability_quote(through, now)
+    else:
+        fresh = abs(now - through) <= QUOTE_MAX_AGE
+    return "fresh" if fresh else "stale"
+
+
 def intraday_marks(
-    snapshots: dict[str, Overview], load: Callable[[str], IntradayPrice | None],
+    snapshots: dict[str, Overview], load: Callable[[str], IntradayPrice | None], clock: Callable[[], datetime],
 ) -> tuple[list[MarketMark], list[EvidenceItem]]:
     marks, evidence = [], []
     for asset, snapshot in snapshots.items():
@@ -241,11 +278,11 @@ def intraday_marks(
         if snapshot.instrument.assetClass != "equity" or meta.source != "alpaca" or meta.status != "fresh" or not snapshot.bars:
             continue
         quote = load(asset)
-        if quote is None:
+        if quote is None or not _current_delayed_quote(quote.through, clock()):
             continue
         session = quote.through.astimezone(NEW_YORK).date()
         baseline = snapshot.bars[-1]
-        if baseline.sessionDate >= session:
+        if baseline.sessionDate != equity_calendar(session.year).previous_session(session.isoformat()).date():
             continue
         move = (quote.price / baseline.close - 1) * 100
         title = f"{snapshot.instrument.symbol} 盘中（延迟）"
@@ -254,7 +291,8 @@ def intraday_marks(
             id=key("intraday", asset, quote.through, quote.price, baseline.sessionDate, baseline.close),
             kind="price", title=title, source=meta.source, eventDate=session, observedAt=quote.through,
             instruments=[asset], value=quote.price, unit=unit,
-            detail=f"常规交易时段已完成的 SIP 分钟线，较前一交易日收盘 {baseline.close:g} 变动 {move:+.2f}%。",
+            detail=f"截至 {quote.through.astimezone(UTC):%Y-%m-%d %H:%M} UTC 的常规时段 SIP 分钟线，"
+                   f"较前一交易日收盘 {baseline.close:g} 变动 {move:+.2f}%。",
         )
         evidence.append(item)
         marks.append(MarketMark(id=f"{asset}:intraday", name=title, category="equity", value=quote.price, unit=unit,
@@ -294,8 +332,7 @@ def probability_mark(detail: PredictionDetail, outcome: str, now: datetime) -> t
     if selected is None or selected.impliedProbability is None or selected.asOf is None:
         return None
     stamp = selected.bookAt if selected.method == "midpoint" and selected.bookAt else selected.asOf
-    age = now - stamp
-    current = -timedelta(seconds=10) <= age <= timedelta(minutes=2)
+    current = _current_probability_quote(stamp, now)
     spread = selected.spread
     depth = selected.bidSize is not None and selected.askSize is not None and min(selected.bidSize, selected.askSize) > 0
     usable_book = detail.source == "demo" or selected.bookAt is not None and depth
@@ -602,7 +639,9 @@ def review_theses(
     return reviews
 
 
-def rule_reading(marks: list[MarketMark], signals: list[Signal], events: list[FinancialEvent], period: ResearchPeriod) -> tuple[str, Reading]:
+def rule_reading(
+    marks: list[MarketMark], signals: list[Signal], events: list[FinancialEvent], period: ResearchPeriod,
+) -> tuple[str, str | None, Reading]:
     headline, label = "等待可比较的市场证据", "数据待补齐"
     outcome, risks, checks = [], [], []
     focus = [mark for mark in marks if mark.id in (INDEX_ID, BTC_ID) and mark.status == "fresh" and mark.move is not None]
@@ -617,11 +656,22 @@ def rule_reading(marks: list[MarketMark], signals: list[Signal], events: list[Fi
     elif focus:
         headline, label = "已有部分已收盘行情", "等待跨市场确认"
     if focus:
-        scope = "本周累计" if period == "weekly" else "最近收盘日"
+        scope = "本周累计" if period == "weekly" else "最近完整日线"
         outcome = [Claim(text=f"{scope}，{mark.name} {mark.move:+.2f}%（{mark.date}）。", evidenceIds=[mark.evidenceId]) for mark in focus]
         risks.append(Claim(text="不同市场的交易日与收盘时间可能错位。价格方向与相关性无法确认共同驱动因素。",
                            evidenceIds=[mark.evidenceId for mark in focus]))
+    daily_label = None
+    intraday = next((mark for mark in marks if mark.id == f"{INDEX_ID}:intraday" and mark.status == "fresh"), None)
+    if intraday is not None and intraday.move is not None:
+        daily_label = label
+        direction = "上涨" if intraday.move > 0 else "下跌" if intraday.move < 0 else "持平"
+        label = f"QQQ 盘中{direction}"
+        headline = f"{label} {abs(intraday.move):.2f}%"
+        outcome.insert(0, Claim(text=f"QQQ 延迟分钟线较前一交易日收盘 {intraday.move:+.2f}%。",
+                                evidenceIds=[intraday.evidenceId]))
     for signal in signals[:2]:
+        if intraday is not None and signal.evidenceIds == [intraday.evidenceId]:
+            continue
         outcome.append(Claim(text=f"{signal.title}。{signal.detail[:220]}", evidenceIds=signal.evidenceIds[:12]))
     if events:
         event = next((item for item in events if item.nature == "official"), events[0])
@@ -634,4 +684,4 @@ def rule_reading(marks: list[MarketMark], signals: list[Signal], events: list[Fi
                             evidenceIds=[probability.evidenceId]))
     if not checks and focus:
         checks.append(Claim(text="比较下一个完整收盘时段的价格和成交量，核对走势是否延续。", evidenceIds=[mark.evidenceId for mark in focus]))
-    return label, Reading(headline=headline, summary=outcome, risks=risks, nextChecks=checks)
+    return label, daily_label, Reading(headline=headline, summary=outcome, risks=risks, nextChecks=checks)

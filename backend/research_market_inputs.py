@@ -8,7 +8,7 @@ import httpx
 from .polymarket import SLUG, PredictionDetail
 from .polymarket_alerts import estimate_complete_set
 from .polymarket_source import PublicPolymarket, UpstreamUnavailable
-from .research_analysis import key
+from .research_analysis import QUOTE_MAX_AGE, key
 from .research_models import Change, EvidenceItem, MarketMark, Signal
 
 
@@ -63,7 +63,7 @@ async def derivatives(now: datetime) -> tuple[list[MarketMark], list[EvidenceIte
                 return [], []
         except (ValueError, OverflowError, TypeError, KeyError, AttributeError, httpx.HTTPError):
             return [], []
-        status = "fresh" if all(abs(now - item) <= timedelta(minutes=2) for item in (stamp, oi_stamp)) else "stale"
+        status = "fresh" if all(abs(now - item) <= QUOTE_MAX_AGE for item in (stamp, oi_stamp)) else "stale"
         base = symbol.removesuffix("USDT")
         marks, items = [], []
         for field, title, value, unit, measure, time in (

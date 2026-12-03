@@ -16,6 +16,7 @@ ConditionId = Annotated[str, StringConstraints(pattern=CONDITION_ID, to_lower=Tr
 Nature = Literal["official", "report", "rumor"]
 ThesisStatus = Literal["watch", "supported", "challenged", "invalidated"]
 Stance = Literal["support", "oppose", "unclassified"]
+MarkStatus = Literal["fresh", "stale", "empty", "unavailable"]
 
 
 class Input(BaseModel):
@@ -56,10 +57,11 @@ class MarketMark(BaseModel):
     asOf: UtcDatetime | None
     date: Date | None = None
     source: str
-    status: Literal["fresh", "stale", "empty", "unavailable"]
+    status: MarkStatus
     evidenceId: str
     liquidity: str | None = None
     quality: str | None = None
+    currentStatus: MarkStatus | None = None
 
 
 class Change(BaseModel):
@@ -231,6 +233,8 @@ class ResearchReport(BaseModel):
     calendar: list[CalendarRelease]
     limitations: list[str]
     reading: Reading
+    dailyStatusLabel: str | None = None
+    freshnessCheckedAt: UtcDatetime | None = None
 
 
 class ReportSummary(BaseModel):

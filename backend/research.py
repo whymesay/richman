@@ -16,16 +16,16 @@ from .notifications import notifier_from_env
 from .polymarket import PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
 from .research_analysis import (
-    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, assets_for, collect_news, compare, event_groups, find_signals,
-    intraday_marks, key, macro_marks, price_marks, probability_mark, relationships, review_theses, rule_reading,
-    thesis_signals, thesis_statements,
+    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, assets_for, collect_news, compare, event_evidence_version, event_evidence_versions,
+    event_groups, find_signals, intraday_marks, key, macro_marks, price_marks, probability_mark, relationships,
+    review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
 )
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
 from .research_model import LocalResearchModel, ModelReading
 from .research_models import (
-    Claim, EvidenceItem, MarketMark, Monitor, MonitorDraft, Reading, ResearchPeriod, ResearchReport,
-    RunRecord, Signal, SourceSettings, ToolFinding, WorkspaceResult,
+    Claim, EventConclusion, EvidenceItem, MarketMark, Monitor, MonitorDraft, Reading, ResearchPeriod, ResearchReport,
+    RunRecord, Signal, SourceSettings, StoredEventAnalysis, ToolFinding, WorkspaceResult,
 )
 from .research_query import research_tools
 from .research_sources import ResearchSources, SourceBatch
@@ -360,13 +360,26 @@ class ResearchEngine:
         if probability:
             limits.append("预测市场报价受价差、深度、参与者偏差和判定规则影响，事件实际概率仍有不确定性。")
         article_ids = {item.id: item for item in evidence}
-        chosen_events = events[:4]
-        event_refs = {event.id: [item.id for item in event.evidence[:3]] for event in chosen_events}
-        statements = thesis_statements(theses, reviews, article_ids) if self.local_model else {}
+        report_events = events[:24]
+        analyses = await run_in_threadpool(self.store.event_analyses, [event.id for event in report_events])
+        model = self.local_model
+        versions = {event.id: event_evidence_versions(event.evidence) for index, event in enumerate(report_events)
+                    if event.id in analyses or (model is not None and index < 4)}
+        event_refs = {}
+        if model is not None:
+            for event in report_events[:4]:
+                current = versions[event.id]
+                previous = analyses.get(event.id)
+                if previous is not None and previous.evidenceVersions == current:
+                    continue
+                refs = list(current) if previous is None else sorted(
+                    current, key=lambda ref: previous.evidenceVersions.get(ref) == current[ref])
+                event_refs[event.id] = refs[:3]
+        statements = thesis_statements(theses, reviews, article_ids) if model else {}
         statement_keys = {f"H{index}": key for index, key in enumerate(statements, 1)}
         statement_refs = list(dict.fromkeys(ref for refs in statements.values() for ref in refs))[:12]
-        prioritized = dict.fromkeys([*statement_refs, *(mark.evidenceId for mark in marks),
-                                     *(ref for ids in event_refs.values() for ref in ids), *old_ids, *article_ids])
+        prioritized = dict.fromkeys([*statement_refs, *(ref for ids in event_refs.values() for ref in ids),
+                                     *(mark.evidenceId for mark in marks), *old_ids, *article_ids])
         question = f"生成{period}市场综述。关注主题状态、主要变化、潜在反证以及下一项检查。"
         if monitor and monitor.prompt:
             question += f" 任务要求：{monitor.prompt}"
@@ -374,16 +387,43 @@ class ResearchEngine:
             [article_ids[ref] for ref in prioritized if ref in article_ids], question, event_refs,
             hypothesis_statements={alias: (statement[2], statements[statement]) for alias, statement in statement_keys.items()},
         )
-        if synthesis:
+        new_analyses = {}
+        if synthesis and model is not None:
             reading = synthesis.reading
-            assessments = {item.id: item.model_dump(exclude={"id", "evidenceIds"}) for item in synthesis.events}
-            events = [event.model_copy(update=assessments.get(event.id, {})) for event in events]
+            analyzed_at = self.now()
+            for assessment in synthesis.events:
+                event_id = assessment.id
+                previous = analyses.get(event_id)
+                conclusion = EventConclusion.model_validate(assessment.model_dump(exclude={"id", "evidenceIds"}))
+                citations = list(dict.fromkeys(assessment.evidenceIds))
+                changed = []
+                if previous is not None:
+                    changed = [field for field in EventConclusion.model_fields
+                               if getattr(conclusion, field) != getattr(previous.conclusion, field)]
+                    if set(citations) != set(previous.evidenceIds):
+                        changed.append("evidenceIds")
+                new_analyses[event_id] = StoredEventAnalysis(
+                    revision=previous.revision + 1 if previous else 1, evidenceVersion=event_evidence_version(versions[event_id]),
+                    analyzedAt=analyzed_at, model=model.name, reportId=run.id, evidenceIds=citations, changedFields=changed,
+                    conclusion=conclusion, evidenceVersions=versions[event_id],
+                )
+            analyses.update(new_analyses)
             if synthesis.hypothesisMatches:
                 equivalents = {statement_keys[alias]: refs for alias, refs in synthesis.hypothesisMatches.items()}
                 reviews = review_theses(theses, events, last_report_at, names=names, equivalents=equivalents)
                 signals[thesis_signal_slice] = thesis_signals(reviews)
-        elif self.local_model:
-            limits.append("本地模型暂不可用或返回缺少有效引用，本轮使用本地规则。")
+        elif model is not None:
+            limits.append("本地模型暂不可用或返回缺少有效引用，本轮市场综述使用本地规则。")
+        displayed_events = [with_event_analysis(event, analysis, versions[event.id])
+                            if (analysis := analyses.get(event.id)) else event for event in report_events]
+        for event in displayed_events:
+            if event.analysis is None:
+                continue
+            missing = [ref for ref in event.analysis.evidenceIds if ref not in article_ids]
+            if missing:
+                for item in await run_in_threadpool(self.store.evidence, missing, report_id=event.analysis.reportId):
+                    article_ids[item.id] = item
+                    evidence.append(item)
         sources = [status.model_copy(update={"venue": status.venue or asset})
                    for asset, snapshot in snapshots.items() for status in (snapshot.marketMeta, snapshot.newsMeta)] + batch.statuses
         if probability:
@@ -400,13 +440,14 @@ class ResearchEngine:
         report = ResearchReport(
             id=run.id, period=period, createdAt=now, previousId=prior.id if prior else None,
             taskId=monitor.id if monitor else None, method="local_model" if synthesis else "rules",
-            model=self.local_model.name if synthesis and self.local_model else None, statusLabel=status_label,
+            model=model.name if synthesis and model else None, statusLabel=status_label,
             focus=list(dict.fromkeys(topic for event in events[:8] for topic in event.topics))[:4], marks=marks, changes=changes,
-            evidence=evidence, sources=sources, events=events[:24], signals=signals, relationships=relations, analogues=analogues,
+            evidence=evidence, sources=sources, events=displayed_events, signals=signals, relationships=relations, analogues=analogues,
             theses=reviews, calendar=batch.calendar[:40], limitations=limits, reading=reading,
         )
         evaluations = await run_in_threadpool(self._evaluate, pending, snapshots)
-        await run_in_threadpool(self.store.finish, run, self.now(), report=report, snapshots=snapshots, batch=batch, events=events, evaluations=evaluations)
+        await run_in_threadpool(self.store.finish, run, self.now(), report=report, snapshots=snapshots, batch=batch,
+                                events=events, event_analyses=new_analyses, evaluations=evaluations)
         if new_signal and monitor and monitor.notify and self.notifier:
             try:
                 with await self.notifier.async_notify(body="Richman 发现新的研究信号。打开本地机会雷达查看证据。", timeout=10):

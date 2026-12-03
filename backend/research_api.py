@@ -82,8 +82,10 @@ def report(report_id: str, engine: Engine) -> ResearchReport:
 
 
 @router.get("/evidence/{evidence_id}")
-def evidence(evidence_id: str, engine: Engine) -> EvidenceItem:
-    items = engine.store.evidence([evidence_id])
+def evidence(
+    evidence_id: str, engine: Engine, report_id: Annotated[str | None, Query(alias="reportId")] = None,
+) -> EvidenceItem:
+    items = engine.store.evidence([evidence_id], report_id=report_id)
     if not items:
         raise HTTPException(404, "research_evidence_not_found")
     return items[0]

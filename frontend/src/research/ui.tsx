@@ -76,10 +76,11 @@ export function DataTable({ labels, children, caption }: PropsWithChildren<{ lab
   );
 }
 
-export function EvidenceLinks({ ids, evidence = [] }: { ids: string[]; evidence?: Evidence[] }) {
+export function EvidenceLinks({ ids, evidence = [], reportId }: { ids: string[]; evidence?: Evidence[]; reportId?: string }) {
   const titles = new Map(evidence.map((item) => [item.id, item.title]));
+  const query = reportId ? `?reportId=${encodeURIComponent(reportId)}` : '';
   return <span className="research-citations">{[...new Set(ids)].map((id, index) => (
-    <Link to={`/history/evidence/${encodeURIComponent(id)}`} title={titles.get(id)} key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>{index + 1}</Link>
+    <Link to={`/history/evidence/${encodeURIComponent(id)}${query}`} title={titles.get(id)} key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>{index + 1}</Link>
   ))}</span>;
 }
 
@@ -101,17 +102,19 @@ export function EvidenceRow({ item }: { item: Evidence }) {
   );
 }
 
-export function Claims({ items, evidence }: { items: Claim[]; evidence: Evidence[] }) {
+export function Claims({ items, evidence, reportId }: { items: Claim[]; evidence: Evidence[]; reportId?: string }) {
   if (!items.length) return <p className="research-muted">暂无可引用的结论。</p>;
-  return <ul className="research-claims">{items.map((item, index) => <li key={index}>{item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} /></li>)}</ul>;
+  return <ul className="research-claims">{items.map((item, index) => (
+    <li key={index}>{item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} reportId={reportId} /></li>
+  ))}</ul>;
 }
 
-export function ThesisReviewDetails({ review, evidence }: { review: ThesisReview; evidence: Evidence[] }) {
+export function ThesisReviewDetails({ review, evidence, reportId }: { review: ThesisReview; evidence: Evidence[]; reportId?: string }) {
   const cited = new Set(review.hypothesisReviews.flatMap((item) => [
     ...item.supportEvidenceIds, ...item.invalidationMatches.flatMap((match) => match.evidenceIds),
   ]));
   return <>
-    <p>{review.conclusion}<EvidenceLinks ids={review.evidenceIds.filter((id) => !cited.has(id))} evidence={evidence} /></p>
+    <p>{review.conclusion}<EvidenceLinks ids={review.evidenceIds.filter((id) => !cited.has(id))} evidence={evidence} reportId={reportId} /></p>
     {review.hypothesisReviews.length > 0 ? <>
       <p className="research-muted">对照主题修订 {review.revision}</p>
       <ul className="research-list">{review.hypothesisReviews.map((item) => <li key={item.hypothesisIndex} className="research-list-item">
@@ -119,9 +122,9 @@ export function ThesisReviewDetails({ review, evidence }: { review: ThesisReview
         <p className="research-muted">已保存判断 · {thesisLabel[item.savedStatus]}</p>
         <ul className="research-claims">
           {item.invalidationMatches.map((match) => <li key={match.text}>
-            挑战线索 · 失效条件「{match.text}」<EvidenceLinks ids={match.evidenceIds} evidence={evidence} />
+            挑战线索 · 失效条件「{match.text}」<EvidenceLinks ids={match.evidenceIds} evidence={evidence} reportId={reportId} />
           </li>)}
-          {item.supportEvidenceIds.length > 0 && <li>支持线索<EvidenceLinks ids={item.supportEvidenceIds} evidence={evidence} /></li>}
+          {item.supportEvidenceIds.length > 0 && <li>支持线索<EvidenceLinks ids={item.supportEvidenceIds} evidence={evidence} reportId={reportId} /></li>}
         </ul>
         <p className="research-muted">下一步 · {item.nextCheck}</p>
       </li>)}</ul>
@@ -129,13 +132,14 @@ export function ThesisReviewDetails({ review, evidence }: { review: ThesisReview
   </>;
 }
 
-export function EventList({ events, detailed = false }: { events: FinancialEvent[]; detailed?: boolean }) {
+export function EventList({ events, detailed = false, reportId }: { events: FinancialEvent[]; detailed?: boolean; reportId?: string }) {
   if (!events.length) return <p className="research-muted">暂无匹配情报。</p>;
   return (
     <ul className="research-list">{events.map((event) => (
       <li className="research-list-item" key={event.id}>
         <div className="research-row-title"><h3>{event.title}</h3><span className={`research-tag nature-${event.nature}`}>{natureLabel[event.nature]}</span></div>
         <p className="research-meta"><LocalTime value={event.publishedAt} /> <span>{event.evidence.length} 条来源</span>
+          {event.analysisPending && <span className="research-tag">分析待更新</span>}
           {event.evidence.some((item) => item.source === 'demo') && <FixtureBadge />}
           {event.instruments.slice(0, 5).map((asset) => <Link className="text-link" key={asset} to={stockPath(asset)}>{labelSymbol(asset)}</Link>)}
           {event.topics.map((topic) => <span key={topic}>{topic}</span>)}
@@ -143,6 +147,11 @@ export function EventList({ events, detailed = false }: { events: FinancialEvent
         {detailed && <details className="research-details">
           <summary>影响逻辑与证据</summary>
           <dl className="research-facts">
+            {event.analysis && <div><dt>最近分析</dt><dd>
+              <LocalTime value={event.analysis.analyzedAt} /> · {event.analysis.model} ·{' '}
+              <Link className="text-link" to={`/history/${encodeURIComponent(event.analysis.reportId)}`}>第 {event.analysis.revision} 版报告</Link>
+              <EvidenceLinks ids={event.analysis.evidenceIds} evidence={event.evidence} reportId={event.analysis.reportId} />
+            </dd></div>}
             <div><dt>影响方向 / 周期</dt><dd>{{ positive: '偏正面', negative: '偏负面', uncertain: '待确认' }[event.direction]} · {event.horizon}</dd></div>
             <div><dt>影响逻辑</dt><dd>{event.reasoning}</dd></div><div><dt>反面因素</dt><dd>{event.counterpoint}</dd></div>
             <div><dt>预期差</dt><dd>{event.expectation}</dd></div><div><dt>后续验证</dt><dd>{event.nextCheck}</dd></div>
@@ -150,7 +159,7 @@ export function EventList({ events, detailed = false }: { events: FinancialEvent
           </dl>
           <ul className="research-list">{event.evidence.map((item) => <EvidenceRow key={item.id} item={item} />)}</ul>
         </details>}
-        {!detailed && <EvidenceLinks ids={event.evidence.map((item) => item.id)} evidence={event.evidence} />}
+        {!detailed && <EvidenceLinks ids={event.evidence.map((item) => item.id)} evidence={event.evidence} reportId={reportId} />}
       </li>
     ))}</ul>
   );

@@ -15,8 +15,8 @@ import { MarketBackLink, restoreMarketListFocus } from './prediction-markets/nav
 import { loadInstruments, loadOverview } from './stocks/api';
 import { cryptoPath, stocksPath } from './stocks/contract';
 import {
-  loadEvents, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview, loadPortfolio,
-  loadRadar, loadReport, loadSettings, loadTheses, readResearch,
+  loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
+  loadPortfolio, loadRadar, loadReport, loadSettings, loadTheses,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
 import './styles.css';
@@ -142,7 +142,7 @@ const router = createBrowserRouter([
       { path: '/agents', loader: loadMonitors, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).AgentsPage }) },
       { path: '/history', loader: loadHistory, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).HistoryPage }) },
       { path: '/history/:reportId', loader: loadReport, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).ReportPage }) },
-      { path: '/history/evidence/:id', loader: ({ params, request }) => readResearch(`/evidence/${encodeURIComponent(params.id ?? '')}`, request),
+      { path: '/history/evidence/:id', loader: loadEvidence,
         errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).EvidencePage }) },
       { path: '/sources', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SourcesPage }) },
       { path: '/settings', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SettingsPage }) },

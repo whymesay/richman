@@ -105,6 +105,7 @@ export interface Run {
 export interface Settings {
   automatic: boolean; localModel: string | null; modelConfigError: string | null; notify: boolean; configured: string[];
   instruments: string[]; unknownInstruments: string[]; conditionId: string | null; statuses: SourceMeta[];
+  cpiStudySources: CpiSourceStatus[];
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
 export interface MacroData { macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
@@ -139,6 +140,18 @@ export interface Backtest {
 }
 export interface EventStudy { instrumentId: string; source: string; horizon: number; sampleCount: number; meanReturnRatio: number | null; limitations: string[];
   samples: { title: string; evidenceId: string; availableAt: string; entryDate: string; endDate: string; returnRatio: number }[] }
+export interface CpiSourceStatus extends SourceMeta { missingSessions: number | null }
+export type CpiHorizon = 0 | 1 | 5;
+export interface CpiStudy {
+  expectedSamples: number;
+  samples: { referenceMonth: string; releasedAt: string; url: string; sessionDates: string[];
+    returns: { horizon: CpiHorizon; soxxReturnRatio: number; qqqReturnRatio: number; excessReturnRatio: number }[] }[];
+  summaries: { horizon: CpiHorizon; medianSoxxReturnRatio: number; medianQqqReturnRatio: number;
+    medianExcessReturnRatio: number; wins: number }[];
+  excludedReleases: { referenceMonth: string; reason: string; url: string }[];
+  missingQuoteMonths: string[];
+  sources: CpiSourceStatus[];
+}
 export interface Position { instrumentId: string; quantity: number; entryPrice: number | null; sector: string; leverage: number; thesisId: string | null }
 export interface PositionAnalysis extends Position {
   status: 'fresh' | 'stale' | 'demo' | 'missing'; source: string | null; currency: string | null; priceDate: string | null;

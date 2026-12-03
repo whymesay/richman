@@ -5,7 +5,8 @@ import { FixtureBadge, UtcTime } from '../shared/display';
 import { stockPath } from '../stocks/contract';
 import type { loadLab, loadPortfolio } from './api';
 import { readResearch, writeResearch } from './api';
-import type { Backtest, EventStudy, Metrics, Position, PredictionDraft, PredictionRecord, Settings } from './contract';
+import type { Backtest, CpiStudy, EventStudy, Metrics, Position, PredictionDraft, PredictionRecord, Settings } from './contract';
+import { CpiStudyResult } from './CpiStudyResult';
 import { fredProvider, getFredStatus, macroSeries } from './macroSources';
 import {
   CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, PageHeading, Panel, UseChosenEvidence,
@@ -58,6 +59,7 @@ export function LabPage() {
   const predictions = lab.predictions.filter(({ prediction }) => (prediction.source === 'demo') === demo);
   const [backtest, setBacktest] = useState<Backtest | null>(null);
   const [eventReplay, setEventReplay] = useState<{ study: EventStudy; macro?: MacroReplaySource } | null>(null);
+  const [cpiStudy, setCpiStudy] = useState<CpiStudy | null>(null);
   const study = eventReplay?.study;
   const macroReplay = eventReplay?.macro;
   const [replayMode, setReplayMode] = useState('price');
@@ -111,6 +113,11 @@ export function LabPage() {
         </form></Panel>
         <Panel title="历史回放"><form className="research-form" onSubmit={(event) => {
           event.preventDefault();
+          if (replayMode === 'cpi') {
+            setCpiStudy(null);
+            void replay.execute(async () => setCpiStudy(await writeResearch<CpiStudy>('/lab/cpi-study')));
+            return;
+          }
           const data = new FormData(event.currentTarget);
           const params = new URLSearchParams({ instrument: String(data.get('instrument')), horizon: String(data.get('horizon')) });
           void replay.execute(async () => {
@@ -137,18 +144,30 @@ export function LabPage() {
           setEventReplay(null);
         }}>
           <option value="price">连续同向价格规则</option><option value="event">本地归档新闻事件</option>
-          <option value="macro">ALFRED 宏观观测更新</option></select></label>
-          <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
-          <div className="research-fields">
-            {replayMode === 'event' && <label className="research-field"><span>事件关键词（可选）</span><input name="q" maxLength={120} /></label>}
-            {replayMode === 'price' && <label className="research-field"><span>连续同向天数</span><input name="lookback" type="number" min={1} max={30} defaultValue={3} required /></label>}
-            {replayMode === 'macro' && <label className="research-field"><span>宏观指标</span><select name="series">
-              {Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-            </select></label>}
-            <label className="research-field"><span>观察期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label></div>
-          <div><button className="research-primary" type="submit" disabled={replay.busy}>运行回测</button></div><Feedback {...replay} />
+          <option value="macro">ALFRED 宏观观测更新</option><option value="cpi">CPI 公告事件研究</option></select></label>
+          {replayMode === 'cpi' ? (
+            <p className="research-note">SOXX 相对 QQQ · 2023 年 11 月至 2026 年 10 月 CPI 参考月 · 无需账号或 API Key</p>
+          ) : <>
+            <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
+            <div className="research-fields">
+              {replayMode === 'event' && <label className="research-field"><span>事件关键词（可选）</span><input name="q" maxLength={120} /></label>}
+              {replayMode === 'price' && <label className="research-field"><span>连续同向天数</span><input name="lookback" type="number" min={1} max={30} defaultValue={3} required /></label>}
+              {replayMode === 'macro' && <label className="research-field"><span>宏观指标</span><select name="series">
+                {Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </select></label>}
+              <label className="research-field"><span>观察期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label>
+            </div>
+          </>}
+          <div><button className="research-primary" type="submit" disabled={replay.busy}>
+            {replayMode === 'cpi' && replay.busy ? '正在获取复权日线…' : replayMode === 'cpi' ? '运行 CPI 公告事件研究' : '运行回测'}
+          </button></div><Feedback {...replay} />
         </form>
-          {study && replayMode !== 'price' && <div className="research-subsection">
+          {replayMode === 'cpi' && <div role="status" aria-atomic="true">
+            {replay.busy ? <span className="sr-only">正在获取复权日线。</span>
+              : cpiStudy && <p className="research-note">完整样本 {cpiStudy.samples.length}/{cpiStudy.expectedSamples} 期</p>}
+          </div>}
+          {cpiStudy && replayMode === 'cpi' && <CpiStudyResult study={cpiStudy} />}
+          {study && (replayMode === 'event' || replayMode === 'macro') && <div className="research-subsection">
             <div className="research-row-title">
               <h3>{labelSymbol(study.instrumentId)} · {macroReplay ? `宏观回放 · ${macroSeries[macroReplay.series]}` : '事件回放'}</h3>
               {study.source === 'demo' && <FixtureBadge />}

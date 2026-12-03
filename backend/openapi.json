@@ -1926,6 +1926,27 @@
         }
       }
     },
+    "/api/v1/research/lab/cpi-study": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Cpi Study",
+        "operationId": "cpi_study_api_v1_research_lab_cpi_study_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CpiStudyResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/portfolio": {
       "get": {
         "tags": [
@@ -2597,6 +2618,272 @@
           "evidenceIds"
         ],
         "title": "Claim"
+      },
+      "CpiExcludedRelease": {
+        "properties": {
+          "referenceMonth": {
+            "type": "string",
+            "title": "Referencemonth"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "referenceMonth",
+          "reason",
+          "url"
+        ],
+        "title": "CpiExcludedRelease"
+      },
+      "CpiSample": {
+        "properties": {
+          "referenceMonth": {
+            "type": "string",
+            "title": "Referencemonth"
+          },
+          "releasedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Releasedat"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          },
+          "sessionDates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Sessiondates"
+          },
+          "returns": {
+            "items": {
+              "$ref": "#/components/schemas/CpiWindowReturn"
+            },
+            "type": "array",
+            "title": "Returns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "referenceMonth",
+          "releasedAt",
+          "url",
+          "sessionDates",
+          "returns"
+        ],
+        "title": "CpiSample"
+      },
+      "CpiSourceStatus": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "fetchedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetchedat"
+          },
+          "through": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Through"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "missingSessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missingsessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "fetchedAt",
+          "through",
+          "status"
+        ],
+        "title": "CpiSourceStatus"
+      },
+      "CpiStudyResult": {
+        "properties": {
+          "expectedSamples": {
+            "type": "integer",
+            "title": "Expectedsamples"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSample"
+            },
+            "type": "array",
+            "title": "Samples"
+          },
+          "summaries": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSummary"
+            },
+            "type": "array",
+            "title": "Summaries"
+          },
+          "excludedReleases": {
+            "items": {
+              "$ref": "#/components/schemas/CpiExcludedRelease"
+            },
+            "type": "array",
+            "title": "Excludedreleases"
+          },
+          "missingQuoteMonths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missingquotemonths"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSourceStatus"
+            },
+            "type": "array",
+            "title": "Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expectedSamples",
+          "samples",
+          "summaries",
+          "excludedReleases",
+          "missingQuoteMonths",
+          "sources"
+        ],
+        "title": "CpiStudyResult"
+      },
+      "CpiSummary": {
+        "properties": {
+          "horizon": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              5
+            ],
+            "title": "Horizon"
+          },
+          "medianSoxxReturnRatio": {
+            "type": "number",
+            "title": "Mediansoxxreturnratio"
+          },
+          "medianQqqReturnRatio": {
+            "type": "number",
+            "title": "Medianqqqreturnratio"
+          },
+          "medianExcessReturnRatio": {
+            "type": "number",
+            "title": "Medianexcessreturnratio"
+          },
+          "wins": {
+            "type": "integer",
+            "title": "Wins"
+          }
+        },
+        "type": "object",
+        "required": [
+          "horizon",
+          "medianSoxxReturnRatio",
+          "medianQqqReturnRatio",
+          "medianExcessReturnRatio",
+          "wins"
+        ],
+        "title": "CpiSummary"
+      },
+      "CpiWindowReturn": {
+        "properties": {
+          "horizon": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              5
+            ],
+            "title": "Horizon"
+          },
+          "soxxReturnRatio": {
+            "type": "number",
+            "title": "Soxxreturnratio"
+          },
+          "qqqReturnRatio": {
+            "type": "number",
+            "title": "Qqqreturnratio"
+          },
+          "excessReturnRatio": {
+            "type": "number",
+            "title": "Excessreturnratio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "horizon",
+          "soxxReturnRatio",
+          "qqqReturnRatio",
+          "excessReturnRatio"
+        ],
+        "title": "CpiWindowReturn"
       },
       "CurrencyAnalysis": {
         "properties": {
@@ -7045,6 +7332,13 @@
             },
             "type": "array",
             "title": "Statuses"
+          },
+          "cpiStudySources": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSourceStatus"
+            },
+            "type": "array",
+            "title": "Cpistudysources"
           }
         },
         "type": "object",
@@ -7056,7 +7350,8 @@
           "instruments",
           "unknownInstruments",
           "conditionId",
-          "statuses"
+          "statuses",
+          "cpiStudySources"
         ],
         "title": "SourceSettings"
       },

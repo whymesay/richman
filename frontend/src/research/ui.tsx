@@ -18,6 +18,7 @@ export const sourceLabel: Record<string, string> = {
   demo: '本地样例', alpaca: 'Alpaca', massive: 'Massive', aihot: 'AIHOT', polymarket: 'Polymarket', coinbase: 'Coinbase',
   binance: 'Binance', 'binance-futures': 'Binance 合约', okx: 'OKX', none: '未接入', fresh: '可用', stale: '已过期', empty: '暂无数据', unavailable: '暂不可用',
   calculation: '本地计算',
+  'bls:cpi': 'BLS 官方 CPI 公告', 'kibot:SOXX': 'Kibot 访客 · SOXX', 'kibot:QQQ': 'Kibot 访客 · QQQ',
 };
 const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
   ok: '连接成功，结构化输出和引用有效。', not_configured: '未配置研究模型。', invalid_config: '研究模型配置无效。',
@@ -208,12 +209,14 @@ export function CalendarList({ releases }: { releases: CalendarRelease[] }) {
   ))}</ul> : <p className="research-muted">暂无已接入的官方发布日期。</p>;
 }
 
-export function SourcesTable({ items }: { items: SourceMeta[] }) {
-  return items.length ? <DataTable caption="来源和时效" labels={['来源', '状态', '范围', '数据截止', '最近获取']}>
+export function SourcesTable({ items, caption = '来源和时效' }: { items: SourceMeta[]; caption?: string }) {
+  return items.length ? <DataTable caption={caption} labels={['来源', '状态', '范围', '数据截止', '最近获取']}>
     {items.map((item, index) => {
       const fred = describeFredSource(item);
+      const pending = item.source.startsWith('kibot:') && item.status === 'empty' && !item.fetchedAt;
       return <tr key={`${item.source}-${index}`}><th scope="row">{fred?.name ?? sourceLabel[item.source] ?? item.source}</th>
-        <td>{fred?.status ?? sourceLabel[item.status]}</td><td>{item.venue ?? '—'}</td><td><UtcTime value={item.through} /></td><td><UtcTime value={item.fetchedAt} /></td></tr>;
+        <td>{fred?.status ?? (pending ? '等待首次取数' : sourceLabel[item.status])}</td><td>{item.venue ?? '—'}</td>
+        <td><UtcTime value={item.through} /></td><td><UtcTime value={item.fetchedAt} /></td></tr>;
     })}
   </DataTable> : <p className="research-muted">完成首轮研究后将显示来源状态。</p>;
 }

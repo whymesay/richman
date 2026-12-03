@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraint
 
 from .models import SourceMeta, UtcDatetime
 from .polymarket import CONDITION_ID
+from .research_cpi import CpiSourceStatus
 from .research_sources import CalendarRelease, FilingReference, MacroSeries
 
 
@@ -347,6 +348,7 @@ class SourceSettings(BaseModel):
     unknownInstruments: list[str]
     conditionId: str | None
     statuses: list[SourceMeta]
+    cpiStudySources: list[CpiSourceStatus]
 
 
 class WatchlistEntry(Input):

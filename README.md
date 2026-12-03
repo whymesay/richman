@@ -74,6 +74,8 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 预测与回测页按信号类型和模型版本统计到期评估。价格回放用下一交易日收盘前首次归档的行情计算信号，缺少时点归档的回溯样本逐条标记，收益按当前可用的完整日线计算。新闻回放使用原始发布时间和本机采集时间中的较晚者。宏观回放使用本机报告首次捕获的 ALFRED 新值和历史观测修订。分析 CPI 预期差还需要独立的历史一致预期数据。回放范围由实际可用的完整日线和归档材料决定。持仓可手动维护，也可导入含 `instrumentId,quantity` 的 UTF-8 CSV，可选列为 `entryPrice,sector,leverage,thesisId`。同一标的会更新，整份文件通过验证后一次写入。
 
+在「预测与回测 → 历史回放」选择「CPI 公告事件研究」。内置的 BLS 公告索引覆盖 2023 年 11 月至 2026 年 10 月参考月。2025 年 10 月和 11 月因停摆缺少可比的单月初值。每次运行通过 Kibot 免费访客接口获取 SOXX 和 QQQ 的拆股与现金分红复权日线，无需账号或 API Key。两只标的均有完整窗口的公告才参与统计，收益以公告前一交易日收盘为基准。数据源管理会显示本次服务启动以来最近一次运行的来源状态。行情供本机个人研究使用。[BLS 公告档案](https://www.bls.gov/bls/news-release/cpi.htm) · [Kibot 免费访客接口](https://www.kibot.com/api/api-access.html) · [Kibot 使用许可](https://www.kibot.com/license.html)
+
 ### 只读 MCP
 
 在支持 stdio MCP 的客户端中注册下列命令。客户端工作目录使用仓库根目录，也可以在客户端配置中指定 Python 的绝对路径和研究库路径。

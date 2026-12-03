@@ -26,6 +26,7 @@ from .research_analysis import (
     price_marks, probability_mark, probability_signal, relationships, review_theses, rule_reading, thesis_signals,
     thesis_statements, with_event_analysis,
 )
+from .research_cpi import CpiReplay
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
 from .research_model import LocalResearchModel, ModelReadError, ModelReading
@@ -96,6 +97,7 @@ class ResearchEngine:
         self.intraday = intraday
         self.automatic = automatic
         self.sources = sources or ResearchSources.from_env()
+        self.cpi_replay = CpiReplay()
         self.now = clock or (lambda: datetime.now(UTC))
         self.local_model, self.model_config_error = LocalResearchModel.from_env()
         self.notification_channels = research_notifiers_from_env()
@@ -134,7 +136,8 @@ class ResearchEngine:
                               notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
                               instruments=[asset for asset in watched if asset in self.instruments],
                               unknownInstruments=[asset for asset in watched if asset not in self.instruments],
-                              conditionId=self.condition, statuses=latest.sources if latest else [])
+                              conditionId=self.condition, statuses=latest.sources if latest else [],
+                              cpiStudySources=self.cpi_replay.sources)
 
     def plan(self, prompt: str) -> MonitorDraft:
         names = {asset: instrument.name for asset, instrument in self.instruments.items()}

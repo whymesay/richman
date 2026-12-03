@@ -281,6 +281,10 @@ class Monitor(MonitorDraft):
     revision: int
     nextRunAt: UtcDatetime
     lastRunAt: UtcDatetime | None = None
+    lastSuccessAt: UtcDatetime | None = None
+    retryCount: int = 0
+    nextRetryAt: UtcDatetime | None = None
+    lastError: str | None = None
 
 
 class MonitorEdit(MonitorDraft):
@@ -295,6 +299,16 @@ class RunRequest(Input):
     period: ResearchPeriod = "intraday"
 
 
+class NotificationDelivery(BaseModel):
+    signalId: str
+    channelId: str
+    channel: str
+    status: Literal["pending", "sent", "retry"]
+    attempts: int
+    nextAttemptAt: UtcDatetime | None
+    sentAt: UtcDatetime | None
+
+
 class RunRecord(BaseModel):
     id: str
     period: ResearchPeriod
@@ -303,6 +317,13 @@ class RunRecord(BaseModel):
     completedAt: UtcDatetime | None = None
     status: Literal["running", "completed", "failed", "skipped"] = "running"
     reason: str | None = None
+    retryAttempt: int = 0
+    deliveries: list[NotificationDelivery] = Field(default_factory=list)
+
+
+class StoredRun(RunRecord):
+    monitorRevision: int | None = None
+    scheduled: bool = False
 
 
 class SourceSettings(BaseModel):

@@ -83,10 +83,16 @@ export interface MonitorDraft {
   name: string; prompt: string | null; trigger: Trigger; intervalMinutes: number; period: Period; instruments: string[];
   conditionId: string | null; probabilityOutcome: 'Yes' | 'No'; thresholdPp: number; thesisId: string | null; notify: boolean; enabled: boolean;
 }
-export interface Monitor extends MonitorDraft { id: string; revision: number; nextRunAt: string; lastRunAt: string | null }
+export interface Monitor extends MonitorDraft {
+  id: string; revision: number; nextRunAt: string; lastRunAt: string | null; lastSuccessAt: string | null;
+  retryCount: number; nextRetryAt: string | null; lastError: string | null;
+}
 export interface Run {
   id: string; period: Period; taskId: string | null; startedAt: string; completedAt: string | null;
   status: 'running' | 'completed' | 'failed' | 'skipped'; reason: string | null;
+  retryAttempt: number;
+  deliveries: { signalId: string; channelId: string; channel: string; status: 'pending' | 'sent' | 'retry'; attempts: number;
+    nextAttemptAt: string | null; sentAt: string | null }[];
 }
 export interface Settings {
   automatic: boolean; localModel: string | null; notify: boolean; configured: string[];

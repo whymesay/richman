@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from csv import DictReader
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from os import getenv
+from os import environ, getenv
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
@@ -16,8 +16,10 @@ from fastapi.testclient import TestClient
 from urllib3 import HTTPResponse
 from urllib3.exceptions import ReadTimeoutError
 
+from backend.alpaca_stocks import AlpacaUsEquityProvider, us_equity_provider_from_env
 from backend.app import create_app
 from backend.demo import demo_brief
+from backend.market import last_completed_equity_session
 from backend.massive_stocks import MassiveUsEquityProvider
 
 
@@ -38,9 +40,13 @@ def reply(results: list | dict, *, next_url: str | None = None) -> HTTPResponse:
     return HTTPResponse(body=json.dumps(payload).encode(), status=200)
 
 
+def alpaca_page(symbol, bars, next_token=None):
+    return HTTPResponse(body=json.dumps({"bars": {symbol: bars}, "next_page_token": next_token}).encode(), status=200)
+
+
 class MassiveStocksTest(TestCase):
     def setUp(self) -> None:
-        self.origin = self.now = datetime(2026, 11, 27, 21, tzinfo=UTC)
+        self.origin = self.now = datetime(2026, 11, 27, 16, 30, tzinfo=UTC)
         self.calendar = get_calendar("XNYS")
         self.db = Path(self.enterContext(TemporaryDirectory())) / "massive.sqlite3"
         self.calls = []
@@ -55,11 +61,15 @@ class MassiveStocksTest(TestCase):
 
     def capture(self, method, url, *, fields, headers, retries, redirect):
         self.assertEqual(method, "GET")
-        self.assertEqual(urlsplit(url).netloc, "api.massive.com")
-        self.assertEqual(headers["Authorization"].split()[0], "Bearer")
+        host = urlsplit(url).netloc
+        if host == "api.massive.com":
+            self.assertEqual(headers["Authorization"].split()[0], "Bearer")
+        else:
+            self.assertEqual(host, "data.alpaca.markets")
+            self.assertEqual(headers, {"APCA-API-KEY-ID": "alpaca-key", "APCA-API-SECRET-KEY": "alpaca-secret"})
         self.assertFalse(retries)
         self.assertFalse(redirect)
-        self.calls.append((url, fields))
+        self.calls.append((url, fields.copy()))
         return self.respond(url, fields)
 
     def upstream(self, url, fields):
@@ -88,7 +98,15 @@ class MassiveStocksTest(TestCase):
         expected = date.fromisoformat(urlsplit(url).path.rsplit("/", 1)[-1])
         sessions = self.calendar.sessions_in_range((expected - timedelta(days=480)).isoformat(), expected.isoformat())
         bars = [aggregate(session.date(), 100 + index) for index, session in enumerate(sessions)]
-        return reply([aggregate(self.now.astimezone(ET).date(), 9999), *bars[::-1]])
+        today = self.now.astimezone(ET).date()
+        later = [aggregate(today, 9999)] if today > expected else []
+        return reply([*later, *bars[::-1]])
+
+    def test_closing_report_uses_the_exchange_close_after_the_feed_delay(self) -> None:
+        early_close = datetime(2026, 11, 27, 18, tzinfo=UTC)
+        self.assertEqual(last_completed_equity_session(self.calendar, early_close + timedelta(minutes=19)), date(2026, 11, 25))
+        self.assertEqual(last_completed_equity_session(self.calendar, early_close + timedelta(minutes=20)), date(2026, 11, 27))
+        self.assertEqual(last_completed_equity_session(self.calendar, early_close + timedelta(days=1)), date(2026, 11, 27))
 
     def test_aapl_and_ibm_sessions_indicators_and_original_news(self) -> None:
         with TestClient(create_app(self.provider, interpret=demo_brief)) as client:
@@ -130,7 +148,7 @@ class MassiveStocksTest(TestCase):
             holiday_close = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
             self.assertEqual(holiday_close["bars"][-1]["sessionDate"], "2026-11-27")
             self.assertEqual(holiday_close["marketMeta"]["through"], "2026-11-27T18:00:00Z")
-            self.now = datetime(2026, 11, 30, 22, tzinfo=UTC)
+            self.now = datetime(2026, 11, 30, 20, tzinfo=UTC)
             following_monday = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
             self.assertEqual(following_monday["marketMeta"]["status"], "fresh")
             self.assertEqual(following_monday["bars"][-1]["sessionDate"], "2026-11-27")
@@ -355,3 +373,118 @@ class MassiveStocksTest(TestCase):
             results = list(pool.map(self.provider.snapshot, (AAPL, AAPL)))
         self.assertEqual(results[0], results[1])
         self.assertEqual(len(self.calls), 5)
+
+    def alpaca_bars(self, fields, count):
+        end = datetime.fromisoformat(fields["end"]).astimezone(ET).date()
+        return [
+            {**aggregate(day.date(), 1_000 + index), "t": day.replace(tzinfo=ET).tz_convert(UTC).isoformat()}
+            for index, day in enumerate(self.calendar.sessions_window(end.isoformat(), -count))
+        ]
+
+    def test_complete_alpaca_history_only_requests_massive_news(self) -> None:
+        def respond(url, fields):
+            if url.startswith("https://api.massive.com/"):
+                return self.upstream(url, fields)
+            self.assertEqual(url, "https://data.alpaca.markets/v2/stocks/bars")
+            self.assertEqual((fields["symbols"], fields["timeframe"], fields["feed"], fields["adjustment"]),
+                             ("AAPL", "1Day", "sip", "split"))
+            self.assertEqual(fields["end"], "2026-11-25T21:00:00+00:00")
+            rows = self.alpaca_bars(fields, 301)
+            if fields.get("page_token") == "older":
+                return alpaca_page("AAPL", rows[:200])
+            extra = {**rows[-1], "t": "2026-11-27T05:00:00Z", "c": 9_999}
+            return alpaca_page("AAPL", [*rows[200:], extra], "older")
+
+        self.respond = respond
+        provider = AlpacaUsEquityProvider("alpaca-key", "alpaca-secret", self.provider, clock=lambda: self.now)
+        path = f"/api/v1/instruments/{AAPL}/overview"
+        with TestClient(create_app(provider, interpret=demo_brief)) as client:
+            overview = client.get(path).json()
+            self.assertEqual(overview["marketMeta"]["source"], "alpaca")
+            self.assertEqual(overview["marketMeta"]["status"], "fresh")
+            self.assertEqual(overview["newsMeta"]["source"], "massive")
+            self.assertEqual(overview["news"][0]["id"], "AAPL-01")
+            self.assertEqual(len(overview["bars"]), 252)
+            self.assertEqual(overview["bars"][-1]["close"], 1_300)
+            first = overview["indicators"][0]
+            self.assertEqual(first["sma50"], 1_024.5)
+            self.assertEqual(first["sma20"], 1_039.5)
+            self.assertAlmostEqual(first["dayChangePct"], 100 / 1_048, places=6)
+            self.assertEqual(first["rsi14"], 100)
+            self.assertEqual(first["atr14"], 2)
+            self.assertEqual(first["volumeAvg20"], 123_456)
+            self.assertEqual(first["relativeVolume20"], 1)
+            self.assertEqual(client.get(path).json(), overview)
+        self.assertEqual([urlsplit(url).path for url, _ in self.calls],
+                         ["/v2/stocks/bars", "/v2/stocks/bars", "/v2/reference/news"])
+
+    def test_short_alpaca_history_falls_back_to_massive_and_preserves_partial_data(self) -> None:
+        def respond(url, fields):
+            if url.startswith("https://data.alpaca.markets/"):
+                return alpaca_page(fields["symbols"], self.alpaca_bars(fields, 35))
+            if "/aggs/ticker/IBM/" in url:
+                return HTTPResponse(status=503)
+            return self.upstream(url, fields)
+
+        self.respond = respond
+        provider = AlpacaUsEquityProvider("alpaca-key", "alpaca-secret", self.provider, clock=lambda: self.now)
+        with TestClient(create_app(provider, interpret=demo_brief)) as client:
+            aapl = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
+            self.assertEqual(aapl["marketMeta"]["source"], "massive")
+            self.assertEqual(len(aapl["bars"]), 252)
+            self.assertTrue(all(bar["close"] < 1_000 for bar in aapl["bars"]))
+            self.assertEqual(aapl["indicators"][0]["sma50"], aapl["bars"][0]["close"] - 24.5)
+            self.assertEqual(aapl["indicators"][0]["rsi14"], 63.125)
+
+            self.now += timedelta(minutes=1)
+            ibm = client.get(f"/api/v1/instruments/{IBM}/overview").json()
+            self.assertEqual(ibm["marketMeta"]["source"], "alpaca")
+            self.assertEqual(len(ibm["bars"]), 35)
+            self.assertEqual(ibm["indicators"][-1]["sma20"], 1_024.5)
+            self.assertIsNone(ibm["indicators"][-1]["sma50"])
+            self.assertEqual(ibm["newsMeta"]["source"], "massive")
+            self.assertEqual(ibm["news"][0]["id"], "IBM-01")
+        self.assertTrue(any("/aggs/ticker/IBM/" in url for url, _ in self.calls))
+
+    def test_alpaca_429_falls_back_until_account_limit_resets(self) -> None:
+        reset = self.now + timedelta(seconds=90)
+
+        def respond(url, fields):
+            if url.startswith("https://data.alpaca.markets/"):
+                if self.now < reset:
+                    return HTTPResponse(status=429, headers={"X-RateLimit-Reset": str(int(reset.timestamp()))})
+                return alpaca_page(fields["symbols"], self.alpaca_bars(fields, 301))
+            return self.upstream(url, fields)
+
+        self.respond = respond
+        provider = AlpacaUsEquityProvider("alpaca-key", "alpaca-secret", self.provider, clock=lambda: self.now)
+        aapl_path = f"/api/v1/instruments/{AAPL}/overview"
+        with TestClient(create_app(provider, interpret=demo_brief)) as client:
+            limited = client.get(aapl_path).json()
+            self.assertEqual(limited["marketMeta"]["source"], "massive")
+            self.assertEqual(limited["indicators"][0]["sma50"], limited["bars"][0]["close"] - 24.5)
+            self.now = reset - timedelta(seconds=1)
+            ibm = client.get(f"/api/v1/instruments/{IBM}/overview").json()
+            self.assertEqual(ibm["marketMeta"]["source"], "massive")
+            self.assertEqual(client.get(aapl_path).json(), limited)
+            self.assertEqual(sum(urlsplit(url).netloc == "data.alpaca.markets" for url, _ in self.calls), 1)
+
+            self.now = reset
+            recovered = client.get(aapl_path).json()
+            self.assertEqual(recovered["marketMeta"]["source"], "alpaca")
+            self.assertNotEqual(recovered["snapshotId"], limited["snapshotId"])
+            self.assertEqual(recovered["indicators"][0]["sma50"], 1_024.5)
+            brief = client.post(aapl_path.replace("/overview", "/brief"), json={"snapshotId": limited["snapshotId"]})
+            self.assertEqual(brief.status_code, 409)
+            self.assertEqual(brief.json()["detail"], "snapshot_changed")
+        self.assertEqual(sum("/aggs/" in url for url, _ in self.calls), 2)
+
+    def test_alpaca_credentials_without_massive_serve_live_bars(self) -> None:
+        self.respond = lambda _url, fields: alpaca_page(fields["symbols"], self.alpaca_bars(fields, 2))
+        with patch.dict(environ, {"APCA_API_KEY_ID": "alpaca-key", "APCA_API_SECRET_KEY": "alpaca-secret"}, clear=True):
+            provider = us_equity_provider_from_env()
+        with TestClient(create_app(provider, interpret=demo_brief)) as client:
+            overview = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
+        self.assertEqual(overview["marketMeta"]["source"], "alpaca")
+        self.assertEqual(overview["newsMeta"]["status"], "unavailable")
+        self.assertEqual([bar["close"] for bar in overview["bars"]], [1_000, 1_001])

@@ -5,8 +5,9 @@ from datetime import date, datetime, timedelta
 from hashlib import sha256
 from statistics import fmean
 from typing import Literal, Protocol
+from zoneinfo import ZoneInfo
 
-from exchange_calendars import get_calendar
+from exchange_calendars import ExchangeCalendar, get_calendar
 
 from .models import (
     BarEvidence,
@@ -26,6 +27,7 @@ from .models import (
 
 DISPLAY_SESSIONS = 252
 HISTORY_SESSIONS = DISPLAY_SESSIONS + 49
+NEW_YORK = ZoneInfo("America/New_York")
 NEWS_WINDOW = timedelta(days=7)
 NEWS_LIMIT = 20
 INDICATORS: tuple[IndicatorName, ...] = ("dayChangePct", "sma20", "sma50", "volumeAvg20", "relativeVolume20", "rsi14", "atr14")
@@ -47,8 +49,28 @@ US_EQUITY_INSTRUMENTS = tuple(
         ("XNYS", "IBM", "IBM"),
         ("XNYS", "JPM", "JPMorgan Chase"),
         ("XNYS", "KO", "Coca-Cola"),
+        ("XNAS", "QQQ", "Invesco QQQ Trust"),
+        ("XNAS", "SOXX", "iShares Semiconductor ETF"),
+        ("ARCX", "SPY", "SPDR S&P 500 ETF Trust"),
+        ("XNAS", "MU", "Micron Technology"),
+        ("XNAS", "WDC", "Western Digital"),
+        ("XNAS", "TLT", "iShares 20+ Year Treasury Bond ETF"),
     )
 )
+
+
+def last_completed_equity_session(calendar: ExchangeCalendar, now: datetime) -> date:
+    today = now.astimezone(NEW_YORK).date()
+    label = today.isoformat()
+    if calendar.is_session(label) and now >= calendar.session_close(label) + timedelta(minutes=20):
+        return today
+    return calendar.date_to_session((today - timedelta(days=1)).isoformat(), direction="previous").date()
+
+
+@dataclass(frozen=True)
+class IntradayPrice:
+    through: datetime
+    price: float
 
 
 @dataclass(frozen=True)

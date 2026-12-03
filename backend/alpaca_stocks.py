@@ -1,0 +1,195 @@
+from collections.abc import Callable, Sequence
+from datetime import UTC, date, datetime, time, timedelta
+from math import isfinite
+from os import getenv
+from threading import Lock
+
+from exchange_calendars import get_calendar
+from urllib3 import HTTPResponse, PoolManager, Timeout
+from urllib3.exceptions import HTTPError, InvalidHeader
+from urllib3.util import Retry
+
+from .market import (
+    HISTORY_SESSIONS, NEW_YORK, US_EQUITY_INSTRUMENTS, IntradayPrice, MarketData, MarketDataProvider,
+    last_completed_equity_session,
+)
+from .massive_stocks import MassiveUsEquityProvider
+from .models import DailyBar, Instrument, SourceMeta
+from .stock_cache import CachedFeed
+
+
+BARS_URL = "https://data.alpaca.markets/v2/stocks/bars"
+RETRY_SECONDS = 60
+
+
+def _coverage(bars: Sequence[DailyBar]) -> tuple[date, int]:
+    return (bars[-1].sessionDate, len(bars)) if bars else (date.min, 0)
+
+
+class AlpacaUsEquityProvider:
+    def __init__(
+        self, key: str, secret: str, fallback: MassiveUsEquityProvider | None = None, *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
+        self._http = PoolManager(timeout=Timeout(connect=3, read=5))
+        self._calendar = get_calendar("XNYS")
+        self._clock = clock
+        self._instruments = {instrument.id: instrument for instrument in US_EQUITY_INSTRUMENTS}
+        self._fallback = fallback
+        self._history: dict[str, CachedFeed[DailyBar]] = {}
+        self._retry_after: dict[str, float] = {}
+        self._paused_until = float("-inf")
+        self._lock = Lock()
+
+    def instruments(self) -> tuple[Instrument, ...]:
+        return US_EQUITY_INSTRUMENTS
+
+    def _pause_for_limit(self, response: HTTPResponse) -> None:
+        try:
+            reset_at = int(response.headers.get("X-RateLimit-Reset", "0"))
+        except ValueError:
+            reset_at = 0
+        try:
+            retry_after = Retry().get_retry_after(response) or 0
+        except InvalidHeader:
+            retry_after = 0
+        self._paused_until = max(reset_at, self._clock().timestamp() + max(RETRY_SECONDS, retry_after))
+
+    def _load_bars(self, symbol: str, expected: date) -> list[DailyBar] | None:
+        dates = self._calendar.sessions_window(expected.isoformat(), -HISTORY_SESSIONS).date
+        sessions = set(dates)
+        fields = {
+            "symbols": symbol, "timeframe": "1Day", "feed": "sip", "adjustment": "split", "limit": "1000",
+            "start": datetime.combine(dates[0], time.min, NEW_YORK).isoformat(),
+            # 可读交易日的收盘时间已经越过免费 SIP 的 15 分钟延迟。
+            "end": self._calendar.session_close(expected.isoformat()).isoformat(),
+        }
+        bars: dict[date, DailyBar] = {}
+        seen: set[str] = set()
+        while True:
+            response = self._http.request("GET", BARS_URL, fields=fields, headers=self._headers, retries=False, redirect=False)
+            if response.status == 429:
+                self._pause_for_limit(response)
+            elif response.status in (401, 403, 451):
+                self._history.clear()
+                self._paused_until = self._clock().timestamp() + RETRY_SECONDS
+            if response.status != 200:
+                return None
+
+            payload = response.json()
+            by_symbol = payload["bars"]
+            if by_symbol is not None and not isinstance(by_symbol, dict):
+                raise ValueError("Invalid Alpaca bars")
+            page = by_symbol.get(symbol, []) if by_symbol else []
+            if not isinstance(page, list):
+                raise ValueError("Invalid Alpaca bars")
+            for item in page:
+                stamp = datetime.fromisoformat(item["t"])
+                if stamp.tzinfo is None:
+                    raise ValueError("Alpaca bar timestamp needs a timezone")
+                session = stamp.astimezone(NEW_YORK).date()
+                if session in sessions and session not in bars:
+                    bars[session] = DailyBar(
+                        sessionDate=session, open=item["o"], high=item["h"], low=item["l"], close=item["c"], volume=item["v"],
+                    )
+            token = payload["next_page_token"]
+            if token is None or len(bars) == HISTORY_SESSIONS:
+                break
+            if not isinstance(token, str) or not token or token in seen:
+                raise ValueError("Invalid Alpaca page token")
+            seen.add(token)
+            fields["page_token"] = token
+        return [bars[day] for day in dates if day in bars]
+
+    def _series(self, symbol: str, now: datetime, expected: date) -> CachedFeed[DailyBar] | None:
+        cached = self._history.get(symbol)
+        if cached is not None and _coverage(cached.rows) == (expected, HISTORY_SESSIONS):
+            return cached
+        tick = now.timestamp()
+        if tick < self._paused_until or tick < self._retry_after.get(symbol, float("-inf")):
+            return cached
+        self._retry_after[symbol] = tick + RETRY_SECONDS
+        try:
+            rows = self._load_bars(symbol, expected)
+        except (HTTPError, OSError, KeyError, TypeError, ValueError):
+            rows = None
+        if rows is not None and (cached is None or _coverage(rows) >= _coverage(cached.rows)):
+            self._history[symbol] = CachedFeed(now, rows)
+        return self._history.get(symbol)
+
+    def intraday_price(self, instrument_id: str) -> IntradayPrice | None:
+        """读取最近几根常规交易时段的 SIP 分钟线，预留一分钟的上游延迟余量。"""
+        symbol = self._instruments[instrument_id].symbol
+        now = self._clock().astimezone(UTC)
+        day = now.astimezone(NEW_YORK).date().isoformat()
+        if not self._calendar.is_session(day):
+            return None
+        opens = self._calendar.session_open(day).to_pydatetime()
+        closes = self._calendar.session_close(day).to_pydatetime()
+        end = min(closes, (now - timedelta(minutes=16)).replace(second=0, microsecond=0))
+        start = max(opens, end - timedelta(minutes=5))
+        if start >= end or now >= closes + timedelta(minutes=20):
+            return None
+
+        with self._lock:
+            if now.timestamp() < self._paused_until:
+                return None
+            try:
+                response = self._http.request("GET", BARS_URL, fields={
+                    "symbols": symbol, "timeframe": "1Min", "feed": "sip", "adjustment": "split", "limit": "10",
+                    "start": start.isoformat(), "end": end.isoformat(),
+                }, headers=self._headers, retries=False, redirect=False)
+                if response.status == 429:
+                    self._pause_for_limit(response)
+                if response.status != 200:
+                    return None
+                quotes = []
+                for row in (response.json()["bars"] or {}).get(symbol, []):
+                    stamp = datetime.fromisoformat(row["t"])
+                    close = float(row["c"])
+                    through = stamp + timedelta(minutes=1)
+                    if stamp.tzinfo and start <= stamp and through <= end and isfinite(close) and close > 0:
+                        quotes.append(IntradayPrice(through.astimezone(UTC), close))
+                return max(quotes, key=lambda quote: quote.through, default=None)
+            except (HTTPError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                return None
+
+    def snapshot(self, instrument_id: str) -> MarketData:
+        symbol = self._instruments[instrument_id].symbol
+        with self._lock:
+            now = self._clock().astimezone(UTC)
+            expected = last_completed_equity_session(self._calendar, now)
+            market = self._series(symbol, now, expected)
+
+        bars = market.rows if market is not None else []
+        if self._fallback is None:
+            news = []
+            news_meta = SourceMeta(source="none", fetchedAt=None, through=None, status="unavailable")
+        else:
+            coverage = _coverage(bars)
+            fallback = self._fallback.snapshot(instrument_id, include_bars=coverage != (expected, HISTORY_SESSIONS))
+            if _coverage(fallback.bars) > coverage:
+                return fallback
+            news, news_meta = fallback.news, fallback.news_meta
+
+        through = None
+        if bars:
+            last = bars[-1].sessionDate
+            through = self._calendar.session_close(last.isoformat()).to_pydatetime()
+            status = "fresh" if last == expected else "stale"
+        elif market is not None and last_completed_equity_session(self._calendar, market.fetched_at) == expected:
+            status = "empty"
+        else:
+            status = "unavailable"
+        return MarketData(
+            bars=bars, news=news, news_meta=news_meta,
+            market_meta=SourceMeta(source="alpaca", fetchedAt=market.fetched_at if market else None, through=through, status=status),
+        )
+
+
+def us_equity_provider_from_env() -> MarketDataProvider | None:
+    fallback = MassiveUsEquityProvider.from_env()
+    key = getenv("APCA_API_KEY_ID", "").strip()
+    secret = getenv("APCA_API_SECRET_KEY", "").strip()
+    return AlpacaUsEquityProvider(key, secret, fallback) if key and secret else fallback

@@ -289,7 +289,8 @@ class ResearchEngine:
         theses = await run_in_threadpool(self.store.theses)
         news = collect_news(snapshots, batch, now)
         existing = await run_in_threadpool(self.store.events, 120)
-        events = event_groups(news, existing, theses, {asset: instrument.name for asset, instrument in self.instruments.items()}, now)
+        names = {asset: instrument.name for asset, instrument in self.instruments.items()}
+        events = event_groups(news, existing, theses, names, now)
         marks, evidence = price_marks(snapshots, period, now)
         other_marks, other_evidence = macro_marks(batch, now)
         marks.extend(other_marks)
@@ -314,7 +315,7 @@ class ResearchEngine:
         evidence.extend(article for event in events for article in event.evidence)
         evidence = list({item.id: item for item in evidence}.values())
         last_report_at = prior.createdAt if prior else None
-        reviews = review_theses(theses, events, last_report_at)
+        reviews = review_theses(theses, events, last_report_at, names=names)
         signals = find_signals(marks, changes, snapshots, monitor.thresholdPp if monitor else 8)
         if arb:
             signals.insert(0, arb[0])
@@ -378,7 +379,7 @@ class ResearchEngine:
             events = [event.model_copy(update=assessments.get(event.id, {})) for event in events]
             if synthesis.hypothesisMatches:
                 equivalents = {statement_keys[alias]: refs for alias, refs in synthesis.hypothesisMatches.items()}
-                reviews = review_theses(theses, events, last_report_at, equivalents=equivalents)
+                reviews = review_theses(theses, events, last_report_at, names=names, equivalents=equivalents)
                 signals[thesis_signal_slice] = thesis_signals(reviews)
         elif self.local_model:
             limits.append("本地模型暂不可用或返回缺少有效引用，本轮使用本地规则。")

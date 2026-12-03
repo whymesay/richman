@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
@@ -39,10 +40,12 @@ def key(*parts: object) -> str:
     return sha256("\x1f".join(map(str, parts)).encode()).hexdigest()
 
 
-def assets_for(title: str, candidates: dict[str, str]) -> list[str]:
+def assets_for(title: str, candidates: dict[str, str], *, include_sector_aliases: bool = True) -> list[str]:
     aliases = {INDEX_ID: ("纳斯达克", "纳指", "nasdaq 100"), BTC_ID: ("BTC", "Bitcoin", "比特币"),
                ETH_ID: ("ETH", "Ethereum", "以太坊"), SECTOR_ID: ("半导体", "semiconductors"),
-               BOND_ID: ("美债", "国债 ETF"), "XNAS:MU": ("美光", "存储板块"), "XNAS:WDC": ("西部数据", "存储板块")}
+               BOND_ID: ("美债", "国债 ETF"),
+               "XNAS:MU": ("美光", "存储板块") if include_sector_aliases else ("美光",),
+               "XNAS:WDC": ("西部数据", "存储板块") if include_sector_aliases else ("西部数据",)}
     return [instrument for instrument, name in candidates.items()
             if any(_mentions(title, term) for term in (name, instrument.split(":", 1)[-1], *aliases.get(instrument, ())))]
 
@@ -440,13 +443,37 @@ def thesis_statements(
 
 def review_theses(
     theses: list[Thesis], events: list[FinancialEvent], last_at: datetime | None,
-    *, equivalents: dict[ThesisStatement, list[str]] | None = None,
+    *, names: dict[str, str], equivalents: dict[ThesisStatement, list[str]] | None = None,
 ) -> list[ThesisReview]:
     reviews = []
+    symbol_counts = Counter(asset.split(":", 1)[-1] for asset in names)
     for thesis in theses:
-        linked = [event for event in events if thesis.id in event.thesisIds]
-        new = {item.id: item for event in linked for item in event.evidence
-               if last_at is None or (item.observedAt is not None and item.observedAt > last_at)}
+        scoped_names = {asset: names.get(asset, asset) for asset in thesis.instruments}
+        mapped_ids = set(scoped_names)
+        for asset in scoped_names:
+            symbol = asset.split(":", 1)[-1]
+            if symbol_counts[symbol] == 1:
+                mapped_ids.add(symbol)
+
+        def belongs(item: EvidenceItem) -> bool:
+            if not scoped_names:
+                return any(_mentions(item.title, term) for term in thesis.keywords)
+            if item.instruments:
+                return any(asset.upper() in mapped_ids for asset in item.instruments)
+            return bool(assets_for(item.title, scoped_names, include_sector_aliases=False))
+
+        linked = []
+        new: dict[str, EvidenceItem] = {}
+        for event in events:
+            matched = False
+            for item in event.evidence:
+                if not belongs(item):
+                    continue
+                matched = True
+                if last_at is None or (item.observedAt is not None and item.observedAt > last_at):
+                    new[item.id] = item
+            if matched:
+                linked.append(event.id)
         titles: dict[str, list[str]] = {}
         for item in new.values():
             if item.source != "demo" and item.nature in ("official", "report") and not _UNCERTAIN_TITLE.search(item.title):
@@ -485,7 +512,7 @@ def review_theses(
         support = sum(item.stance == "support" for item in thesis.evidence)
         oppose = sum(item.stance == "oppose" for item in thesis.evidence)
         reviews.append(ThesisReview(
-            thesisId=thesis.id, title=thesis.title, revision=thesis.revision, eventIds=[event.id for event in linked[:12]],
+            thesisId=thesis.id, title=thesis.title, revision=thesis.revision, eventIds=linked[:12],
             evidenceIds=list(dict.fromkeys([*challenge_ids, *support_ids, *new]))[:12],
             conclusion=f"已有 {support} 条支持证据、{oppose} 条反证。{finding}", hypothesisReviews=hypothesis_reviews,
             nextCheck=hypothesis_reviews[0].nextCheck if hypothesis_reviews else next(

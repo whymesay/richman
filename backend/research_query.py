@@ -74,7 +74,9 @@ def sec_findings(
     return findings, evidence
 
 
-def research_tools(question: str, assets: list[str], report: ResearchReport, store: ResearchStore) -> list[ToolFinding]:
+def research_tools(
+    question: str, assets: list[str], report: ResearchReport, store: ResearchStore, *, now: datetime,
+) -> list[ToolFinding]:
     findings = []
     by_id = {mark.id: mark for mark in report.marks}
     if any(term in question for term in ("相关", "分化", "背离", "联动")):
@@ -147,7 +149,7 @@ def research_tools(question: str, assets: list[str], report: ResearchReport, sto
     if "持仓" in question or "组合" in question:
         positions = [item for item in store.positions() if not assets or item.instrumentId in assets]
         snapshots = {item.instrumentId: snapshot for item in positions if (snapshot := store.snapshot(item.instrumentId))}
-        analysis = analyze_portfolio(positions, snapshots, store.snapshot(BENCHMARK_ID))
+        analysis = analyze_portfolio(positions, snapshots, store.snapshot(BENCHMARK_ID), now=now)
         findings.append(ToolFinding(title="持仓风险", text=f"{len(positions)} 条持仓记录，{analysis.missingPositionCount} 条缺少行情，"
                                     f"{analysis.demoPositionCount} 条使用样例，{analysis.leveragedPositionCount} 条设置了杠杆冲击乘数。"))
         for currency, bucket in analysis.byCurrency.items():

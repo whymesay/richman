@@ -3492,6 +3492,23 @@
               }
             ],
             "title": "Quality"
+          },
+          "currentStatus": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "empty",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentstatus"
           }
         },
         "type": "object",
@@ -4279,6 +4296,11 @@
             },
             "type": "array",
             "title": "Events"
+          },
+          "freshnessCheckedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Freshnesscheckedat"
           }
         },
         "type": "object",
@@ -4286,7 +4308,8 @@
           "positions",
           "analysis",
           "calendar",
-          "events"
+          "events",
+          "freshnessCheckedAt"
         ],
         "title": "Portfolio"
       },
@@ -5853,6 +5876,29 @@
           },
           "reading": {
             "$ref": "#/components/schemas/Reading"
+          },
+          "dailyStatusLabel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dailystatuslabel"
+          },
+          "freshnessCheckedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freshnesscheckedat"
           }
         },
         "type": "object",

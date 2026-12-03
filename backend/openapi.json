@@ -536,6 +536,22 @@
               "type": "string",
               "title": "Evidence Id"
             }
+          },
+          {
+            "name": "reportId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reportid"
+            }
           }
         ],
         "responses": {

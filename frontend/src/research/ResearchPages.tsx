@@ -117,7 +117,7 @@ export function ThesisPage() {
       </li>)}</ul> : <p className="research-muted">尚未添加主题。</p>}</Panel>
       <div className="research-stack">
         {selected && <Panel title="研究进展">
-          {review ? <ThesisReviewDetails review={review} evidence={evidence} /> : <p>生成下一轮研究后，将匹配本主题相关的新材料。</p>}
+          {review ? <ThesisReviewDetails review={review} evidence={evidence} reportId={latest?.id} /> : <p>生成下一轮研究后，将匹配本主题相关的新材料。</p>}
           <Link className="text-link" to={`/intelligence?thesis=${selected.id}`}>打开主题情报</Link>
         </Panel>}
         {selected || isNew ? <Panel title={selected?.title ?? '新建主题'}><ThesisEditor key={selected ? `${selected.id}-${selected.revision}` : 'new'} thesis={selected} instruments={instruments} evidence={evidence} /></Panel>

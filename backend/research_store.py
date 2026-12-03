@@ -228,7 +228,7 @@ class ResearchStore:
                 db.executemany("""
                     INSERT INTO financial_event VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                     published = excluded.published, data = excluded.data
-                """, [(event.id, _iso(event.publishedAt), event.model_dump_json(exclude={"analysis", "analysisPending"}))
+                """, [(event.id, _iso(event.publishedAt), event.model_dump_json(exclude={"analysis"}))
                       for event in (events or [])])
                 if event_analyses:
                     db.executemany("INSERT INTO financial_event_analysis VALUES (?, ?, ?)",
@@ -318,11 +318,16 @@ class ResearchStore:
             archives = ((datetime.fromisoformat(observed), Overview.model_validate_json(data)) for observed, data in rows)
             return backtest_direction(snapshot, horizon, lookback, archives=archives)
 
-    def evidence(self, ids: list[str]) -> list[EvidenceItem]:
+    def evidence(self, ids: list[str], *, report_id: str | None = None) -> list[EvidenceItem]:
         if not ids:
             return []
         placeholders = ",".join("?" for _ in ids)
         with self.connect() as db:
+            if report_id is not None:
+                return _rows(db.execute(f"""
+                    SELECT item.value FROM research_report AS report, json_each(report.data, '$.evidence') AS item
+                    WHERE report.id = ? AND json_extract(item.value, '$.id') IN ({placeholders})
+                """, (report_id, *ids)), EvidenceItem)
             return _rows(db.execute(f"SELECT data FROM research_evidence WHERE id IN ({placeholders})", ids), EvidenceItem)
 
     def event_candidates(self, news: list[EvidenceItem], archived: list[EvidenceItem]) -> list[StoredFinancialEvent]:
@@ -371,7 +376,7 @@ class ResearchStore:
             db.execute("BEGIN")
             events = _rows(db.execute("SELECT data FROM financial_event ORDER BY published DESC, id LIMIT ?", (limit,)), FinancialEvent)
             analyses = self._event_analyses(db, [event.id for event in events]) if events else {}
-        return [with_event_analysis(event, analysis, event_evidence_versions(event))
+        return [with_event_analysis(event, analysis, event_evidence_versions(event.evidence))
                 if (analysis := analyses.get(event.id)) else event for event in events]
 
     def theses(self) -> list[Thesis]:

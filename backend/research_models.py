@@ -118,6 +118,7 @@ class FinancialEvent(EventConclusion):
 
 class StoredFinancialEvent(FinancialEvent):
     firstPublishedAt: UtcDatetime | None = None
+    legacyEvidenceVersion: str | None = None
 
 
 class Signal(BaseModel):

@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -41,7 +43,8 @@ class ResearchTerminalTest(TestCase):
         app.state.research.now = lambda: NOW
         return app
 
-    def make_event_app(self, clock, documents, assess):
+    @contextmanager
+    def event_client(self, clock, documents, assess):
         app = self.make_app()
         engine = app.state.research
         engine.now = clock
@@ -59,8 +62,19 @@ class ResearchTerminalTest(TestCase):
 
         transport = httpx.MockTransport(respond)
         factory = httpx.AsyncClient
-        self.enterContext(patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kw: factory(transport=transport, **kw)))
-        return app
+        with patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kw: factory(transport=transport, **kw)), TestClient(app) as client:
+            yield client
+
+    def copy_legacy_event_database(self):
+        fixture = Path(__file__).with_name("research_before_event_analysis.sql")
+        with closing(sqlite3.connect(":memory:")) as legacy, closing(sqlite3.connect(self.database)) as upgraded:
+            legacy.executescript(fixture.read_text(encoding="utf-8"))
+            legacy.backup(upgraded)
+        report = ResearchStore(self.database, read_only=True).latest().model_dump(mode="json")
+        old, = report["evidence"]
+        official = SourceDocument(id="official", title=old["title"], publisher="乙官方修订稿", url=old["url"],
+                                  publishedAt=old["publishedAt"], kind="official", source="rss:qa-ir", instruments=old["instruments"])
+        return report, official
 
     def test_reports_theses_and_citations_survive_restart(self):
         with TestClient(self.make_app()) as client:
@@ -452,7 +466,7 @@ class ResearchTerminalTest(TestCase):
             return [{**EVENT_CONCLUSION, "id": event_id, "evidenceIds": window[event_id]}] if event_id in window else []
 
         reports = []
-        with TestClient(self.make_event_app(lambda: instant, documents, assess)) as client:
+        with self.event_client(lambda: instant, documents, assess) as client:
             for instant in (NOW, NOW + timedelta(hours=1), NOW + timedelta(hours=2)):
                 response = client.post(f"{ROOT}/run", json={"period": "close"})
                 self.assertEqual(response.status_code, 201, response.text)
@@ -493,7 +507,7 @@ class ResearchTerminalTest(TestCase):
             changed = {"direction": "negative", "reasoning": "官方更新显示产能回升。"} if instant > NOW else {}
             return [{**EVENT_CONCLUSION, **changed, "id": event_id, "evidenceIds": refs}]
 
-        with TestClient(self.make_event_app(lambda: instant, documents, assess)) as client:
+        with self.event_client(lambda: instant, documents, assess) as client:
             response = client.post(f"{ROOT}/run", json={"period": "close"})
             self.assertEqual(response.status_code, 201, response.text)
             first = response.json()
@@ -535,6 +549,81 @@ class ResearchTerminalTest(TestCase):
                 revisions = db.execute("SELECT revision FROM financial_event_analysis WHERE event_id = ? ORDER BY revision",
                                        (original["id"],)).fetchall()
                 self.assertEqual(revisions, [(1,), (2,)])
+
+    def test_report_citations_resolve_each_version_of_the_same_legacy_evidence_id(self):
+        legacy, official = self.copy_legacy_event_database()
+        prior_ref, = legacy["reading"]["summary"][0]["evidenceIds"]
+
+        def recover(window):
+            (event_id, refs), = window.items()
+            return [{**EVENT_CONCLUSION, "id": event_id, "evidenceIds": refs}]
+
+        upgraded = []
+        for hours, respond in ((1, lambda _: None), (2, recover)):
+            instant = NOW + timedelta(hours=hours)
+            with self.event_client(lambda: instant, [official], respond) as client:
+                response = client.post(f"{ROOT}/run", json={"period": "close"})
+                self.assertEqual(response.status_code, 201, response.text)
+                upgraded.append(response.json())
+
+        failed, restored = upgraded
+        self.assertEqual((failed["method"], restored["method"]), ("rules", "local_model"))
+        self.assertEqual(restored["events"][0]["analysis"]["evidenceIds"], [prior_ref])
+        evidence_url = f"{ROOT}/evidence/{prior_ref}"
+        with TestClient(self.make_app()) as restarted:
+            for report, source, publisher in ((legacy, "rss:qa-media", "甲资料室旧稿"),
+                                              (failed, "rss:qa-ir", "乙官方修订稿"),
+                                              (restored, "rss:qa-ir", "乙官方修订稿")):
+                with self.subTest(report_id=report["id"]):
+                    archive = restarted.get(f"{ROOT}/history/{report['id']}").json()
+                    item, = [item for item in archive["evidence"] if item["id"] == prior_ref]
+                    self.assertEqual((item["source"], item["detail"]), (source, publisher))
+                    citation = restarted.get(evidence_url, params={"reportId": archive["id"]})
+                    self.assertEqual(citation.status_code, 200)
+                    self.assertEqual(citation.json(), item)
+            self.assertEqual(restarted.get(evidence_url).json(), legacy["evidence"][0])
+            self.assertEqual(restarted.get(evidence_url, params={"reportId": "missing"}).status_code, 404)
+
+    def test_changed_legacy_event_is_pending_until_first_model_success_even_after_restart(self):
+        legacy, official = self.copy_legacy_event_database()
+        original, = legacy["events"]
+        official = official.model_copy(update={"publishedAt": NOW + timedelta(hours=1)})
+        instant = NOW + timedelta(hours=1)
+        events_url = f"{ROOT}/events"
+
+        def assess(window):
+            if instant < NOW + timedelta(hours=3):
+                return None
+            (event_id, refs), = window.items()
+            return [{**EVENT_CONCLUSION, "direction": "negative", "id": event_id, "evidenceIds": refs}]
+
+        pending_report = None
+        for hours in (1, 2, 3):
+            instant = NOW + timedelta(hours=hours)
+            with self.event_client(lambda: instant, [official], assess) as client:
+                if pending_report is not None:
+                    self.assertEqual(client.get(events_url).json(), pending_report["events"])
+                response = client.post(f"{ROOT}/run", json={"period": "close"})
+                self.assertEqual(response.status_code, 201, response.text)
+                report = response.json()
+                event, = report["events"]
+                self.assertEqual((event["id"], event["firstSeenAt"]), (original["id"], original["firstSeenAt"]))
+                self.assertNotEqual(event["evidence"][0]["id"], original["evidence"][0]["id"])
+                if hours < 3:
+                    self.assertEqual(report["method"], "rules")
+                    self.assertEqual({field: event[field] for field in EVENT_CONCLUSION}, EVENT_CONCLUSION)
+                    self.assertIsNone(event["analysis"])
+                    self.assertTrue(event["analysisPending"])
+                    pending_report = report
+                else:
+                    self.assertEqual(report["method"], "local_model")
+                    self.assertEqual((event["direction"], event["analysis"]["revision"]), ("negative", 1))
+                    self.assertFalse(event["analysisPending"])
+
+        with TestClient(self.make_app()) as restarted:
+            self.assertEqual(restarted.get(events_url).json(), report["events"])
+            self.assertEqual(restarted.get(f"{ROOT}/history/{legacy['id']}").json(), legacy)
+            self.assertEqual(restarted.get(f"{ROOT}/history/{pending_report['id']}").json(), pending_report)
 
     def test_thesis_review_ignores_other_instrument_in_same_archived_event(self):
         first_at = NOW.replace(day=7)

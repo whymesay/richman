@@ -16,9 +16,9 @@ from .notifications import notifier_from_env
 from .polymarket import PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
 from .research_analysis import (
-    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, assets_for, collect_news, compare, event_evidence_versions, event_groups,
-    find_signals, intraday_marks, key, macro_marks, price_marks, probability_mark, relationships, review_theses,
-    rule_reading, thesis_signals, thesis_statements, with_event_analysis,
+    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, assets_for, collect_news, compare, event_evidence_version, event_evidence_versions,
+    event_groups, find_signals, intraday_marks, key, macro_marks, price_marks, probability_mark, relationships,
+    review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
 )
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
@@ -363,7 +363,7 @@ class ResearchEngine:
         report_events = events[:24]
         analyses = await run_in_threadpool(self.store.event_analyses, [event.id for event in report_events])
         model = self.local_model
-        versions = {event.id: event_evidence_versions(event) for index, event in enumerate(report_events)
+        versions = {event.id: event_evidence_versions(event.evidence) for index, event in enumerate(report_events)
                     if event.id in analyses or (model is not None and index < 4)}
         event_refs = {}
         if model is not None:
@@ -403,7 +403,7 @@ class ResearchEngine:
                     if set(citations) != set(previous.evidenceIds):
                         changed.append("evidenceIds")
                 new_analyses[event_id] = StoredEventAnalysis(
-                    revision=previous.revision + 1 if previous else 1, evidenceVersion=key(*sorted(versions[event_id].items())),
+                    revision=previous.revision + 1 if previous else 1, evidenceVersion=event_evidence_version(versions[event_id]),
                     analyzedAt=analyzed_at, model=model.name, reportId=run.id, evidenceIds=citations, changedFields=changed,
                     conclusion=conclusion, evidenceVersions=versions[event_id],
                 )
@@ -416,11 +416,14 @@ class ResearchEngine:
             limits.append("本地模型暂不可用或返回缺少有效引用，本轮市场综述使用本地规则。")
         displayed_events = [with_event_analysis(event, analysis, versions[event.id])
                             if (analysis := analyses.get(event.id)) else event for event in report_events]
-        archived_citations = {
-            ref for event in displayed_events if event.analysis for ref in event.analysis.evidenceIds
-        } - article_ids.keys()
-        if archived_citations:
-            evidence.extend(await run_in_threadpool(self.store.evidence, sorted(archived_citations)))
+        for event in displayed_events:
+            if event.analysis is None:
+                continue
+            missing = [ref for ref in event.analysis.evidenceIds if ref not in article_ids]
+            if missing:
+                for item in await run_in_threadpool(self.store.evidence, missing, report_id=event.analysis.reportId):
+                    article_ids[item.id] = item
+                    evidence.append(item)
         sources = [status.model_copy(update={"venue": status.venue or asset})
                    for asset, snapshot in snapshots.items() for status in (snapshot.marketMeta, snapshot.newsMeta)] + batch.statuses
         if probability:

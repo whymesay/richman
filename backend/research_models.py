@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraint
 
 from .models import SourceMeta, UtcDatetime
 from .polymarket import CONDITION_ID
-from .research_sources import CalendarRelease, MacroSeries
+from .research_sources import CalendarRelease, FilingReference, MacroSeries
 
 
 ResearchPeriod = Literal["premarket", "intraday", "close", "weekly"]
@@ -16,15 +16,39 @@ ConditionId = Annotated[str, StringConstraints(pattern=CONDITION_ID, to_lower=Tr
 Nature = Literal["official", "report", "rumor"]
 ThesisStatus = Literal["watch", "supported", "challenged", "invalidated"]
 Stance = Literal["support", "oppose", "unclassified"]
+MarkStatus = Literal["fresh", "stale", "empty", "unavailable"]
+ModelStatus = Literal[
+    "ok", "not_configured", "invalid_config", "busy", "no_evidence", "connection_failed", "timeout",
+    "http_error", "invalid_json", "invalid_output", "invalid_citations",
+]
 
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class CalculationTrace(BaseModel):
+    formula: str
+    inputEvidenceIds: list[str]
+
+
+class PolymarketAssociation(Input):
+    instruments: list[InstrumentId] = Field(min_length=1, max_length=12)
+    topic: Text | None = None
+    reason: Text
+    status: Literal["candidate", "confirmed"]
+
+
+class PolymarketEvidence(BaseModel):
+    conditionId: ConditionId
+    marketEndUtc: UtcDatetime | None
+    rulesText: str | None
+    association: PolymarketAssociation | None
+
+
 class EvidenceItem(BaseModel):
     id: str
-    kind: Literal["price", "news", "macro", "probability", "derivative"]
+    kind: Literal["price", "news", "macro", "probability", "derivative", "fundamental", "calculation"]
     title: str
     source: str
     publishedAt: UtcDatetime | None = None
@@ -36,6 +60,9 @@ class EvidenceItem(BaseModel):
     unit: str | None = None
     detail: str | None = None
     nature: Nature | None = None
+    filing: FilingReference | None = None
+    calculation: CalculationTrace | None = None
+    polymarket: PolymarketEvidence | None = None
 
 
 class MarketMark(BaseModel):
@@ -49,10 +76,11 @@ class MarketMark(BaseModel):
     asOf: UtcDatetime | None
     date: Date | None = None
     source: str
-    status: Literal["fresh", "stale", "empty", "unavailable"]
+    status: MarkStatus
     evidenceId: str
     liquidity: str | None = None
     quality: str | None = None
+    currentStatus: MarkStatus | None = None
 
 
 class Change(BaseModel):
@@ -77,7 +105,31 @@ class Reading(Input):
     nextChecks: list[Claim] = Field(max_length=5)
 
 
-class FinancialEvent(BaseModel):
+class EventConclusion(BaseModel):
+    direction: Literal["positive", "negative", "uncertain"] = "uncertain"
+    horizon: str
+    reasoning: str
+    counterpoint: str
+    expectation: str
+    nextCheck: str
+
+
+class EventAnalysis(BaseModel):
+    revision: int
+    evidenceVersion: str
+    analyzedAt: UtcDatetime
+    model: str
+    reportId: str
+    evidenceIds: list[str]
+    changedFields: list[str]
+
+
+class StoredEventAnalysis(EventAnalysis):
+    conclusion: EventConclusion
+    evidenceVersions: dict[str, str]
+
+
+class FinancialEvent(EventConclusion):
     id: str
     title: str
     firstSeenAt: UtcDatetime
@@ -88,16 +140,13 @@ class FinancialEvent(BaseModel):
     instruments: list[str]
     topics: list[str] = Field(default_factory=list)
     thesisIds: list[str] = Field(default_factory=list)
-    direction: Literal["positive", "negative", "uncertain"] = "uncertain"
-    horizon: str
-    reasoning: str
-    counterpoint: str
-    expectation: str
-    nextCheck: str
+    analysis: EventAnalysis | None = None
+    analysisPending: bool = False
 
 
 class StoredFinancialEvent(FinancialEvent):
     firstPublishedAt: UtcDatetime | None = None
+    legacyEvidenceVersion: str | None = None
 
 
 class Signal(BaseModel):
@@ -181,6 +230,12 @@ class ThesisReview(BaseModel):
     hypothesisReviews: list[HypothesisReview] = Field(default_factory=list)
 
 
+class ModelDiagnostic(BaseModel):
+    status: ModelStatus
+    model: str | None = None
+    httpStatus: int | None = None
+
+
 class ResearchReport(BaseModel):
     id: str
     period: ResearchPeriod
@@ -189,6 +244,7 @@ class ResearchReport(BaseModel):
     taskId: str | None
     method: Literal["rules", "local_model"]
     model: str | None
+    modelDiagnostic: ModelDiagnostic | None = None
     statusLabel: str
     focus: list[str]
     marks: list[MarketMark]
@@ -203,6 +259,8 @@ class ResearchReport(BaseModel):
     calendar: list[CalendarRelease]
     limitations: list[str]
     reading: Reading
+    dailyStatusLabel: str | None = None
+    freshnessCheckedAt: UtcDatetime | None = None
 
 
 class ReportSummary(BaseModel):
@@ -234,6 +292,10 @@ class Monitor(MonitorDraft):
     revision: int
     nextRunAt: UtcDatetime
     lastRunAt: UtcDatetime | None = None
+    lastSuccessAt: UtcDatetime | None = None
+    retryCount: int = 0
+    nextRetryAt: UtcDatetime | None = None
+    lastError: str | None = None
 
 
 class MonitorEdit(MonitorDraft):
@@ -248,6 +310,16 @@ class RunRequest(Input):
     period: ResearchPeriod = "intraday"
 
 
+class NotificationDelivery(BaseModel):
+    signalId: str
+    channelId: str
+    channel: str
+    status: Literal["pending", "sent", "retry"]
+    attempts: int
+    nextAttemptAt: UtcDatetime | None
+    sentAt: UtcDatetime | None
+
+
 class RunRecord(BaseModel):
     id: str
     period: ResearchPeriod
@@ -256,16 +328,29 @@ class RunRecord(BaseModel):
     completedAt: UtcDatetime | None = None
     status: Literal["running", "completed", "failed", "skipped"] = "running"
     reason: str | None = None
+    retryAttempt: int = 0
+    deliveries: list[NotificationDelivery] = Field(default_factory=list)
+
+
+class StoredRun(RunRecord):
+    monitorRevision: int | None = None
+    scheduled: bool = False
 
 
 class SourceSettings(BaseModel):
     automatic: bool
     localModel: str | None
+    modelConfigError: str | None = None
     notify: bool
     configured: list[str]
     instruments: list[str]
+    unknownInstruments: list[str]
     conditionId: str | None
     statuses: list[SourceMeta]
+
+
+class WatchlistEntry(Input):
+    instrumentId: InstrumentId
 
 
 class ResearchQuery(Input):
@@ -280,6 +365,8 @@ class ToolFinding(BaseModel):
 
 
 class WorkspaceResult(BaseModel):
+    id: str
+    createdAt: UtcDatetime
     question: str
     reportId: str | None
     method: Literal["rules", "local_model"]

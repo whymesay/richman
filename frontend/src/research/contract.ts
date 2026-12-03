@@ -108,7 +108,7 @@ export interface Settings {
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
 export interface MacroData { macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
-export interface WorkspaceResult { question: string; reportId: string | null; method: Method; reading: Reading; evidence: Evidence[];
+export interface WorkspaceResult { id: string; createdAt: string; question: string; reportId: string | null; method: Method; reading: Reading; evidence: Evidence[];
   tools: { title: string; text: string; evidenceIds: string[]; url: string | null }[]; limitations: string[] }
 
 export interface PredictionDraft {

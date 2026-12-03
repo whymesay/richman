@@ -17,6 +17,7 @@ import { cryptoPath, stocksPath } from './stocks/contract';
 import {
   loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
   loadInstrumentSettings, loadPortfolio, loadRadar, loadReport, loadSettings, loadTheses,
+  loadWorkspace, submitWorkspace, workspacePath,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
 import './styles.css';
@@ -29,7 +30,7 @@ const personalPages = () => import('./research/PersonalPages');
 const navigationGroups = [
   { title: '研究中心', items: [['市场总览', '/'], ['情报中心', '/intelligence'], ['机会雷达', '/radar'], ['投资主题', '/thesis']] },
   { title: '市场数据', items: [['美股', stocksPath], ['加密货币', cryptoPath], ['Polymarket', marketListPath], ['宏观经济', '/macro']] },
-  { title: '个人研究', items: [['个人持仓', '/portfolio'], ['预测与回测', '/lab'], ['AI 研究工作台', '/workspace'], ['自动研究任务', '/agents'], ['研究历史', '/history']] },
+  { title: '个人研究', items: [['个人持仓', '/portfolio'], ['预测与回测', '/lab'], ['AI 研究工作台', workspacePath], ['自动研究任务', '/agents'], ['研究历史', '/history']] },
   { title: '系统', items: [['数据源管理', '/sources'], ['系统设置', '/settings']] },
 ];
 const compactNavigation = '(max-width: 1100px)';
@@ -138,7 +139,8 @@ const router = createBrowserRouter([
       { path: '/macro', loader: loadMacro, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).MacroPage }) },
       { path: '/portfolio', loader: loadPortfolio, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).PortfolioPage }) },
       { path: '/lab', loader: loadLab, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).LabPage }) },
-      { path: '/workspace', errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).WorkspacePage }) },
+      { path: `${workspacePath}/:answerId?`, loader: loadWorkspace, action: submitWorkspace,
+        errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).WorkspacePage }) },
       { path: '/agents', loader: loadMonitors, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).AgentsPage }) },
       { path: '/history', loader: loadHistory, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).HistoryPage }) },
       { path: '/history/:reportId', loader: loadReport, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).ReportPage }) },

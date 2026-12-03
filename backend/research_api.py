@@ -6,6 +6,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, ValidationError, computed_field
 
 from .market import NEW_YORK
@@ -258,7 +259,19 @@ def filings(instrument: str, engine: Engine, asOf: date | None = None) -> list[F
 
 @router.post("/workspace")
 async def workspace(query: ResearchQuery, engine: Engine) -> WorkspaceResult:
-    return await engine.query(query.question)
+    answer = await engine.query(query.question)
+    await run_in_threadpool(engine.store.save_workspace_answer, answer)
+    return answer
+
+
+@router.get("/workspace/{answer_id}", responses={
+    404: {"model": ApiError, "description": "Unknown workspace answer (workspace_answer_not_found)."},
+})
+def workspace_answer(answer_id: str, engine: Engine) -> WorkspaceResult:
+    answer = engine.store.workspace_answer(answer_id)
+    if answer is None:
+        raise HTTPException(404, "workspace_answer_not_found")
+    return answer
 
 
 class PredictionRecord(BaseModel):

@@ -1,17 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Form, Link, useLoaderData, useNavigate, useSearchParams } from 'react-router';
-import { safeSourceUrl } from '../shared/display';
+import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
+import { UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
-import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses } from './api';
+import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
 import { readResearch, readTasks, writeResearch } from './api';
 import type {
   Evidence, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period, Report, Settings, Stance,
   Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
+import type { EvidenceLinkFor } from './ui';
 import {
-  CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel,
+  CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel,
   NewResearchNotice, PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, modelDiagnosticLabel,
   natureLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel, useResearchAction,
 } from './ui';
@@ -295,32 +296,76 @@ export function MacroPage() {
 }
 
 export function WorkspacePage() {
-  const [result, setResult] = useState<WorkspaceResult | null>(null);
-  const task = useResearchAction();
+  const result = useLoaderData<typeof loadWorkspace>();
+  const feedback = useActionData<typeof submitWorkspace>();
+  const busy = useNavigation().formMethod === 'POST';
   return <><PageHeading title="AI 研究工作台" />
-    <Panel title="向本地研究资料提问"><form className="research-form" onSubmit={(event) => {
-      event.preventDefault();
-      const question = String(new FormData(event.currentTarget).get('question'));
-      void task.execute(async () => setResult(await writeResearch<WorkspaceResult>('/workspace', { question })));
-    }}><label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240} placeholder="例如：BTC 与 QQQ 近期是否分化？哪些材料挑战了存储芯片主题？" /></label>
-      <div><button className="research-primary" type="submit" disabled={task.busy}>{task.busy ? '正在检索…' : '开始研究'}</button></div></form><Feedback {...task} /></Panel>
-    {result && <div className="research-subsection research-stack">
-      <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}><p className="research-note">{result.question}</p>
-        <Claims items={result.reading.summary} evidence={result.evidence} />
-        {result.tools.length > 0 && <div className="research-subsection"><h3>本地工具结果</h3><ul className="research-list">
-          {result.tools.map((finding, index) => <li className="research-list-item" key={`${finding.title}-${index}`}>
-            <strong>{finding.title}</strong><p>{finding.text}<EvidenceLinks ids={finding.evidenceIds} evidence={result.evidence} /></p>
-            {finding.url && /^\/history\/[a-f0-9]{32}$/.test(finding.url) && <Link className="text-link" to={finding.url}>查看报告 ↗</Link>}
-            {safeSourceUrl(finding.url) && <a className="text-link" href={safeSourceUrl(finding.url) ?? undefined} target="_blank" rel="noreferrer">打开官方来源 ↗</a>}
-          </li>)}
-        </ul></div>}
-        {result.reading.risks.length > 0 && <div className="research-subsection"><h3>风险</h3><Claims items={result.reading.risks} evidence={result.evidence} /></div>}
-        {result.reading.nextChecks.length > 0 && <div className="research-subsection"><h3>下一步核对</h3><Claims items={result.reading.nextChecks} evidence={result.evidence} /></div>}
-        {result.limitations.map((item) => <p key={item} className="research-muted">{item}</p>)}
-        {result.reportId && <Link className="text-link" to={`/history/${result.reportId}`}>基础研究报告 ↗</Link>}
-      </Panel>
-    </div>}
+    <Panel title="向本地研究资料提问"><Form className="research-form" method="post">
+      <label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240} placeholder="例如：BTC 与 QQQ 近期是否分化？哪些材料挑战了存储芯片主题？" /></label>
+      <div><button className="research-primary" type="submit" disabled={busy}>{busy ? '正在检索…' : '开始研究'}</button></div>
+    </Form><Feedback problem={feedback?.problem} /></Panel>
+    {result && <WorkspaceAnswer key={result.id} result={result} />}
   </>;
+}
+
+function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const drawer = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const evidenceId = new URLSearchParams(location.hash.slice(1)).get('evidence');
+  const selected = evidenceId === null ? undefined : result.evidence.find(({ id }) => id === evidenceId);
+  const openedFromAnswer = location.state?.workspaceEvidence === result.id;
+  const evidenceLink: EvidenceLinkFor = (id) => ({
+    to: { search: location.search, hash: `#evidence=${encodeURIComponent(id)}` },
+    replace: evidenceId !== null, preventScrollReset: true,
+    state: { workspaceEvidence: evidenceId === null || openedFromAnswer ? result.id : null },
+  });
+
+  useEffect(() => {
+    const panel = drawer.current;
+    if (!panel) return;
+    if (evidenceId === null) {
+      panel.close();
+      return;
+    }
+    if (!panel.open) panel.showModal();
+    panel.scrollTop = 0;
+    closeButton.current?.focus();
+  }, [evidenceId]);
+
+  function closeEvidence() {
+    if (openedFromAnswer) void navigate(-1);
+    else void navigate({ search: location.search }, { replace: true, preventScrollReset: true });
+  }
+
+  return <div className="research-subsection">
+    <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}>
+      <p className="research-meta">保存于 <UtcTime value={result.createdAt} /></p>
+      <p className="research-note">{result.question}</p>
+      <Claims items={result.reading.summary} evidence={result.evidence} evidenceLink={evidenceLink} />
+      {result.tools.length > 0 && <div className="research-subsection"><h3>本地工具结果</h3><ul className="research-list">
+        {result.tools.map((finding, index) => <li className="research-list-item" key={`${finding.title}-${index}`}>
+          <strong>{finding.title}</strong><p>{finding.text}<EvidenceLinks ids={finding.evidenceIds} evidence={result.evidence} evidenceLink={evidenceLink} /></p>
+          {finding.url && /^\/history\/[a-f0-9]{32}$/.test(finding.url) && <Link className="text-link" to={finding.url}>查看报告 ↗</Link>}
+          {safeSourceUrl(finding.url) && <a className="text-link" href={safeSourceUrl(finding.url) ?? undefined} target="_blank" rel="noreferrer">打开官方来源 ↗</a>}
+        </li>)}
+      </ul></div>}
+      {result.reading.risks.length > 0 && <div className="research-subsection"><h3>风险</h3><Claims items={result.reading.risks} evidence={result.evidence} evidenceLink={evidenceLink} /></div>}
+      {result.reading.nextChecks.length > 0 && <div className="research-subsection"><h3>下一步核对</h3><Claims items={result.reading.nextChecks} evidence={result.evidence} evidenceLink={evidenceLink} /></div>}
+      {result.limitations.map((item) => <p key={item} className="research-muted">{item}</p>)}
+      {result.reportId && <Link className="text-link" to={`/history/${result.reportId}`}>基础研究报告 ↗</Link>}
+    </Panel>
+    <dialog ref={drawer} className="research-panel workspace-evidence" aria-labelledby="workspace-evidence-title"
+      onCancel={(event) => { event.preventDefault(); closeEvidence(); }}>
+      <div className="research-panel-heading">
+        <h2 id="workspace-evidence-title">引用证据</h2>
+        <button ref={closeButton} className="secondary-button" type="button" onClick={closeEvidence}>返回问答</button>
+      </div>
+      {selected ? <ul className="research-list"><EvidenceRow item={selected} evidence={result.evidence} evidenceLink={evidenceLink} /></ul>
+        : <p>找不到本次问答的证据。</p>}
+    </dialog>
+  </div>;
 }
 
 export function SourcesPage() {

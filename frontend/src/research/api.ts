@@ -1,6 +1,10 @@
-import type { LoaderFunctionArgs } from 'react-router';
+import { redirect } from 'react-router';
+import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { loadInstruments } from '../stocks/api';
-import type { Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio, Report, ReportSummary, ResearchStatus, Run, Settings, Thesis } from './contract';
+import type {
+  Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio, Report, ReportSummary, ResearchStatus,
+  Run, Settings, Thesis, WorkspaceResult,
+} from './contract';
 
 export const researchApi = '/api/v1/research';
 export type ResearchReadOptions = Pick<RequestInit, 'signal' | 'cache'>;
@@ -30,6 +34,21 @@ export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
   const [settings, instruments] = await Promise.all([loadSettings(args), loadInstruments(args)]);
   return { settings, instruments };
 }
+export const workspacePath = '/workspace';
+export const loadWorkspace = ({ params, request }: LoaderFunctionArgs) => params.answerId
+  ? readResearch<WorkspaceResult>(`${workspacePath}/${encodeURIComponent(params.answerId)}`, request)
+  : null;
+
+export async function submitWorkspace({ request }: ActionFunctionArgs) {
+  const question = (await request.formData()).get('question');
+  try {
+    const answer = await writeResearch<WorkspaceResult>(workspacePath, { question });
+    return redirect(`${workspacePath}/${encodeURIComponent(answer.id)}`);
+  } catch {
+    return { problem: '问答生成或保存失败，请重试。' };
+  }
+}
+
 export const loadHistory = ({ request }: LoaderFunctionArgs) => readResearch<ReportSummary[]>('/history', request);
 export const loadReport = ({ params, request }: LoaderFunctionArgs) => readResearch<Report>(`/history/${encodeURIComponent(params.reportId ?? '')}`, request);
 export const loadEvidence = ({ params, request }: LoaderFunctionArgs) => {

@@ -4,7 +4,7 @@ import { safeSourceUrl, UtcTime } from '../shared/display';
 import type { CpiHorizon, CpiStudy } from './contract';
 import { DataTable, ratio, signed, sourceLabel } from './ui';
 
-const horizonLabel = { 0: '公告日', 1: '公告后 1 个交易日', 5: '公告后 5 个交易日' };
+const horizonLabel = { 0: '公告日', 1: '公告后第 1 日', 5: '公告后第 5 日' };
 
 export function CpiStudyResult({ study }: { study: CpiStudy }) {
   const [horizon, setHorizon] = useState<CpiHorizon>(0);
@@ -25,7 +25,7 @@ export function CpiStudyResult({ study }: { study: CpiStudy }) {
       </li>)}
     </ul>
     {count > 0 && <>
-      <p className="research-muted">收益以公告前一交易日的复权收盘为基准。表中汇总逐期收益的中位数和 SOXX 跑赢 QQQ 的比例。</p>
+      <p className="research-muted">收益以公告前一交易日的复权收盘为基准，按交易日计算。表中汇总收益中位数和 SOXX 跑赢 QQQ 的比例。</p>
       <DataTable caption="CPI 公告窗口汇总" labels={['截至收盘', 'SOXX', 'QQQ', '收益差', '跑赢 QQQ']}>
         {study.summaries.map((summary) => <tr key={summary.horizon}>
           <th scope="row">{horizonLabel[summary.horizon]}</th><td>{ratio(summary.medianSoxxReturnRatio)}</td>

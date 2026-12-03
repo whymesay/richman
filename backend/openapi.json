@@ -536,6 +536,22 @@
               "type": "string",
               "title": "Evidence Id"
             }
+          },
+          {
+            "name": "reportId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reportid"
+            }
           }
         ],
         "responses": {
@@ -1063,6 +1079,88 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SourceSettings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/settings/model-test": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Test Model",
+        "operationId": "test_model_api_v1_research_settings_model_test_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelDiagnostic"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/settings/watchlist": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Add Watchlist Instrument",
+        "operationId": "add_watchlist_instrument_api_v1_research_settings_watchlist_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchlistEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceMeta"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown instrument (instrument_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Current daily bars unavailable (market_source_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1976,6 +2074,27 @@
         ],
         "title": "BriefRequest"
       },
+      "CalculationTrace": {
+        "properties": {
+          "formula": {
+            "type": "string",
+            "title": "Formula"
+          },
+          "inputEvidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Inputevidenceids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "formula",
+          "inputEvidenceIds"
+        ],
+        "title": "CalculationTrace"
+      },
       "CalendarRelease": {
         "properties": {
           "id": {
@@ -2450,6 +2569,56 @@
         ],
         "title": "DailyIndicators"
       },
+      "EventAnalysis": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "evidenceVersion": {
+            "type": "string",
+            "title": "Evidenceversion"
+          },
+          "analyzedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Analyzedat"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "reportId": {
+            "type": "string",
+            "title": "Reportid"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidenceids"
+          },
+          "changedFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changedfields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "evidenceVersion",
+          "analyzedAt",
+          "model",
+          "reportId",
+          "evidenceIds",
+          "changedFields"
+        ],
+        "title": "EventAnalysis"
+      },
       "EventStudy": {
         "properties": {
           "instrumentId": {
@@ -2562,7 +2731,9 @@
               "news",
               "macro",
               "probability",
-              "derivative"
+              "derivative",
+              "fundamental",
+              "calculation"
             ],
             "title": "Kind"
           },
@@ -2676,6 +2847,36 @@
               }
             ],
             "title": "Nature"
+          },
+          "filing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilingReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calculation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalculationTrace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "polymarket": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2687,8 +2888,105 @@
         ],
         "title": "EvidenceItem"
       },
+      "FilingReference": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "filed": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed"
+          },
+          "cik": {
+            "type": "string",
+            "title": "Cik"
+          },
+          "accession": {
+            "type": "string",
+            "title": "Accession"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "10-K",
+              "10-Q",
+              "10-K/A",
+              "10-Q/A"
+            ],
+            "title": "Form"
+          },
+          "conceptUrl": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Concepturl"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "start",
+          "end",
+          "filed",
+          "cik",
+          "accession",
+          "form",
+          "conceptUrl"
+        ],
+        "title": "FilingReference"
+      },
       "FinancialEvent": {
         "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "positive",
+              "negative",
+              "uncertain"
+            ],
+            "title": "Direction",
+            "default": "uncertain"
+          },
+          "horizon": {
+            "type": "string",
+            "title": "Horizon"
+          },
+          "reasoning": {
+            "type": "string",
+            "title": "Reasoning"
+          },
+          "counterpoint": {
+            "type": "string",
+            "title": "Counterpoint"
+          },
+          "expectation": {
+            "type": "string",
+            "title": "Expectation"
+          },
+          "nextCheck": {
+            "type": "string",
+            "title": "Nextcheck"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -2749,39 +3047,29 @@
             "type": "array",
             "title": "Thesisids"
           },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "positive",
-              "negative",
-              "uncertain"
-            ],
-            "title": "Direction",
-            "default": "uncertain"
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventAnalysis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "horizon": {
-            "type": "string",
-            "title": "Horizon"
-          },
-          "reasoning": {
-            "type": "string",
-            "title": "Reasoning"
-          },
-          "counterpoint": {
-            "type": "string",
-            "title": "Counterpoint"
-          },
-          "expectation": {
-            "type": "string",
-            "title": "Expectation"
-          },
-          "nextCheck": {
-            "type": "string",
-            "title": "Nextcheck"
+          "analysisPending": {
+            "type": "boolean",
+            "title": "Analysispending",
+            "default": false
           }
         },
         "type": "object",
         "required": [
+          "horizon",
+          "reasoning",
+          "counterpoint",
+          "expectation",
+          "nextCheck",
           "id",
           "title",
           "firstSeenAt",
@@ -2789,12 +3077,7 @@
           "publishedAt",
           "nature",
           "evidence",
-          "instruments",
-          "horizon",
-          "reasoning",
-          "counterpoint",
-          "expectation",
-          "nextCheck"
+          "instruments"
         ],
         "title": "FinancialEvent"
       },
@@ -2803,10 +3086,6 @@
           "field": {
             "type": "string",
             "title": "Field"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title"
           },
           "start": {
             "anyOf": [
@@ -2830,6 +3109,35 @@
             "format": "date",
             "title": "Filed"
           },
+          "cik": {
+            "type": "string",
+            "title": "Cik"
+          },
+          "accession": {
+            "type": "string",
+            "title": "Accession"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "10-K",
+              "10-Q",
+              "10-K/A",
+              "10-Q/A"
+            ],
+            "title": "Form"
+          },
+          "conceptUrl": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Concepturl"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
           "value": {
             "type": "number",
             "title": "Value"
@@ -2849,10 +3157,14 @@
         "type": "object",
         "required": [
           "field",
-          "title",
           "start",
           "end",
           "filed",
+          "cik",
+          "accession",
+          "form",
+          "conceptUrl",
+          "title",
           "value",
           "unit",
           "url"
@@ -3272,6 +3584,23 @@
               }
             ],
             "title": "Quality"
+          },
+          "currentStatus": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "empty",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentstatus"
           }
         },
         "type": "object",
@@ -3289,6 +3618,54 @@
           "evidenceId"
         ],
         "title": "MarketMark"
+      },
+      "ModelDiagnostic": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_configured",
+              "invalid_config",
+              "busy",
+              "no_evidence",
+              "connection_failed",
+              "timeout",
+              "http_error",
+              "invalid_json",
+              "invalid_output",
+              "invalid_citations"
+            ],
+            "title": "Status"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "httpStatus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Httpstatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ModelDiagnostic"
       },
       "Monitor": {
         "properties": {
@@ -3425,6 +3802,46 @@
               }
             ],
             "title": "Lastrunat"
+          },
+          "lastSuccessAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastsuccessat"
+          },
+          "retryCount": {
+            "type": "integer",
+            "title": "Retrycount",
+            "default": 0
+          },
+          "nextRetryAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextretryat"
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterror"
           }
         },
         "additionalProperties": false,
@@ -3766,6 +4183,70 @@
         ],
         "title": "NewsEvidence"
       },
+      "NotificationDelivery": {
+        "properties": {
+          "signalId": {
+            "type": "string",
+            "title": "Signalid"
+          },
+          "channelId": {
+            "type": "string",
+            "title": "Channelid"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "sent",
+              "retry"
+            ],
+            "title": "Status"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "nextAttemptAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextattemptat"
+          },
+          "sentAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "signalId",
+          "channelId",
+          "channel",
+          "status",
+          "attempts",
+          "nextAttemptAt",
+          "sentAt"
+        ],
+        "title": "NotificationDelivery"
+      },
       "OutcomePayout": {
         "properties": {
           "label": {
@@ -4034,6 +4515,106 @@
         ],
         "title": "PlanInput"
       },
+      "PolymarketAssociation": {
+        "properties": {
+          "instruments": {
+            "items": {
+              "type": "string",
+              "maxLength": 48,
+              "pattern": "^[A-Z0-9]+:[A-Z0-9.\\-]+$"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "minItems": 1,
+            "title": "Instruments"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "candidate",
+              "confirmed"
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "instruments",
+          "reason",
+          "status"
+        ],
+        "title": "PolymarketAssociation"
+      },
+      "PolymarketEvidence": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{64}$",
+            "title": "Conditionid"
+          },
+          "marketEndUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketendutc"
+          },
+          "rulesText": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rulestext"
+          },
+          "association": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketAssociation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "marketEndUtc",
+          "rulesText",
+          "association"
+        ],
+        "title": "PolymarketEvidence"
+      },
       "Portfolio": {
         "properties": {
           "positions": {
@@ -4059,6 +4640,11 @@
             },
             "type": "array",
             "title": "Events"
+          },
+          "freshnessCheckedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Freshnesscheckedat"
           }
         },
         "type": "object",
@@ -4066,7 +4652,8 @@
           "positions",
           "analysis",
           "calendar",
-          "events"
+          "events",
+          "freshnessCheckedAt"
         ],
         "title": "Portfolio"
       },
@@ -5543,6 +6130,16 @@
             ],
             "title": "Model"
           },
+          "modelDiagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelDiagnostic"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "statusLabel": {
             "type": "string",
             "title": "Statuslabel"
@@ -5633,6 +6230,29 @@
           },
           "reading": {
             "$ref": "#/components/schemas/Reading"
+          },
+          "dailyStatusLabel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dailystatuslabel"
+          },
+          "freshnessCheckedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freshnesscheckedat"
           }
         },
         "type": "object",
@@ -5767,6 +6387,18 @@
               }
             ],
             "title": "Reason"
+          },
+          "retryAttempt": {
+            "type": "integer",
+            "title": "Retryattempt",
+            "default": 0
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationDelivery"
+            },
+            "type": "array",
+            "title": "Deliveries"
           }
         },
         "type": "object",
@@ -6015,6 +6647,17 @@
             ],
             "title": "Localmodel"
           },
+          "modelConfigError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modelconfigerror"
+          },
           "notify": {
             "type": "boolean",
             "title": "Notify"
@@ -6032,6 +6675,13 @@
             },
             "type": "array",
             "title": "Instruments"
+          },
+          "unknownInstruments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unknowninstruments"
           },
           "conditionId": {
             "anyOf": [
@@ -6059,6 +6709,7 @@
           "notify",
           "configured",
           "instruments",
+          "unknownInstruments",
           "conditionId",
           "statuses"
         ],
@@ -6665,6 +7316,22 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WatchlistEntry": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "maxLength": 48,
+            "pattern": "^[A-Z0-9]+:[A-Z0-9.\\-]+$",
+            "title": "Instrumentid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "instrumentId"
+        ],
+        "title": "WatchlistEntry"
       },
       "WorkspaceResult": {
         "properties": {

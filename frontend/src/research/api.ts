@@ -1,6 +1,6 @@
 import type { LoaderFunctionArgs } from 'react-router';
 import { loadInstruments } from '../stocks/api';
-import type { FinancialEvent, Lab, MacroData, Monitor, Portfolio, Report, ReportSummary, Run, Settings, Thesis } from './contract';
+import type { Evidence, FinancialEvent, Lab, MacroData, Monitor, Portfolio, Report, ReportSummary, Run, Settings, Thesis } from './contract';
 
 export const researchApi = '/api/v1/research';
 
@@ -23,8 +23,17 @@ export async function writeResearch<T>(path: string, body?: unknown, method = 'P
 }
 
 export const loadSettings = ({ request }: LoaderFunctionArgs) => readResearch<Settings>('/settings', request);
+export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
+  const [settings, instruments] = await Promise.all([loadSettings(args), loadInstruments(args)]);
+  return { settings, instruments };
+}
 export const loadHistory = ({ request }: LoaderFunctionArgs) => readResearch<ReportSummary[]>('/history', request);
 export const loadReport = ({ params, request }: LoaderFunctionArgs) => readResearch<Report>(`/history/${encodeURIComponent(params.reportId ?? '')}`, request);
+export const loadEvidence = ({ params, request }: LoaderFunctionArgs) => {
+  const reportId = new URL(request.url).searchParams.get('reportId');
+  const query = reportId === null ? '' : `?reportId=${encodeURIComponent(reportId)}`;
+  return readResearch<Evidence>(`/evidence/${encodeURIComponent(params.id ?? '')}${query}`, request);
+};
 export async function loadMacro(args: LoaderFunctionArgs) {
   const [source, settings] = await Promise.all([
     readResearch<MacroData>('/macro', args.request), loadSettings(args).catch(() => null),

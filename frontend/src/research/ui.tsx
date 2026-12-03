@@ -4,7 +4,7 @@ import { Link, useRevalidator, useRouteError, isRouteErrorResponse } from 'react
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
-import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, Nature, Period, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
+import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, ModelDiagnostic, Nature, Period, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
 import { describeFredSource } from './macroSources';
 
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
@@ -16,6 +16,13 @@ export const thesisLabel: Record<ThesisStatus, string> = { watch: '跟踪中', s
 export const sourceLabel: Record<string, string> = {
   demo: '本地样例', alpaca: 'Alpaca', massive: 'Massive', aihot: 'AIHOT', polymarket: 'Polymarket', coinbase: 'Coinbase',
   binance: 'Binance', 'binance-futures': 'Binance 合约', okx: 'OKX', none: '未接入', fresh: '可用', stale: '已过期', empty: '暂无数据', unavailable: '暂不可用',
+  calculation: '本地计算',
+};
+const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
+  ok: '连接成功，结构化输出和引用有效。', not_configured: '未配置研究模型。', invalid_config: '研究模型配置无效。',
+  busy: '研究模型正在处理另一项请求。', no_evidence: '本轮没有可供模型分析的证据。',
+  connection_failed: '研究模型连接失败。', timeout: '研究模型请求超时。', http_error: '研究模型返回 HTTP 错误',
+  invalid_json: '研究模型返回无效 JSON。', invalid_output: '研究模型输出不符合要求的结构。', invalid_citations: '研究模型引用无效。',
 };
 const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -25,6 +32,7 @@ const errorLabel: Record<string, string> = {
   unknown_research_evidence: '有引用尚未入库，请刷新证据列表。', probability_market_required: '隐含概率监控需要填写 Polymarket 条件 ID。',
   prediction_baseline_unavailable: '该标的没有可用于预测的最新完整日线。', portfolio_csv_header: 'CSV 表头至少包含 instrumentId 和 quantity。',
   portfolio_csv_empty: 'CSV 没有可导入的持仓。', instrument_not_found: '找不到所选标的。',
+  market_source_unavailable: '行情源暂不可用。添加关注需要最新完整日线。',
 };
 
 export function formatNumber(value: number | null | undefined) {
@@ -42,7 +50,10 @@ export function labelSymbol(value: string) {
   return value.split(':').at(-1) ?? value;
 }
 export function MethodLabel({ method }: { method: Method }) {
-  return <span className="research-tag">{method === 'local_model' ? '本地 AI' : '本地规则'}</span>;
+  return <span className="research-tag">{method === 'local_model' ? '自部署模型' : '本地规则'}</span>;
+}
+export function modelDiagnosticLabel({ status, httpStatus }: ModelDiagnostic) {
+  return httpStatus === null ? modelStatusLabel[status] : `${modelStatusLabel[status]}（${httpStatus}）。`;
 }
 export function LocalTime({ value }: { value: string | null }) {
   return value ? <time dateTime={value} title={new Date(value).toISOString()}>{dateFormat.format(new Date(value))}</time> : <span>—</span>;
@@ -76,16 +87,19 @@ export function DataTable({ labels, children, caption }: PropsWithChildren<{ lab
   );
 }
 
-export function EvidenceLinks({ ids, evidence = [] }: { ids: string[]; evidence?: Evidence[] }) {
+export function EvidenceLinks({ ids, evidence = [], reportId }: { ids: string[]; evidence?: Evidence[]; reportId?: string }) {
   const titles = new Map(evidence.map((item) => [item.id, item.title]));
+  const query = reportId ? `?reportId=${encodeURIComponent(reportId)}` : '';
   return <span className="research-citations">{[...new Set(ids)].map((id, index) => (
-    <Link to={`/history/evidence/${encodeURIComponent(id)}`} title={titles.get(id)} key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>{index + 1}</Link>
+    <Link to={`/history/evidence/${encodeURIComponent(id)}${query}`} title={titles.get(id)} key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>{index + 1}</Link>
   ))}</span>;
 }
 
 export function EvidenceRow({ item }: { item: Evidence }) {
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
+  const conceptUrl = safeSourceUrl(item.filing?.conceptUrl);
+  const rules = item.polymarket?.rulesText;
   return (
     <li className="research-list-item">
       <div className="research-row-title">
@@ -96,22 +110,37 @@ export function EvidenceRow({ item }: { item: Evidence }) {
       </div>
       <p className="research-muted">{sourceLabel[item.source] ?? item.source} {item.eventDate && `· ${item.eventDate}`} {item.publishedAt && <>· 发布 <UtcTime value={item.publishedAt} /></>}</p>
       {item.observedAt && <p className="research-muted">采集 <UtcTime value={item.observedAt} /></p>}
+      {item.filing && <>
+        <p>会计期间 {item.filing.start ? `${item.filing.start} 至 ` : '截至 '}{item.filing.end}</p>
+        <p>申报日期 {item.filing.filed} · {item.filing.form} · 文件编号 {item.filing.accession}</p>
+        {conceptUrl && <p><a className="text-link" href={conceptUrl} target="_blank" rel="noreferrer">us-gaap:{item.filing.field} ↗</a></p>}
+      </>}
       {item.detail && <p>{item.detail}</p>}
+      {rules && !item.detail?.includes(rules) && <>
+        <h3>归档判定规则</h3>
+        <p className="source-text">{rules}</p>
+      </>}
+      {item.calculation && <>
+        <p>计算公式 {item.calculation.formula}</p>
+        <p>计算输入（按公式顺序）<EvidenceLinks ids={item.calculation.inputEvidenceIds} /></p>
+      </>}
     </li>
   );
 }
 
-export function Claims({ items, evidence }: { items: Claim[]; evidence: Evidence[] }) {
+export function Claims({ items, evidence, reportId }: { items: Claim[]; evidence: Evidence[]; reportId?: string }) {
   if (!items.length) return <p className="research-muted">暂无可引用的结论。</p>;
-  return <ul className="research-claims">{items.map((item, index) => <li key={index}>{item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} /></li>)}</ul>;
+  return <ul className="research-claims">{items.map((item, index) => (
+    <li key={index}>{item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} reportId={reportId} /></li>
+  ))}</ul>;
 }
 
-export function ThesisReviewDetails({ review, evidence }: { review: ThesisReview; evidence: Evidence[] }) {
+export function ThesisReviewDetails({ review, evidence, reportId }: { review: ThesisReview; evidence: Evidence[]; reportId?: string }) {
   const cited = new Set(review.hypothesisReviews.flatMap((item) => [
     ...item.supportEvidenceIds, ...item.invalidationMatches.flatMap((match) => match.evidenceIds),
   ]));
   return <>
-    <p>{review.conclusion}<EvidenceLinks ids={review.evidenceIds.filter((id) => !cited.has(id))} evidence={evidence} /></p>
+    <p>{review.conclusion}<EvidenceLinks ids={review.evidenceIds.filter((id) => !cited.has(id))} evidence={evidence} reportId={reportId} /></p>
     {review.hypothesisReviews.length > 0 ? <>
       <p className="research-muted">对照主题修订 {review.revision}</p>
       <ul className="research-list">{review.hypothesisReviews.map((item) => <li key={item.hypothesisIndex} className="research-list-item">
@@ -119,9 +148,9 @@ export function ThesisReviewDetails({ review, evidence }: { review: ThesisReview
         <p className="research-muted">已保存判断 · {thesisLabel[item.savedStatus]}</p>
         <ul className="research-claims">
           {item.invalidationMatches.map((match) => <li key={match.text}>
-            挑战线索 · 失效条件「{match.text}」<EvidenceLinks ids={match.evidenceIds} evidence={evidence} />
+            挑战线索 · 失效条件「{match.text}」<EvidenceLinks ids={match.evidenceIds} evidence={evidence} reportId={reportId} />
           </li>)}
-          {item.supportEvidenceIds.length > 0 && <li>支持线索<EvidenceLinks ids={item.supportEvidenceIds} evidence={evidence} /></li>}
+          {item.supportEvidenceIds.length > 0 && <li>支持线索<EvidenceLinks ids={item.supportEvidenceIds} evidence={evidence} reportId={reportId} /></li>}
         </ul>
         <p className="research-muted">下一步 · {item.nextCheck}</p>
       </li>)}</ul>
@@ -129,13 +158,14 @@ export function ThesisReviewDetails({ review, evidence }: { review: ThesisReview
   </>;
 }
 
-export function EventList({ events, detailed = false }: { events: FinancialEvent[]; detailed?: boolean }) {
+export function EventList({ events, detailed = false, reportId }: { events: FinancialEvent[]; detailed?: boolean; reportId?: string }) {
   if (!events.length) return <p className="research-muted">暂无匹配情报。</p>;
   return (
     <ul className="research-list">{events.map((event) => (
       <li className="research-list-item" key={event.id}>
         <div className="research-row-title"><h3>{event.title}</h3><span className={`research-tag nature-${event.nature}`}>{natureLabel[event.nature]}</span></div>
         <p className="research-meta"><LocalTime value={event.publishedAt} /> <span>{event.evidence.length} 条来源</span>
+          {event.analysisPending && <span className="research-tag">分析待更新</span>}
           {event.evidence.some((item) => item.source === 'demo') && <FixtureBadge />}
           {event.instruments.slice(0, 5).map((asset) => <Link className="text-link" key={asset} to={stockPath(asset)}>{labelSymbol(asset)}</Link>)}
           {event.topics.map((topic) => <span key={topic}>{topic}</span>)}
@@ -143,6 +173,11 @@ export function EventList({ events, detailed = false }: { events: FinancialEvent
         {detailed && <details className="research-details">
           <summary>影响逻辑与证据</summary>
           <dl className="research-facts">
+            {event.analysis && <div><dt>最近分析</dt><dd>
+              <LocalTime value={event.analysis.analyzedAt} /> · {event.analysis.model} ·{' '}
+              <Link className="text-link" to={`/history/${encodeURIComponent(event.analysis.reportId)}`}>第 {event.analysis.revision} 版报告</Link>
+              <EvidenceLinks ids={event.analysis.evidenceIds} evidence={event.evidence} reportId={event.analysis.reportId} />
+            </dd></div>}
             <div><dt>影响方向 / 周期</dt><dd>{{ positive: '偏正面', negative: '偏负面', uncertain: '待确认' }[event.direction]} · {event.horizon}</dd></div>
             <div><dt>影响逻辑</dt><dd>{event.reasoning}</dd></div><div><dt>反面因素</dt><dd>{event.counterpoint}</dd></div>
             <div><dt>预期差</dt><dd>{event.expectation}</dd></div><div><dt>后续验证</dt><dd>{event.nextCheck}</dd></div>
@@ -150,7 +185,7 @@ export function EventList({ events, detailed = false }: { events: FinancialEvent
           </dl>
           <ul className="research-list">{event.evidence.map((item) => <EvidenceRow key={item.id} item={item} />)}</ul>
         </details>}
-        {!detailed && <EvidenceLinks ids={event.evidence.map((item) => item.id)} evidence={event.evidence} />}
+        {!detailed && <EvidenceLinks ids={event.evidence.map((item) => item.id)} evidence={event.evidence} reportId={reportId} />}
       </li>
     ))}</ul>
   );

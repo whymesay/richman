@@ -2,19 +2,21 @@ import { StrictMode, useEffect, useRef, useState } from 'react';
 import type { PropsWithChildren } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Link, NavLink, Outlet, createBrowserRouter, isRouteErrorResponse, useLocation, useNavigation,
-  useRevalidator, useRouteError,
+  Link, NavLink, Outlet, ScrollRestoration, createBrowserRouter, isRouteErrorResponse, matchPath,
+  useLocation, useNavigation, useNavigationType, useRevalidator, useRouteError,
 } from 'react-router';
+import type { Location } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { loadMarketDetail, loadMarketList } from './prediction-markets/api';
 import { marketListPath } from './prediction-markets/contract';
 import { MarketDetailPage } from './prediction-markets/MarketDetail';
 import { MarketListPage } from './prediction-markets/MarketList';
+import { MarketBackLink, restoreMarketListFocus } from './prediction-markets/navigation';
 import { loadInstruments, loadOverview } from './stocks/api';
 import { cryptoPath, stocksPath } from './stocks/contract';
 import {
-  loadEvents, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview, loadPortfolio,
-  loadRadar, loadReport, loadSettings, loadTheses, readResearch,
+  loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
+  loadInstrumentSettings, loadPortfolio, loadRadar, loadReport, loadSettings, loadTheses,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
 import './styles.css';
@@ -53,14 +55,25 @@ function TerminalNavigation({ pathname }: { pathname: string }) {
 }
 
 function TerminalLayout({ children }: PropsWithChildren) {
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   const navigation = useNavigation();
+  const navigationType = useNavigationType();
   const main = useRef<HTMLElement>(null);
+  const previousLocation = useRef<Location | null>(null);
 
   useEffect(() => {
-    window.scrollTo(0, 0);
+    if (children) return;
+    const from = previousLocation.current;
+    previousLocation.current = location;
+    if (from?.pathname === pathname) return;
+    if (matchPath(marketListPath, pathname)) {
+      if (from && navigationType === 'POP' && restoreMarketListFocus(from, location)) return;
+    } else {
+      window.scrollTo(0, 0);
+    }
     main.current?.querySelector('h1')?.focus({ preventScroll: true });
-  }, [pathname]);
+  }, [children, location, navigationType, pathname]);
 
   return (
     <>
@@ -83,6 +96,7 @@ function TerminalLayout({ children }: PropsWithChildren) {
           {children ?? <Outlet />}
         </main>
       </div>
+      <ScrollRestoration />
     </>
   );
 }
@@ -105,7 +119,7 @@ function MarketRouteError({ detail = false }: { detail?: boolean }) {
             {revalidator.state === 'idle' ? '重试' : '正在重试…'}
           </button>
         )}
-        {detail && <Link className="text-link" to={marketListPath}>返回预测市场</Link>}
+        {detail && <MarketBackLink />}
       </div>
     </section>
   );
@@ -128,10 +142,10 @@ const router = createBrowserRouter([
       { path: '/agents', loader: loadMonitors, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).AgentsPage }) },
       { path: '/history', loader: loadHistory, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).HistoryPage }) },
       { path: '/history/:reportId', loader: loadReport, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).ReportPage }) },
-      { path: '/history/evidence/:id', loader: ({ params, request }) => readResearch(`/evidence/${encodeURIComponent(params.id ?? '')}`, request),
+      { path: '/history/evidence/:id', loader: loadEvidence,
         errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).EvidencePage }) },
       { path: '/sources', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SourcesPage }) },
-      { path: '/settings', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SettingsPage }) },
+      { path: '/settings', loader: loadInstrumentSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SettingsPage }) },
       ...[stocksPath, cryptoPath].map((path) => ({
         path,
         loader: loadInstruments,

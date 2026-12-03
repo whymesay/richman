@@ -2,16 +2,18 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Form, Link, useLoaderData, useNavigate, useSearchParams } from 'react-router';
 import { safeSourceUrl } from '../shared/display';
-import type { Instrument } from '../stocks/contract';
-import type { loadEvents, loadMacro, loadMonitors, loadSettings, loadTheses } from './api';
+import type { Instrument, SourceMeta } from '../stocks/contract';
+import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses } from './api';
 import { readResearch, writeResearch } from './api';
 import type {
-  Evidence, Hypothesis, MacroSeries, Monitor, MonitorDraft, Period, Report, Stance, Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
+  Evidence, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period, Report, Settings, Stance,
+  Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel, PageHeading,
-  Panel, SourcesTable, ThesisReviewDetails, formatNumber, natureLabel, periodLabel, thesisLabel, triggerLabel, useResearchAction,
+  Panel, SourcesTable, ThesisReviewDetails, formatNumber, modelDiagnosticLabel, natureLabel, periodLabel, sourceLabel,
+  thesisLabel, triggerLabel, useResearchAction,
 } from './ui';
 
 const splitLines = (value: string) => value.split(/[\n,，]/).map((line) => line.trim()).filter(Boolean);
@@ -19,6 +21,11 @@ const statusOptions = Object.entries(thesisLabel).map(([value, label]) => <optio
 const emptyHypothesis: Hypothesis = { text: '', status: 'watch', indicators: [], invalidation: [], nextCheck: null };
 const emptyMonitor: MonitorDraft = { name: '', prompt: null, trigger: 'interval', period: 'intraday', intervalMinutes: 240, instruments: [],
   conditionId: null, probabilityOutcome: 'Yes', thresholdPp: 8, thesisId: null, notify: false, enabled: true };
+const runReason: Record<string, string> = {
+  probability_unavailable: '暂无可用报价', probability_below_threshold: '等待可比报价或达到阈值',
+  no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败',
+};
+const deliveryLabel = { pending: '待发送', sent: '已送达', retry: '待重试' };
 
 export function IntelligencePage() {
   const { events, instruments } = useLoaderData<typeof loadEvents>();
@@ -117,7 +124,7 @@ export function ThesisPage() {
       </li>)}</ul> : <p className="research-muted">尚未添加主题。</p>}</Panel>
       <div className="research-stack">
         {selected && <Panel title="研究进展">
-          {review ? <ThesisReviewDetails review={review} evidence={evidence} /> : <p>生成下一轮研究后，将匹配本主题相关的新材料。</p>}
+          {review ? <ThesisReviewDetails review={review} evidence={evidence} reportId={latest?.id} /> : <p>生成下一轮研究后，将匹配本主题相关的新材料。</p>}
           <Link className="text-link" to={`/intelligence?thesis=${selected.id}`}>打开主题情报</Link>
         </Panel>}
         {selected || isNew ? <Panel title={selected?.title ?? '新建主题'}><ThesisEditor key={selected ? `${selected.id}-${selected.revision}` : 'new'} thesis={selected} instruments={instruments} evidence={evidence} /></Panel>
@@ -198,7 +205,10 @@ export function AgentsPage() {
       </Panel>
       <Panel title="研究任务"><Feedback {...action} />{monitors.length ? <ul className="research-list">{monitors.map((monitor) => (
         <li className="research-list-item" key={monitor.id}><div className="research-row-title"><h3>{monitor.name}</h3><span className="research-tag">{monitor.enabled ? '已启用' : '已暂停'}</span></div>
-          <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次 <LocalTime value={monitor.nextRunAt} /></>}</p>
+          <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次例行 <LocalTime value={monitor.nextRunAt} /></>}</p>
+          {monitor.lastSuccessAt && <p className="research-meta">最近成功 <LocalTime value={monitor.lastSuccessAt} /></p>}
+          {monitor.lastError && <p className="research-meta">{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次
+            {monitor.nextRetryAt && <> · 下次重试 <LocalTime value={monitor.nextRetryAt} /></>}</p>}
           <div className="research-actions"><button className="secondary-button" type="button" onClick={() => startEdit(monitor)}>编辑</button>
             <button className="secondary-button" type="button" disabled={action.busy} onClick={() => void action.execute(async () => {
               const report = await writeResearch<Report>(`/monitors/${monitor.id}/run`);
@@ -209,11 +219,15 @@ export function AgentsPage() {
       ))}</ul> : <p className="research-muted">暂无自动研究任务。</p>}</Panel>
     </div>
     <div className="research-subsection"><Panel title="最近执行" action={<Link className="text-link" to="/history">研究历史 ↗</Link>}>
-      {runs.length ? <DataTable labels={['时间', '类型', '执行状态', '详情']} caption="自动和手动研究运行">
-        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th><td>{periodLabel[run.period]}</td>
+      {runs.length ? <DataTable labels={['时间', '类型', '执行状态', '详情', '通知']} caption="自动和手动研究运行">
+        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th><td>{periodLabel[run.period]}
+          {run.retryAttempt > 0 && ` · 重试 ${run.retryAttempt}`}</td>
           <td>{{ running: '执行中', completed: '已完成', skipped: '未触发', failed: '失败' }[run.status]}</td>
-          <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : ({ probability_unavailable: '暂无可用报价',
-            probability_below_threshold: '等待可比报价或达到阈值', no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败' }[run.reason ?? ''] ?? '—')}</td></tr>)}
+          <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : runReason[run.reason ?? ''] ?? '—'}</td>
+          <td>{run.deliveries.length ? <ul className="research-list">{run.deliveries.map((delivery) => <li key={`${delivery.signalId}:${delivery.channelId}`}>
+            {delivery.channel} · {deliveryLabel[delivery.status]}
+            {delivery.status === 'retry' && delivery.nextAttemptAt && <> · <LocalTime value={delivery.nextAttemptAt} /></>}
+          </li>)}</ul> : '—'}</td></tr>)}
       </DataTable> : <p className="research-muted">暂无执行记录。</p>}
     </Panel></div>
   </>;
@@ -320,14 +334,62 @@ export function SourcesPage() {
   </>;
 }
 
+function WatchlistPanel({ settings, instruments }: { settings: Settings; instruments: Instrument[] }) {
+  const [query, setQuery] = useState('');
+  const [checked, setChecked] = useState<{ id: string; source?: string } | null>(null);
+  const task = useResearchAction();
+  const search = query.trim().toLowerCase();
+  const matches = search ? instruments.filter(({ id, name }) => `${id} ${name}`.toLowerCase().includes(search)) : [];
+  return <Panel title="关注标的">
+    <dl className="research-facts"><div><dt>当前关注</dt><dd>{settings.instruments.join('、') || '暂无关注标的'}</dd></div></dl>
+    {settings.unknownInstruments.length > 0 && <p className="research-feedback is-error" role="alert">
+      关注列表中的标的 {settings.unknownInstruments.join('、')} 未注册。
+    </p>}
+    <label className="research-field"><span>搜索标的</span><input type="search" value={query} maxLength={120}
+      onChange={(event) => setQuery(event.target.value)} placeholder="代码、名称或标的 ID" /></label>
+    {search && (matches.length ? <DataTable caption="匹配的标的" labels={['标的', '交易所', '币种', '关注']}>
+      {matches.map((item) => <tr key={item.id}>
+        <th scope="row">{item.symbol} · {item.name}</th><td>{item.mic ?? '加密现货'}</td><td>{item.currency}</td>
+        <td>{settings.instruments.includes(item.id) ? '已关注' : <button className="research-primary" type="button"
+          aria-label={`验证并添加 ${item.symbol}`} disabled={task.busy} onClick={() => void task.execute(async () => {
+            setChecked({ id: item.id });
+            const source = await writeResearch<SourceMeta>('/settings/watchlist', { instrumentId: item.id });
+            await task.refresh();
+            setChecked({ id: item.id, source: sourceLabel[source.source] ?? source.source });
+          })}>验证并添加</button>}</td>
+      </tr>)}
+    </DataTable> : <p className="research-feedback is-error" role="status">未找到已注册标的。</p>)}
+    <Feedback message={checked?.source ? `已关注 ${checked.id}，行情来源为${checked.source}。` : task.busy ? '正在验证行情来源…' : ''}
+      problem={task.problem && checked ? `${checked.id} ${task.problem}` : ''} />
+  </Panel>;
+}
+
 export function SettingsPage() {
-  const settings = useLoaderData<typeof loadSettings>();
+  const { settings, instruments } = useLoaderData<typeof loadInstrumentSettings>();
+  const [modelTest, setModelTest] = useState<ModelDiagnostic | null>(null);
+  const task = useResearchAction();
   return <><PageHeading title="系统设置" />
-    <Panel title="运行配置"><dl className="research-facts">
-      <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div><div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
-      <div><dt>研究解读</dt><dd>{settings.localModel ? `本地模型 · ${settings.localModel}` : '本地规则'}</dd></div>
-      <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
-      <div><dt>更改配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
-    </dl></Panel>
+    <div className="research-stack">
+      <Panel title="运行配置"><dl className="research-facts">
+        <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div><div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
+        <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
+        <div><dt>更改配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
+      </dl></Panel>
+      <WatchlistPanel settings={settings} instruments={instruments} />
+      <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" disabled={task.busy}
+        onClick={() => void task.execute(async () => {
+          setModelTest(null);
+          setModelTest(await writeResearch<ModelDiagnostic>('/settings/model-test'));
+        })}>{task.busy ? '正在测试…' : '测试连接与输出'}</button>}>
+        <dl className="research-facts">
+          <div><dt>自部署模型</dt><dd>{settings.localModel ?? (settings.modelConfigError
+            ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</>
+            : '未配置，使用本地规则。')}</dd></div>
+        </dl>
+        <p className="research-note">设置 <code>RICHMAN_LOCAL_MODEL_URL</code> 和 <code>RICHMAN_LOCAL_MODEL</code> 可启用研究报告和工作台的模型解读。<code>OPENAI_API_KEY</code> 仅控制单标的云端解读。</p>
+        {modelTest && <p className="research-feedback" role="status">{modelDiagnosticLabel(modelTest)}</p>}
+        <Feedback {...task} />
+      </Panel>
+    </div>
   </>;
 }

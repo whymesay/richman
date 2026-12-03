@@ -1,19 +1,22 @@
 import re
 from collections import Counter
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from difflib import SequenceMatcher
 from hashlib import sha256
 from statistics import correlation
 from unicodedata import normalize
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-from .market import NEW_YORK, IntradayPrice
+from .market import (
+    NEW_YORK, IntradayPrice, current_price_session, delayed_equity_window, equity_calendar, last_completed_equity_session,
+)
 from .models import Overview
 from .polymarket import PredictionDetail
 from .research_models import (
-    Analogue, Change, Claim, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, Nature, Reading, Relationship,
-    ResearchPeriod, Signal, StoredFinancialEvent, Thesis, ThesisReview,
+    Analogue, Change, Claim, EventConclusion, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, MarkStatus,
+    Nature, PolymarketAssociation, PolymarketEvidence, Reading, Relationship, ResearchPeriod, Signal, StoredEventAnalysis,
+    StoredFinancialEvent, Thesis, ThesisReview,
 )
 from .research_sources import MacroPoint, MacroSeries, SourceBatch
 
@@ -26,6 +29,7 @@ BTC_ID = "CRYPTO:BTC-USD"
 ETH_ID = "CRYPTO:ETH-USD"
 DEFAULT_ASSETS = (INDEX_ID, BTC_ID, SECTOR_ID, ETH_ID, BENCHMARK_ID, BOND_ID, "XNAS:MU", "XNAS:WDC")
 EVENT_WINDOW = timedelta(days=3)
+QUOTE_MAX_AGE = timedelta(minutes=2)
 TOPICS = {
     "半导体": ("半导体", "芯片", "semiconductor", "nvidia", "micron", "hbm", "nand", "dram", "ddr5"),
     "存储": ("存储", "memory", "micron", "hbm", "nand", "dram", "ddr5"),
@@ -98,10 +102,35 @@ def _title_key(title: str) -> str:
     return re.sub(r"[^\w㐀-鿿]+", "", title.casefold())[:320]
 
 
+_RULE_EVENT_CONCLUSION = EventConclusion(
+    horizon="待核对", reasoning="按标题、原文来源和标的整理，影响方向待核实。",
+    counterpoint="多篇报道可能引用同一消息源。",
+    expectation="需要公告前的市场预期或可比较的价格反应。",
+    nextCheck="核对最早披露和官方原文，再检查发布时间前后标的与基准的变动。",
+)
+
+
+def event_evidence_versions(evidence: list[EvidenceItem]) -> dict[str, str]:
+    # Preserve the archived news fingerprint across collection times and evidence schema changes.
+    return {item.id: key(item.model_dump_json(exclude={"observedAt", "url", "filing", "calculation", "polymarket"}))
+            for item in evidence}
+
+
+def event_evidence_version(versions: dict[str, str]) -> str:
+    return key(*sorted(versions.items()))
+
+
+def with_event_analysis(
+    event: FinancialEvent, analysis: StoredEventAnalysis, versions: dict[str, str],
+) -> FinancialEvent:
+    return event.model_copy(update={**analysis.conclusion.model_dump(), "analysis": analysis,
+                                    "analysisPending": versions != analysis.evidenceVersions})
+
+
 def event_groups(
     news: list[EvidenceItem], existing: list[StoredFinancialEvent], theses: list[Thesis], names: dict[str, str], now: datetime,
     *, archived: dict[str, EvidenceItem],
-) -> list[FinancialEvent]:
+) -> list[StoredFinancialEvent]:
     cache = {event.id: event for event in existing}
     owners = {item.id: event.id for event in existing for item in event.evidence}
     earliest = {
@@ -154,16 +183,23 @@ def event_groups(
             _mentions(entry.title, term) for term in thesis.keywords for entry in evidence)]
         leading = evidence[0]
         nature: Nature = leading.nature or "report"
-        cache[event_id] = StoredFinancialEvent(
+        material = dict(
             id=event_id, title=leading.title, firstSeenAt=similar.firstSeenAt if similar else now, lastSeenAt=now,
             firstPublishedAt=first_published, publishedAt=max(similar.publishedAt, published) if similar else published,
-            nature=nature,
-            evidence=evidence, instruments=instruments, topics=topics, thesisIds=thesis_ids,
-            horizon="待核对", reasoning="按标题、原文来源和标的整理，影响方向待核实。",
-            counterpoint="多篇报道可能引用同一消息源。",
-            expectation="需要公告前的市场预期或可比较的价格反应。",
-            nextCheck="核对最早披露和官方原文，再检查发布时间前后标的与基准的变动。",
+            nature=nature, evidence=evidence, instruments=instruments, topics=topics, thesisIds=thesis_ids,
         )
+        if similar is None:
+            cache[event_id] = StoredFinancialEvent(**material, **_RULE_EVENT_CONCLUSION.model_dump())
+            continue
+        baseline = similar.legacyEvidenceVersion
+        # Legacy rows stored the conclusion inline. Capture its material before replacing the evidence.
+        if baseline is None and any(getattr(similar, field) != getattr(_RULE_EVENT_CONCLUSION, field)
+                                    for field in EventConclusion.model_fields):
+            baseline = event_evidence_version(event_evidence_versions(similar.evidence))
+        if baseline is not None:
+            material.update(legacyEvidenceVersion=baseline,
+                            analysisPending=baseline != event_evidence_version(event_evidence_versions(evidence)))
+        cache[event_id] = similar.model_copy(update=material)
     return sorted((event for event in cache.values() if event.lastSeenAt == now), key=lambda event: event.publishedAt, reverse=True)
 
 
@@ -201,8 +237,42 @@ def price_marks(snapshots: dict[str, Overview], period: ResearchPeriod, now: dat
     return marks, evidence
 
 
+def _current_delayed_quote(through: datetime, now: datetime) -> bool:
+    calendar = equity_calendar(now.astimezone(NEW_YORK).year)
+    window = delayed_equity_window(calendar, now)
+    return window is not None and window[0] < through <= window[1]
+
+
+def _current_probability_quote(through: datetime, now: datetime) -> bool:
+    return -timedelta(seconds=10) <= now - through <= QUOTE_MAX_AGE
+
+
+def current_mark_status(mark: MarketMark, now: datetime, *, completed_equity: bool = False) -> MarkStatus | None:
+    if mark.source == "demo" or mark.category == "macro":
+        return None
+    if mark.status != "fresh":
+        return mark.status
+    through = mark.asOf
+    if through is None:
+        return "stale"
+    if mark.quality == "delayed":
+        fresh = _current_delayed_quote(through, now)
+    elif mark.category in ("equity", "crypto"):
+        if completed_equity and mark.category == "equity":
+            calendar = equity_calendar(now.astimezone(NEW_YORK).year)
+            expected = last_completed_equity_session(calendar, now)
+        else:
+            expected = current_price_session(mark.category, now)
+        fresh = through <= now and mark.date == expected
+    elif mark.category == "probability":
+        fresh = _current_probability_quote(through, now)
+    else:
+        fresh = abs(now - through) <= QUOTE_MAX_AGE
+    return "fresh" if fresh else "stale"
+
+
 def intraday_marks(
-    snapshots: dict[str, Overview], load: Callable[[str], IntradayPrice | None],
+    snapshots: dict[str, Overview], load: Callable[[str], IntradayPrice | None], clock: Callable[[], datetime],
 ) -> tuple[list[MarketMark], list[EvidenceItem]]:
     marks, evidence = [], []
     for asset, snapshot in snapshots.items():
@@ -210,11 +280,11 @@ def intraday_marks(
         if snapshot.instrument.assetClass != "equity" or meta.source != "alpaca" or meta.status != "fresh" or not snapshot.bars:
             continue
         quote = load(asset)
-        if quote is None:
+        if quote is None or not _current_delayed_quote(quote.through, clock()):
             continue
         session = quote.through.astimezone(NEW_YORK).date()
         baseline = snapshot.bars[-1]
-        if baseline.sessionDate >= session:
+        if baseline.sessionDate != equity_calendar(session.year).previous_session(session.isoformat()).date():
             continue
         move = (quote.price / baseline.close - 1) * 100
         title = f"{snapshot.instrument.symbol} 盘中（延迟）"
@@ -223,7 +293,8 @@ def intraday_marks(
             id=key("intraday", asset, quote.through, quote.price, baseline.sessionDate, baseline.close),
             kind="price", title=title, source=meta.source, eventDate=session, observedAt=quote.through,
             instruments=[asset], value=quote.price, unit=unit,
-            detail=f"常规交易时段已完成的 SIP 分钟线，较前一交易日收盘 {baseline.close:g} 变动 {move:+.2f}%。",
+            detail=f"截至 {quote.through.astimezone(UTC):%Y-%m-%d %H:%M} UTC 的常规时段 SIP 分钟线，"
+                   f"较前一交易日收盘 {baseline.close:g} 变动 {move:+.2f}%。",
         )
         evidence.append(item)
         marks.append(MarketMark(id=f"{asset}:intraday", name=title, category="equity", value=quote.price, unit=unit,
@@ -258,13 +329,14 @@ def macro_marks(batch: SourceBatch, now: datetime) -> tuple[list[MarketMark], li
     return marks, evidence
 
 
-def probability_mark(detail: PredictionDetail, outcome: str, now: datetime) -> tuple[MarketMark, EvidenceItem] | None:
+def probability_mark(
+    detail: PredictionDetail, outcome: str, now: datetime, *, association: PolymarketAssociation | None = None,
+) -> tuple[MarketMark, EvidenceItem] | None:
     selected = next((row for row in detail.outcomes if row.label.casefold() == outcome.casefold()), None)
     if selected is None or selected.impliedProbability is None or selected.asOf is None:
         return None
     stamp = selected.bookAt if selected.method == "midpoint" and selected.bookAt else selected.asOf
-    age = now - stamp
-    current = -timedelta(seconds=10) <= age <= timedelta(minutes=2)
+    current = _current_probability_quote(stamp, now)
     spread = selected.spread
     depth = selected.bidSize is not None and selected.askSize is not None and min(selected.bidSize, selected.askSize) > 0
     usable_book = detail.source == "demo" or selected.bookAt is not None and depth
@@ -277,11 +349,25 @@ def probability_mark(detail: PredictionDetail, outcome: str, now: datetime) -> t
     elif detail.source != "demo":
         liquidity += "，盘口深度未确认"
     rule = (detail.rulesText or "判定规则暂不可用")[:380]
+    deadline = detail.marketEndUtc
+    context = PolymarketEvidence(conditionId=detail.conditionId, marketEndUtc=deadline, rulesText=detail.rulesText,
+                                 association=association)
+    instruments = []
+    attribution = ""
+    if association is not None:
+        in_scope = deadline is None or now < deadline
+        if in_scope and association.status == "confirmed":
+            instruments = list(dict.fromkeys(association.instruments))
+        state = "待确认" if association.status == "candidate" else "已确认" if in_scope else "已到期"
+        topic = f"（{association.topic}）" if association.topic else ""
+        attribution = f"资产关联{state}{topic}：{'、'.join(association.instruments)}。依据：{association.reason}。"
+    market_end = f"市场截止：{deadline:%Y-%m-%d %H:%M:%S} UTC。" if deadline else ""
     item = EvidenceItem(
-        id=key("probability", detail.conditionId, detail.source, selected.label, stamp, value, quality),
+        id=key("probability", detail.conditionId, detail.source, selected.label, stamp, value, quality,
+               context.model_dump_json(), bool(instruments)),
         kind="probability", title=name, source=detail.source, observedAt=stamp, value=value, unit="%",
-        url=f"/prediction-markets/{detail.conditionId}",
-        detail=f"{liquidity}。{'盘口中点' if selected.method == 'midpoint' else '最近成交价'}。判定规则：{rule}",
+        url=f"/prediction-markets/{detail.conditionId}", instruments=instruments, polymarket=context,
+        detail=f"{liquidity}。{'盘口中点' if selected.method == 'midpoint' else '最近成交价'}。{attribution}{market_end}判定规则：{rule}",
     )
     return MarketMark(id=f"{detail.conditionId}:{selected.label}", name=name, category="probability", value=value, unit="%",
                       move=None, moveUnit="pp", asOf=stamp, source=detail.source,
@@ -358,9 +444,7 @@ def relationships(
     return results, sorted(past, key=lambda item: item.similarity, reverse=True)[:3]
 
 
-def find_signals(
-    marks: list[MarketMark], changes: list[Change], snapshots: dict[str, Overview], threshold: float = 8,
-) -> list[Signal]:
+def find_signals(marks: list[MarketMark], snapshots: dict[str, Overview]) -> list[Signal]:
     signals = []
     by_id = {mark.id: mark for mark in marks if mark.status == "fresh"}
     for mark in by_id.values():
@@ -398,14 +482,20 @@ def find_signals(
         signals.append(Signal(id=key(kind, left.evidenceId, right.evidenceId), kind=kind, title=title,
                               detail=f"两者同一日期变动相差 {gap:+.2f} 个百分点，需结合各自收盘时间。",
                               instruments=[left_id, right_id], evidenceIds=[left.evidenceId, right.evidenceId]))
-    for change in changes:
-        mark = by_id.get(change.id)
-        if mark and mark.category == "probability" and abs(change.delta) >= threshold:
-            signals.append(Signal(id=key("probability_signal", change.evidenceId), kind="probability", title="预测市场隐含概率异动",
-                                  detail=f"{mark.name} 变动 {change.delta:+.2f} 个百分点。核对盘口、流动性与判定规则。",
-                                  instruments=[instrument for instrument in (INDEX_ID, SECTOR_ID, BTC_ID, ETH_ID) if instrument in by_id],
-                                  evidenceIds=[change.evidenceId, change.previousEvidenceId]))
     return signals
+
+
+def probability_signal(evidence: EvidenceItem, changes: list[Change], threshold: float, at: datetime) -> Signal | None:
+    change = next((item for item in changes if item.evidenceId == evidence.id), None)
+    if change is None or abs(change.delta) < threshold:
+        return None
+    # Quote evidence keeps its capture-time association when publication crosses the deadline.
+    deadline = evidence.polymarket.marketEndUtc if evidence.polymarket else None
+    instruments = evidence.instruments if deadline is None or at < deadline else []
+    related = f" 关联标的：{'、'.join(instruments)}。" if instruments else ""
+    return Signal(id=key("probability_signal", change.evidenceId), kind="probability", title="预测市场隐含概率异动",
+                  detail=f"{evidence.title} 变动 {change.delta:+.2f} 个百分点。核对盘口、流动性与判定规则。{related}",
+                  instruments=instruments, evidenceIds=[change.evidenceId, change.previousEvidenceId])
 
 
 def thesis_signals(reviews: list[ThesisReview]) -> list[Signal]:
@@ -571,7 +661,9 @@ def review_theses(
     return reviews
 
 
-def rule_reading(marks: list[MarketMark], signals: list[Signal], events: list[FinancialEvent], period: ResearchPeriod) -> tuple[str, Reading]:
+def rule_reading(
+    marks: list[MarketMark], signals: list[Signal], events: list[FinancialEvent], period: ResearchPeriod,
+) -> tuple[str, str | None, Reading]:
     headline, label = "等待可比较的市场证据", "数据待补齐"
     outcome, risks, checks = [], [], []
     focus = [mark for mark in marks if mark.id in (INDEX_ID, BTC_ID) and mark.status == "fresh" and mark.move is not None]
@@ -586,11 +678,22 @@ def rule_reading(marks: list[MarketMark], signals: list[Signal], events: list[Fi
     elif focus:
         headline, label = "已有部分已收盘行情", "等待跨市场确认"
     if focus:
-        scope = "本周累计" if period == "weekly" else "最近收盘日"
+        scope = "本周累计" if period == "weekly" else "最近完整日线"
         outcome = [Claim(text=f"{scope}，{mark.name} {mark.move:+.2f}%（{mark.date}）。", evidenceIds=[mark.evidenceId]) for mark in focus]
         risks.append(Claim(text="不同市场的交易日与收盘时间可能错位。价格方向与相关性无法确认共同驱动因素。",
                            evidenceIds=[mark.evidenceId for mark in focus]))
+    daily_label = None
+    intraday = next((mark for mark in marks if mark.id == f"{INDEX_ID}:intraday" and mark.status == "fresh"), None)
+    if intraday is not None and intraday.move is not None:
+        daily_label = label
+        direction = "上涨" if intraday.move > 0 else "下跌" if intraday.move < 0 else "持平"
+        label = f"QQQ 盘中{direction}"
+        headline = f"{label} {abs(intraday.move):.2f}%"
+        outcome.insert(0, Claim(text=f"QQQ 延迟分钟线较前一交易日收盘 {intraday.move:+.2f}%。",
+                                evidenceIds=[intraday.evidenceId]))
     for signal in signals[:2]:
+        if intraday is not None and signal.evidenceIds == [intraday.evidenceId]:
+            continue
         outcome.append(Claim(text=f"{signal.title}。{signal.detail[:220]}", evidenceIds=signal.evidenceIds[:12]))
     if events:
         event = next((item for item in events if item.nature == "official"), events[0])
@@ -603,4 +706,4 @@ def rule_reading(marks: list[MarketMark], signals: list[Signal], events: list[Fi
                             evidenceIds=[probability.evidenceId]))
     if not checks and focus:
         checks.append(Claim(text="比较下一个完整收盘时段的价格和成交量，核对走势是否延续。", evidenceIds=[mark.evidenceId for mark in focus]))
-    return label, Reading(headline=headline, summary=outcome, risks=risks, nextChecks=checks)
+    return label, daily_label, Reading(headline=headline, summary=outcome, risks=risks, nextChecks=checks)

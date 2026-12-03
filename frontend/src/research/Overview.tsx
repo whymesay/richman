@@ -1,18 +1,26 @@
 import { useEffect } from 'react';
 import { Link, useLoaderData, useRevalidator, useSearchParams } from 'react-router';
 import { FixtureBadge, UtcTime } from '../shared/display';
-import type { loadHistory, loadOverview, loadRadar, loadReport } from './api';
+import type { loadEvidence, loadHistory, loadOverview, loadRadar, loadReport } from './api';
 import { writeResearch } from './api';
 import type { Evidence, Mark, Period, Report, Signal } from './contract';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
-  PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol, periodLabel, signed, sourceLabel, useResearchAction,
+  PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol, modelDiagnosticLabel, periodLabel, signed, sourceLabel, useResearchAction,
 } from './ui';
 
 const kinds: Record<string, string> = {
   price: '量价异动', volume: '成交量', relative: '相对强弱', divergence: '跨市场背离', probability: '隐含概率',
   thesis: '投资逻辑', event: '事件线索', derivative: '衍生品', arbitrage: '盘口价差',
 };
+
+function MarkFreshness({ mark }: { mark: Mark }) {
+  return <span>{mark.currentStatus ? '当前时效' : '报告时效'} · {sourceLabel[mark.currentStatus ?? mark.status]}</span>;
+}
+
+function MarkTime({ mark }: { mark: Mark }) {
+  return mark.asOf ? <UtcTime value={mark.asOf} /> : mark.date ?? '—';
+}
 
 function Tile({ mark, report }: { mark: Mark; report: Report }) {
   const change = report.changes.find((item) => item.id === mark.id);
@@ -24,14 +32,15 @@ function Tile({ mark, report }: { mark: Mark; report: Report }) {
       <div className="research-tile-value"><strong>{formatNumber(mark.value)}</strong><span>{mark.unit}</span></div>
       <div className="research-tile-bottom">
         <span className="research-delta" data-direction={move && move < 0 ? 'down' : move && move > 0 ? 'up' : undefined}>{signed(move, unit)}</span>
-        <span>{mark.status === 'stale' ? '已过期' : mark.quality === 'delayed' || !mark.date ? <LocalTime value={mark.asOf} /> : mark.date}</span>
-        <EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} />
+        <MarkFreshness mark={mark} />
+        <EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} />
       </div>
+      <p className="research-muted">数据时点 <MarkTime mark={mark} /></p>
     </li>
   );
 }
 
-function SignalList({ signals, evidence }: { signals: Signal[]; evidence: Evidence[] }) {
+function SignalList({ signals, evidence, reportId }: { signals: Signal[]; evidence: Evidence[]; reportId: string }) {
   if (!signals.length) return <p className="research-muted">本轮暂无规则信号。</p>;
   const fixtures = new Set(evidence.filter((item) => item.source === 'demo').map((item) => item.id));
   return <ul className="research-list">{signals.map((signal) => (
@@ -39,7 +48,7 @@ function SignalList({ signals, evidence }: { signals: Signal[]; evidence: Eviden
       <div className="research-row-title"><h3>{signal.title}</h3>
         <div className="research-meta"><span className="research-tag">{kinds[signal.kind] ?? signal.kind}</span>
           {signal.evidenceIds.some((id) => fixtures.has(id)) && <FixtureBadge />}</div></div>
-      <p>{signal.detail}<EvidenceLinks ids={signal.evidenceIds} evidence={evidence} /></p>
+      <p>{signal.detail}<EvidenceLinks ids={signal.evidenceIds} evidence={evidence} reportId={reportId} /></p>
     </li>
   ))}</ul>;
 }
@@ -48,7 +57,7 @@ function CrossMarket({ report }: { report: Report }) {
   const tracked = report.marks.find((mark) => mark.category === 'probability');
   return <Panel title="跨市场关联" action={<Link className="text-link" to="/radar">机会雷达 ↗</Link>}>
     {tracked && <p className="research-note">{tracked.name}，{tracked.liquidity ?? '流动性数据暂缺'}。{tracked.quality === 'indicative' ? '报价仅供参考。' : '报价为盘口中点。'}
-      <EvidenceLinks ids={[tracked.evidenceId]} evidence={report.evidence} />
+      <EvidenceLinks ids={[tracked.evidenceId]} evidence={report.evidence} reportId={report.id} />
     </p>}
     {report.relationships.length > 0 ? <DataTable caption="同日收益相关性" labels={['标的', '样本数', '相关系数', '截至日期']}>
       {report.relationships.map((relation) => <tr key={`${relation.left}-${relation.right}`}>
@@ -66,7 +75,9 @@ function CrossMarket({ report }: { report: Report }) {
 }
 
 function ReportContent({ report }: { report: Report }) {
-  const headlineMarks = [report.marks.find((mark) => mark.id === 'XNAS:QQQ:intraday') ?? report.marks.find((mark) => mark.id === 'XNAS:QQQ'),
+  const intraday = report.marks.find((mark) => mark.id === 'XNAS:QQQ:intraday');
+  const availableIntraday = intraday && (intraday.currentStatus ?? intraday.status) === 'fresh' ? intraday : undefined;
+  const headlineMarks = [availableIntraday ?? report.marks.find((mark) => mark.id === 'XNAS:QQQ') ?? intraday,
     report.marks.find((mark) => mark.id === 'CRYPTO:BTC-USD'),
     report.marks.find((mark) => mark.category === 'probability') ?? report.marks.find((mark) => mark.id === 'DGS10') ?? report.marks.find((mark) => mark.id === 'XNAS:SOXX')];
   const highlights = [...new Map(headlineMarks.filter((mark) => mark !== undefined).map((mark) => [mark.id, mark])).values()];
@@ -74,42 +85,53 @@ function ReportContent({ report }: { report: Report }) {
   return <div className="research-stack">
     <section className="research-lead" aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
-        <div className="research-meta"><span>{periodLabel[report.period]}研判</span><MethodLabel method={report.method} />
+        <div className="research-meta"><span>{periodLabel[report.period]}报告</span><MethodLabel method={report.method} />
+          {report.model && <span>{report.model}</span>}
           {report.marks.some((mark) => mark.source === 'demo') && <FixtureBadge />}</div>
         <h2 id="research-lead-title">{report.reading.headline}</h2>
-        <Claims items={report.reading.summary} evidence={report.evidence} />
+        {report.method === 'rules' && report.modelDiagnostic && <p className="research-muted">
+          {report.modelDiagnostic.model && <>{report.modelDiagnostic.model} · </>}{modelDiagnosticLabel(report.modelDiagnostic)}
+        </p>}
+        <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} />
       </div>
-      <dl className="research-lead-aside"><div><dt>市场状态</dt><dd>{report.statusLabel}</dd></div>
+      <dl className="research-lead-aside">
+        <div><dt>{report.period === 'weekly' ? '周累计状态' : '完整日线状态'}</dt><dd>{report.dailyStatusLabel ?? report.statusLabel}</dd></div>
+        {report.period === 'intraday' && <div>
+          <dt>{report.freshnessCheckedAt ? '当前盘中' : '报告时盘中'}</dt>
+          <dd>{availableIntraday ? `QQQ ${signed(availableIntraday.move)}` : intraday ? '盘中行情已过期' : '暂无可用盘中行情'}</dd>
+        </div>}
         <div><dt>研究焦点</dt><dd>{report.focus.length ? report.focus.join(' / ') : '等待有效线索'}</dd></div>
-        <div><dt>研究时间</dt><dd><UtcTime value={report.createdAt} /></dd></div>
+        <div><dt>报告生成</dt><dd><UtcTime value={report.createdAt} /></dd></div>
+        {report.freshnessCheckedAt && <div><dt>时效核对</dt><dd><UtcTime value={report.freshnessCheckedAt} /></dd></div>}
       </dl>
     </section>
     {highlights.length > 0 && <ul className="research-tiles" aria-label="主要市场观察">{highlights.map((mark) => <Tile key={mark.id} mark={mark} report={report} />)}</ul>}
     <div className="research-grid">
       <Panel title="与上一次研究比较" action={report.previousId && <Link className="text-link" to={`/history/${report.previousId}`}>上次报告 ↗</Link>}>
         {report.changes.length ? <ul className="research-list">{report.changes.slice(0, 8).map((change) => <li className="research-list-item research-row-title" key={change.id}>
-          <span>{change.name}</span><span>{signed(change.delta, change.unit)}<EvidenceLinks ids={[change.previousEvidenceId, change.evidenceId]} evidence={report.evidence} /></span>
+          <span>{change.name}</span><span>{signed(change.delta, change.unit)}<EvidenceLinks ids={[change.previousEvidenceId, change.evidenceId]} evidence={report.evidence} reportId={report.id} /></span>
         </li>)}</ul> : <p className="research-muted">{report.previousId ? '本轮暂无同源、可比较的数据变动。' : '首份报告将作为后续比较的基准。'}</p>}
       </Panel>
-      <Panel title="下一步核对"><Claims items={report.reading.nextChecks} evidence={report.evidence} />
-        {report.reading.risks.length > 0 && <div className="research-subsection"><h3>风险与不确定性</h3><Claims items={report.reading.risks} evidence={report.evidence} /></div>}
+      <Panel title="下一步核对"><Claims items={report.reading.nextChecks} evidence={report.evidence} reportId={report.id} />
+        {report.reading.risks.length > 0 && <div className="research-subsection"><h3>风险与不确定性</h3><Claims items={report.reading.risks} evidence={report.evidence} reportId={report.id} /></div>}
       </Panel>
-      <Panel title="最新情报" action={<Link className="text-link" to="/intelligence">查看情报 ↗</Link>}><EventList events={report.events.slice(0, 4)} /></Panel>
+      <Panel title="最新情报" action={<Link className="text-link" to="/intelligence">查看情报 ↗</Link>}><EventList events={report.events.slice(0, 4)} reportId={report.id} /></Panel>
       <Panel title="投资逻辑" action={<Link className="text-link" to="/thesis">投资主题 ↗</Link>}>
         {!report.theses.length ? <p className="research-muted">建立投资主题后，报告会追踪新材料和待验证假设。</p> :
           <ul className="research-list">{report.theses.slice(0, 5).map((thesis) => <li key={thesis.thesisId} className="research-list-item">
             <h3><Link className="text-link" to={`/thesis?id=${thesis.thesisId}`}>{thesis.title}</Link></h3>
-            <ThesisReviewDetails review={thesis} evidence={report.evidence} />
+            <ThesisReviewDetails review={thesis} evidence={report.evidence} reportId={report.id} />
           </li>)}</ul>}
       </Panel>
       <CrossMarket report={report} />
       <Panel title="经济事件日历" action={<Link className="text-link" to="/macro">宏观数据 ↗</Link>}><CalendarList releases={report.calendar.slice(0, 5)} /></Panel>
     </div>
     <details className="research-details research-extra"><summary>全部行情、来源和研究局限</summary>
-      <DataTable caption="本轮全部市场观测" labels={['标的或指标', '最新值', '本期变化', '来源', '数据时点', '引用']}>
+      <DataTable caption="本轮全部市场观测" labels={['标的或指标', '最新值', '本期变化', '来源', '数据时点', '时效', '引用']}>
         {report.marks.map((mark) => <tr key={mark.id}><th scope="row">{mark.name}</th><td>{formatNumber(mark.value)} {mark.unit}</td>
           <td>{signed(mark.move, mark.moveUnit)}</td><td>{sourceLabel[mark.source] ?? mark.source}</td>
-          <td>{mark.quality === 'delayed' || !mark.date ? <UtcTime value={mark.asOf} /> : mark.date}</td><td><EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} /></td></tr>)}
+          <td>{mark.date && mark.asOf && <>{mark.date}<br /></>}<MarkTime mark={mark} /></td><td><MarkFreshness mark={mark} /></td>
+          <td><EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} /></td></tr>)}
       </DataTable>
       <SourcesTable items={report.sources} />
       <ul className="research-claims">{report.limitations.map((limit) => <li key={limit}>{limit}</li>)}</ul>
@@ -156,7 +178,7 @@ export function RadarPage() {
       <option value="">全部信号</option>{Object.entries(kinds).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
     </select></label>
     {report ? <div className="research-stack"><Panel title="本轮信号" action={<LocalTime value={report.createdAt} />}>
-      <SignalList signals={report.signals.filter((signal) => !kind || signal.kind === kind)} evidence={report.evidence} />
+      <SignalList signals={report.signals.filter((signal) => !kind || signal.kind === kind)} evidence={report.evidence} reportId={report.id} />
     </Panel><CrossMarket report={report} /></div> : <Empty title="暂无研究信号"><Link to="/" className="text-link">生成市场研究</Link></Empty>}
   </>;
 }
@@ -177,7 +199,7 @@ export function ReportPage() {
 }
 
 export function EvidencePage() {
-  const evidence = useLoaderData() as Evidence;
+  const evidence = useLoaderData<typeof loadEvidence>();
   return <><PageHeading title="研究证据"><Link className="text-link" to="/history">研究历史</Link></PageHeading>
     <ul className="research-list"><EvidenceRow item={evidence} /></ul></>;
 }

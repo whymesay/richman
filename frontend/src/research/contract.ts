@@ -7,17 +7,30 @@ export type ThesisStatus = 'watch' | 'supported' | 'challenged' | 'invalidated';
 export type Stance = 'support' | 'oppose' | 'unclassified';
 export type Unit = 'percent' | 'pp' | 'points';
 export type Method = 'rules' | 'local_model';
+export interface ModelDiagnostic {
+  status: 'ok' | 'not_configured' | 'invalid_config' | 'busy' | 'no_evidence' | 'connection_failed' | 'timeout' |
+    'http_error' | 'invalid_json' | 'invalid_output' | 'invalid_citations';
+  model: string | null;
+  httpStatus: number | null;
+}
 
 export interface Evidence {
-  id: string; kind: 'price' | 'news' | 'macro' | 'probability' | 'derivative'; title: string; source: string;
+  id: string; kind: 'price' | 'news' | 'macro' | 'probability' | 'derivative' | 'fundamental' | 'calculation'; title: string; source: string;
   publishedAt: string | null; observedAt: string | null; eventDate: string | null; url: string | null;
   instruments: string[]; value: number | null; unit: string | null; detail: string | null; nature: Nature | null;
+  filing: { field: string; start: string | null; end: string; filed: string; cik: string; accession: string; form: string; conceptUrl: string } | null;
+  calculation: { formula: string; inputEvidenceIds: string[] } | null;
+  polymarket: {
+    conditionId: string; marketEndUtc: string | null; rulesText: string | null;
+    association: { instruments: string[]; topic: string | null; reason: string; status: 'candidate' | 'confirmed' } | null;
+  } | null;
 }
 
 export interface Mark {
   id: string; name: string; category: 'equity' | 'crypto' | 'macro' | 'probability' | 'derivative'; value: number;
   unit: string; move: number | null; moveUnit: Unit; asOf: string | null; date: string | null; source: string;
   status: SourceMeta['status']; evidenceId: string; liquidity: string | null; quality: string | null;
+  currentStatus: SourceMeta['status'] | null;
 }
 
 export interface Claim { text: string; evidenceIds: string[] }
@@ -26,10 +39,16 @@ export interface Change {
   id: string; name: string; delta: number; unit: Unit; previousValue: number; previousEvidenceId: string; evidenceId: string;
 }
 
+interface EventAnalysis {
+  revision: number; evidenceVersion: string; analyzedAt: string; model: string; reportId: string;
+  evidenceIds: string[]; changedFields: string[];
+}
+
 export interface FinancialEvent {
   id: string; title: string; firstSeenAt: string; lastSeenAt: string; publishedAt: string; nature: Nature;
   evidence: Evidence[]; instruments: string[]; topics: string[]; thesisIds: string[]; direction: 'positive' | 'negative' | 'uncertain';
   horizon: string; reasoning: string; counterpoint: string; expectation: string; nextCheck: string;
+  analysis: EventAnalysis | null; analysisPending: boolean;
 }
 
 export interface Signal { id: string; kind: string; title: string; detail: string; instruments: string[]; evidenceIds: string[] }
@@ -59,9 +78,11 @@ export interface ThesisReview {
 
 export interface Report {
   id: string; period: Period; createdAt: string; previousId: string | null; taskId: string | null; method: Method; model: string | null;
+  modelDiagnostic: ModelDiagnostic | null;
   statusLabel: string; focus: string[]; marks: Mark[]; changes: Change[]; evidence: Evidence[]; sources: SourceMeta[];
   events: FinancialEvent[]; signals: Signal[]; relationships: Relationship[]; analogues: Analogue[]; theses: ThesisReview[];
   calendar: CalendarRelease[]; limitations: string[]; reading: Reading;
+  dailyStatusLabel: string | null; freshnessCheckedAt: string | null;
 }
 export interface ReportSummary { id: string; period: Period; createdAt: string; headline: string; method: Method; taskId: string | null }
 
@@ -69,14 +90,20 @@ export interface MonitorDraft {
   name: string; prompt: string | null; trigger: Trigger; intervalMinutes: number; period: Period; instruments: string[];
   conditionId: string | null; probabilityOutcome: 'Yes' | 'No'; thresholdPp: number; thesisId: string | null; notify: boolean; enabled: boolean;
 }
-export interface Monitor extends MonitorDraft { id: string; revision: number; nextRunAt: string; lastRunAt: string | null }
+export interface Monitor extends MonitorDraft {
+  id: string; revision: number; nextRunAt: string; lastRunAt: string | null; lastSuccessAt: string | null;
+  retryCount: number; nextRetryAt: string | null; lastError: string | null;
+}
 export interface Run {
   id: string; period: Period; taskId: string | null; startedAt: string; completedAt: string | null;
   status: 'running' | 'completed' | 'failed' | 'skipped'; reason: string | null;
+  retryAttempt: number;
+  deliveries: { signalId: string; channelId: string; channel: string; status: 'pending' | 'sent' | 'retry'; attempts: number;
+    nextAttemptAt: string | null; sentAt: string | null }[];
 }
 export interface Settings {
-  automatic: boolean; localModel: string | null; notify: boolean; configured: string[];
-  instruments: string[]; conditionId: string | null; statuses: SourceMeta[];
+  automatic: boolean; localModel: string | null; modelConfigError: string | null; notify: boolean; configured: string[];
+  instruments: string[]; unknownInstruments: string[]; conditionId: string | null; statuses: SourceMeta[];
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
 export interface MacroData { macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
@@ -114,6 +141,7 @@ export interface EventStudy { instrumentId: string; source: string; horizon: num
 export interface Position { instrumentId: string; quantity: number; entryPrice: number | null; sector: string; leverage: number; thesisId: string | null }
 export interface PositionAnalysis extends Position {
   status: 'fresh' | 'stale' | 'demo' | 'missing'; source: string | null; currency: string | null; priceDate: string | null;
+  priceAt: string | null;
   close: number | null; marketValue: number | null; unrealizedPnl: number | null; unrealizedReturnRatio: number | null;
   day: { pnl: number; returnRatio: number; contributionRatio: number | null } | null;
 }
@@ -126,6 +154,7 @@ export interface CurrencyAnalysis {
 }
 export interface Portfolio {
   positions: Position[]; calendar: CalendarRelease[]; events: FinancialEvent[];
+  freshnessCheckedAt: string;
   analysis: { positions: PositionAnalysis[]; byCurrency: Record<string, CurrencyAnalysis>; demoByCurrency: Record<string, CurrencyAnalysis>; missingPositionCount: number;
     demoPositionCount: number; leveragedPositionCount: number; benchmarkId: string | null; limitations: string[];
     correlations: { instrumentId: string; otherInstrumentId: string; otherIsBenchmark: boolean; sampleCount: number; correlation: number | null }[];

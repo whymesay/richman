@@ -1,7 +1,8 @@
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from hashlib import sha256
 from statistics import fmean
 from typing import Literal, Protocol
@@ -30,6 +31,7 @@ HISTORY_SESSIONS = DISPLAY_SESSIONS + 49
 NEW_YORK = ZoneInfo("America/New_York")
 NEWS_WINDOW = timedelta(days=7)
 NEWS_LIMIT = 20
+EQUITY_BAR_DELAY = timedelta(minutes=20)
 INDICATORS: tuple[IndicatorName, ...] = ("dayChangePct", "sma20", "sma50", "volumeAvg20", "relativeVolume20", "rsi14", "atr14")
 VOLUME_PERIOD = 20
 WILDER_PERIOD = 14
@@ -55,16 +57,47 @@ US_EQUITY_INSTRUMENTS = tuple(
         ("XNAS", "MU", "Micron Technology"),
         ("XNAS", "WDC", "Western Digital"),
         ("XNAS", "TLT", "iShares 20+ Year Treasury Bond ETF"),
+        ("XNAS", "AMD", "Advanced Micro Devices"),
+        ("XNAS", "MRVL", "Marvell Technology"),
+        ("XNAS", "ARM", "Arm Holdings"),
+        ("XNAS", "ALAB", "Astera Labs"),
     )
 )
+
+
+@lru_cache(maxsize=16)
+def equity_calendar(year: int) -> ExchangeCalendar:
+    return get_calendar("XNYS", start=f"{year - 1:04}-12-01", end=f"{year + 1:04}-02-01")
 
 
 def last_completed_equity_session(calendar: ExchangeCalendar, now: datetime) -> date:
     today = now.astimezone(NEW_YORK).date()
     label = today.isoformat()
-    if calendar.is_session(label) and now >= calendar.session_close(label) + timedelta(minutes=20):
+    if calendar.is_session(label) and now >= calendar.session_close(label) + EQUITY_BAR_DELAY:
         return today
     return calendar.date_to_session((today - timedelta(days=1)).isoformat(), direction="previous").date()
+
+
+def current_price_session(asset_class: Literal["equity", "crypto"], now: datetime) -> date:
+    """Session expected for current pricing, including an equity session once it opens."""
+    if asset_class == "crypto":
+        return now.astimezone(UTC).date() - timedelta(days=1)
+    today = now.astimezone(NEW_YORK).date()
+    calendar = equity_calendar(today.year)
+    label = today.isoformat()
+    if calendar.is_session(label) and now >= calendar.session_open(label):
+        return today
+    return last_completed_equity_session(calendar, now)
+
+
+def delayed_equity_window(calendar: ExchangeCalendar, now: datetime) -> tuple[datetime, datetime] | None:
+    day = now.astimezone(NEW_YORK).date().isoformat()
+    if not calendar.is_session(day):
+        return None
+    closes = calendar.session_close(day).to_pydatetime()
+    end = min(closes, (now - timedelta(minutes=16)).replace(second=0, microsecond=0))
+    start = max(calendar.session_open(day).to_pydatetime(), end - timedelta(minutes=5))
+    return (start, end) if start < end and now < closes + EQUITY_BAR_DELAY else None
 
 
 @dataclass(frozen=True)

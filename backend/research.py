@@ -9,25 +9,30 @@ from pathlib import Path
 
 from exchange_calendars import get_calendar
 from fastapi.concurrency import run_in_threadpool
+from pydantic import TypeAdapter, ValidationError
 
 from .market import NEW_YORK, IntradayPrice
 from .models import Instrument, Overview, SourceMeta
-from .notifications import notifier_from_env
+from .notifications import (
+    research_notification_body, research_notifiers_from_env, research_report_base_url, send_research_notification,
+)
 from .polymarket import PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
 from .research_analysis import (
-    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, assets_for, collect_news, compare, event_groups, find_signals,
-    intraday_marks, key, macro_marks, price_marks, probability_mark, relationships, review_theses, rule_reading,
-    thesis_signals, thesis_statements,
+    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, assets_for, collect_news, compare, current_mark_status,
+    event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks,
+    price_marks, probability_mark, probability_signal, relationships, review_theses, rule_reading, thesis_signals,
+    thesis_statements, with_event_analysis,
 )
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
-from .research_model import LocalResearchModel, ModelReading
+from .research_model import LocalResearchModel, ModelReadError, ModelReading
 from .research_models import (
-    Claim, EvidenceItem, MarketMark, Monitor, MonitorDraft, Reading, ResearchPeriod, ResearchReport,
-    RunRecord, Signal, SourceSettings, ToolFinding, WorkspaceResult,
+    Claim, ConditionId, EventConclusion, EvidenceItem, MarketMark, ModelDiagnostic, Monitor, MonitorDraft,
+    PolymarketAssociation, Reading, ResearchPeriod, ResearchReport, Signal, SourceSettings, StoredEventAnalysis,
+    StoredRun, ToolFinding, WorkspaceResult,
 )
-from .research_query import research_tools
+from .research_query import research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch
 from .research_store import ResearchConflict, ResearchStore
 
@@ -90,17 +95,27 @@ class ResearchEngine:
         self.automatic = automatic
         self.sources = sources or ResearchSources.from_env()
         self.now = clock or (lambda: datetime.now(UTC))
-        self.local_model = LocalResearchModel.from_env()
-        self.notifier = notifier_from_env("RICHMAN_RESEARCH_NOTIFICATION_URLS")
+        self.local_model, self.model_config_error = LocalResearchModel.from_env()
+        self.notification_channels = research_notifiers_from_env()
+        self.report_base_url = research_report_base_url()
         self.model_lock = asyncio.Lock()
         self.use_derivatives = getenv("RICHMAN_RESEARCH_DERIVATIVES", "").lower() == "binance"
         self.condition = getenv("RICHMAN_RESEARCH_POLYMARKET_CONDITION", "").strip().lower() or None
         if self.condition and not WATCH_CONDITION.fullmatch(self.condition):
             self.condition = None
-        configured_assets = [value.strip() for value in getenv("RICHMAN_RESEARCH_INSTRUMENTS", "").split(",")]
-        self.assets = [asset for asset in (configured_assets if any(configured_assets) else DEFAULT_ASSETS) if asset in instruments]
-        if not self.assets:
-            self.assets = list(instruments)[:6]
+        associations = getenv("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS", "").strip()
+        try:
+            self.polymarket_associations = TypeAdapter(dict[ConditionId, PolymarketAssociation]).validate_json(associations or "{}")
+        except ValidationError:
+            raise ValueError("Invalid RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS") from None
+        if any(asset not in instruments for association in self.polymarket_associations.values() for asset in association.instruments):
+            raise ValueError("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS contains an unknown instrument ID")
+        configured_assets = [asset for value in getenv("RICHMAN_RESEARCH_INSTRUMENTS", "").split(",") if (asset := value.strip())]
+        defaults = [asset for asset in DEFAULT_ASSETS if asset in instruments]
+        self.assets = configured_assets or defaults or list(instruments)[:6]
+
+    def _watched_assets(self) -> list[str]:
+        return list(dict.fromkeys((*self.assets, *self.store.watched_instruments())))
 
     def settings(self) -> SourceSettings:
         channels = {
@@ -111,9 +126,13 @@ class ResearchEngine:
             "Binance USDⓈ-M 衍生品": self.use_derivatives, "官方发布日历": bool(getenv("RICHMAN_RESEARCH_CALENDARS")),
         }
         latest = self.store.latest()
+        watched = self._watched_assets()
         return SourceSettings(automatic=self.automatic, localModel=self.local_model.name if self.local_model else None,
-                              notify=self.notifier is not None, configured=[name for name, active in channels.items() if active],
-                              instruments=self.assets, conditionId=self.condition, statuses=latest.sources if latest else [])
+                              modelConfigError=self.model_config_error,
+                              notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
+                              instruments=[asset for asset in watched if asset in self.instruments],
+                              unknownInstruments=[asset for asset in watched if asset not in self.instruments],
+                              conditionId=self.condition, statuses=latest.sources if latest else [])
 
     def plan(self, prompt: str) -> MonitorDraft:
         names = {asset: instrument.name for asset, instrument in self.instruments.items()}
@@ -151,16 +170,17 @@ class ResearchEngine:
 
     @asynccontextmanager
     async def schedule(self, markets: PredictionMarkets):
-        if not self.automatic:
-            yield
-            return
-        task = asyncio.create_task(self._loop(markets))
+        tasks = []
+        if self.automatic:
+            tasks.append(asyncio.create_task(self._loop(markets)))
+        if self.notification_channels:
+            tasks.append(asyncio.create_task(self._notification_loop()))
         try:
             yield
         finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _loop(self, markets: PredictionMarkets):
         first = True
@@ -168,17 +188,43 @@ class ResearchEngine:
             try:
                 if first:
                     await run_in_threadpool(self.seed_monitors)
+                    first = False
                     if await run_in_threadpool(self.store.latest) is None:
                         await self.run("intraday", markets)
-                    first = False
-                for monitor in await run_in_threadpool(self.store.monitors, self.now()):
-                    with suppress(ResearchConflict):
-                        await self.run(monitor.period, markets, monitor, scheduled=True)
+                await self._run_due_monitors(markets)
             except ResearchConflict:
                 pass
             except Exception:
                 LOGGER.warning("Research scheduler iteration failed")
             await asyncio.sleep(30)
+
+    async def _run_due_monitors(self, markets: PredictionMarkets) -> None:
+        for monitor in await run_in_threadpool(self.store.monitors, self.now()):
+            try:
+                await self.run(monitor.period, markets, monitor, scheduled=True)
+            except ResearchConflict:
+                continue
+            except Exception:
+                LOGGER.warning("Scheduled research failed for task %s", monitor.id)
+
+    async def _notification_loop(self) -> None:
+        while True:
+            try:
+                await self.deliver_notifications()
+            except Exception:
+                LOGGER.warning("Research notification queue unavailable")
+            await asyncio.sleep(30)
+
+    async def deliver_notifications(self) -> None:
+        channels = tuple(self.notification_channels)
+        while channels and (delivery := await run_in_threadpool(self.store.claim_delivery, self.now(), channels)):
+            signal, channel, body, lease = delivery
+            try:
+                async with asyncio.timeout(15):
+                    sent = await send_research_notification(self.notification_channels[channel], body)
+            except Exception:
+                sent = False
+            await run_in_threadpool(self.store.finish_delivery, signal, channel, lease, self.now(), sent)
 
     def seed_monitors(self) -> None:
         for trigger, period, name in (("premarket", "premarket", "美股盘前研究"), ("interval", "intraday", "盘中市场巡检"),
@@ -186,15 +232,25 @@ class ResearchEngine:
             draft = MonitorDraft(name=name, trigger=trigger, period=period)
             self.store.seed_monitor(Monitor(**draft.model_dump(), id=f"sys-{period}", revision=1, nextRunAt=next_run(draft, self.now())))
 
+    def _snapshot(self, asset: str) -> Overview | None:
+        try:
+            return self.overview(asset)
+        except (OSError, UpstreamUnavailable, ValueError):
+            LOGGER.warning("Research instrument unavailable")
+            return None
+
+    def follow_instrument(self, instrument_id: str) -> SourceMeta | None:
+        snapshot = self._snapshot(instrument_id)
+        if snapshot is None or not snapshot.bars or snapshot.marketMeta.status != "fresh":
+            return None
+        self.store.follow_instrument(instrument_id)
+        return snapshot.marketMeta
+
     def _collect_snapshots(self, target: list[str]) -> dict[str, Overview]:
         snapshots = {}
         for asset in dict.fromkeys(target):
-            if asset not in self.instruments:
-                continue
-            try:
-                snapshots[asset] = self.overview(asset)
-            except (ConnectionError, TimeoutError, UpstreamUnavailable, ValueError, OSError):
-                LOGGER.warning("Research instrument unavailable")
+            if asset in self.instruments and (snapshot := self._snapshot(asset)) is not None:
+                snapshots[asset] = snapshot
         return snapshots
 
     async def _quote(self, markets: PredictionMarkets, condition: str, outcome: str) -> tuple[MarketMark, EvidenceItem, PredictionDetail] | None:
@@ -203,24 +259,33 @@ class ResearchEngine:
                 detail = await markets.detail(condition)
         except (UpstreamUnavailable, TimeoutError):
             return None
-        if detail is not None and (current := probability_mark(detail, outcome, self.now())) is not None:
-            return *current, detail
+        if detail is not None:
+            association = self.polymarket_associations.get(detail.conditionId)
+            if (current := probability_mark(detail, outcome, self.now(), association=association)) is not None:
+                return *current, detail
         return None
 
     async def _synthesize(
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
         *, findings: list[ToolFinding] | None = None,
         hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
-    ) -> ModelReading | None:
-        if self.local_model is None or self.model_lock.locked() or not evidence:
-            return None
+    ) -> tuple[ModelReading | None, ModelDiagnostic]:
+        model = self.local_model
+        if model is None:
+            return None, ModelDiagnostic(status="invalid_config" if self.model_config_error else "not_configured")
+        if self.model_lock.locked():
+            return None, ModelDiagnostic(status="busy", model=model.name)
         async with self.model_lock:
             try:
-                async with asyncio.timeout(35):
-                    return await self.local_model.read(evidence, question, events, findings=findings,
-                                                       hypothesis_statements=hypothesis_statements)
-            except TimeoutError:
-                return None
+                reading = await model.read(evidence, question, events, findings=findings, hypothesis_statements=hypothesis_statements)
+            except ModelReadError as error:
+                return None, ModelDiagnostic(status=error.status, model=model.name, httpStatus=error.http_status)
+        return reading, ModelDiagnostic(status="ok", model=model.name)
+
+    async def test_model(self) -> ModelDiagnostic:
+        sample = EvidenceItem(id="model-test-quote", kind="price", title="诊断样例报价", source="demo", value=100, unit="USD")
+        _, diagnostic = await self._synthesize([sample], "连接与结构化输出测试。请复述样例报价并引用该证据。")
+        return diagnostic
 
     async def run(
         self, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None = None, *, scheduled: bool = False,
@@ -240,7 +305,7 @@ class ResearchEngine:
             raise
         return report
 
-    async def _produce(self, run: RunRecord, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None, scheduled: bool) -> ResearchReport | None:
+    async def _produce(self, run: StoredRun, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None, scheduled: bool) -> ResearchReport | None:
         prior = await run_in_threadpool(self.store.latest)
         task_prior = await run_in_threadpool(self.store.latest, None, monitor.id) if monitor is not None else None
         condition = (monitor.conditionId if monitor else None) or self.condition
@@ -248,23 +313,26 @@ class ResearchEngine:
             condition = DEMO_OPEN
         probability = await self._quote(markets, condition, monitor.probabilityOutcome if monitor else "Yes") if condition else None
         quote_previous = None
+        observation = None
         if probability:
             quote_mark, quote_evidence, _ = probability
-            quote_previous = await run_in_threadpool(self.store.observe_probability,
-                                                     monitor.id if monitor and monitor.trigger == "probability" else "market",
-                                                     quote_mark, quote_evidence)
+            series = monitor.id if monitor and monitor.trigger == "probability" else "market"
+            quote_previous = await run_in_threadpool(self.store.probability_observation, series, quote_mark.id)
+            if quote_previous is None or (quote_mark.asOf and quote_previous.asOf and quote_mark.asOf > quote_previous.asOf):
+                observation = series, quote_mark, quote_evidence
         threshold = monitor.thresholdPp if monitor else 8
         if scheduled and monitor and monitor.trigger == "probability":
             movement = compare([quote_mark], [quote_previous]) if probability and quote_previous else []
             if not movement or abs(movement[0].delta) < threshold:
-                await run_in_threadpool(self.store.finish, run, self.now(), status="skipped",
+                await run_in_threadpool(self.store.finish, run, self.now(), status="skipped", observation=observation,
                                         reason="probability_below_threshold" if probability else "probability_unavailable")
                 return None
 
         positions = await run_in_threadpool(self.store.positions)
         theses = await run_in_threadpool(self.store.theses)
         pending = await run_in_threadpool(self.store.pending)
-        target = [*(monitor.instruments if monitor else []), *self.assets,
+        watched = await run_in_threadpool(self._watched_assets)
+        target = [*(monitor.instruments if monitor else []), *watched,
                   *(item.instrumentId for item in positions), *(asset for thesis in theses for asset in thesis.instruments),
                   *(asset for item in pending for asset in (item.instrumentId, item.benchmarkId) if asset)]
         snapshots, fresh_sources = await asyncio.gather(
@@ -276,13 +344,17 @@ class ResearchEngine:
         extras = await derivatives(now) if self.use_derivatives else ([], [])
         arb = (await complete_set_signal(markets.source, probability[2], self.now)
                if probability and isinstance(markets.source, PublicPolymarket) else None)
-        return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch, probability, quote_previous, extras, arb)
+        return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
+                                   (quote_mark, quote_evidence) if probability else None, quote_previous, observation, extras, arb,
+                                   watched=watched)
 
     async def _publish(
-        self, run: RunRecord, monitor: Monitor | None, scheduled: bool, prior: ResearchReport | None,
+        self, run: StoredRun, monitor: Monitor | None, scheduled: bool, prior: ResearchReport | None,
         task_prior: ResearchReport | None, pending: list[Prediction], snapshots: dict[str, Overview], batch: SourceBatch,
-        probability: tuple[MarketMark, EvidenceItem, PredictionDetail] | None, quote_previous: MarketMark | None,
+        probability: tuple[MarketMark, EvidenceItem] | None, quote_previous: MarketMark | None,
+        observation: tuple[str, MarketMark, EvidenceItem] | None,
         extras: tuple[list[MarketMark], list[EvidenceItem]], arb: tuple[Signal, EvidenceItem] | None,
+        *, watched: list[str],
     ) -> ResearchReport | None:
         period = run.period
         now = self.now()
@@ -297,16 +369,18 @@ class ResearchEngine:
         marks.extend(other_marks)
         evidence.extend(other_evidence)
         if period == "intraday" and self.intraday is not None:
-            minutes, price_evidence = await run_in_threadpool(intraday_marks, snapshots, self.intraday)
+            minutes, price_evidence = await run_in_threadpool(intraday_marks, snapshots, self.intraday, self.now)
             marks.extend(minutes)
             evidence.extend(price_evidence)
         marks.extend(extras[0])
         evidence.extend(extras[1])
         if arb:
             evidence.append(arb[1])
+        quote_evidence = None
         if probability:
-            marks.append(probability[0])
-            evidence.append(probability[1])
+            quote_mark, quote_evidence = probability
+            marks.append(quote_mark)
+            evidence.append(quote_evidence)
         previous_marks = {mark.id: mark for mark in prior.marks} if prior else {}
         if quote_previous:
             previous_marks[quote_previous.id] = quote_previous
@@ -317,9 +391,11 @@ class ResearchEngine:
         evidence = list({item.id: item for item in evidence}.values())
         last_report_at = prior.createdAt if prior else None
         reviews = review_theses(theses, events, last_report_at, names=names)
-        signals = find_signals(marks, changes, snapshots, monitor.thresholdPp if monitor else 8)
+        threshold = monitor.thresholdPp if monitor else 8
+        signals = find_signals(marks, snapshots)
         if arb:
             signals.insert(0, arb[0])
+        probability_index = len(signals)
         thesis_signal_start = len(signals)
         signals.extend(thesis_signals(reviews))
         thesis_signal_slice = slice(thesis_signal_start, len(signals))
@@ -343,14 +419,21 @@ class ResearchEngine:
                 positions = await run_in_threadpool(self.store.positions)
                 watched.update(item.instrumentId for item in positions)
             theme_refs = {item.id for event in events if monitor.thesisId in event.thesisIds for item in event.evidence}
-            new_signal = any(signal.id not in known and (not watched or watched.intersection(signal.instruments) or
-                             theme_refs.intersection(signal.evidenceIds) or monitor.trigger == "probability" and signal.kind == "probability")
-                             for signal in signals)
+
+            def matches_watch(signal: Signal) -> bool:
+                return signal.id not in known and (
+                    not watched or not watched.isdisjoint(signal.instruments) or not theme_refs.isdisjoint(signal.evidenceIds)
+                    or (monitor.trigger == "probability" and signal.kind == "probability")
+                )
+
+            new_signal = any(matches_watch(signal) for signal in signals)
             if scheduled and monitor.trigger == "signal" and not new_signal:
-                await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="no_new_signal")
-                return None
+                possible = probability_signal(quote_evidence, changes, threshold, now) if quote_evidence else None
+                if possible is None or not matches_watch(possible):
+                    await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="no_new_signal",
+                                            observation=observation)
+                    return None
         relations, analogues = relationships(snapshots)
-        status_label, reading = rule_reading(marks, signals, events, period)
         limits = ["美股日线在实际收盘满 20 分钟后更新。盘中报告有可用的 Alpaca 延迟分钟线时同时显示，相关性和历史对照仍以完整日线计算。",
                   "跨市场比较使用共同交易日期，各市场收盘时点不同。相似日期按同方向及涨跌幅接近程度匹配，因果关系待验证。"]
         if not batch.macro:
@@ -360,59 +443,119 @@ class ResearchEngine:
         if probability:
             limits.append("预测市场报价受价差、深度、参与者偏差和判定规则影响，事件实际概率仍有不确定性。")
         article_ids = {item.id: item for item in evidence}
-        chosen_events = events[:4]
-        event_refs = {event.id: [item.id for item in event.evidence[:3]] for event in chosen_events}
-        statements = thesis_statements(theses, reviews, article_ids) if self.local_model else {}
+        report_events = events[:24]
+        analyses = await run_in_threadpool(self.store.event_analyses, [event.id for event in report_events])
+        model = self.local_model
+        versions = {event.id: event_evidence_versions(event.evidence) for index, event in enumerate(report_events)
+                    if event.id in analyses or (model is not None and index < 4)}
+        event_refs = {}
+        if model is not None:
+            for event in report_events[:4]:
+                current = versions[event.id]
+                previous = analyses.get(event.id)
+                if previous is not None and previous.evidenceVersions == current:
+                    continue
+                refs = list(current) if previous is None else sorted(
+                    current, key=lambda ref: previous.evidenceVersions.get(ref) == current[ref])
+                event_refs[event.id] = refs[:3]
+        statements = thesis_statements(theses, reviews, article_ids) if model else {}
         statement_keys = {f"H{index}": key for index, key in enumerate(statements, 1)}
         statement_refs = list(dict.fromkeys(ref for refs in statements.values() for ref in refs))[:12]
-        prioritized = dict.fromkeys([*statement_refs, *(mark.evidenceId for mark in marks),
-                                     *(ref for ids in event_refs.values() for ref in ids), *old_ids, *article_ids])
+        index_intraday = next((mark for mark in marks if mark.id == f"{INDEX_ID}:intraday"), None)
+        prioritized = dict.fromkeys([*([index_intraday.evidenceId] if index_intraday else []),
+                                     *statement_refs, *(ref for ids in event_refs.values() for ref in ids),
+                                     *(mark.evidenceId for mark in marks), *old_ids, *article_ids])
         question = f"生成{period}市场综述。关注主题状态、主要变化、潜在反证以及下一项检查。"
+        if period == "intraday":
+            question += "盘中延迟行情请注明时点和前收盘基准，完整日线状态请注明对应交易日。"
         if monitor and monitor.prompt:
             question += f" 任务要求：{monitor.prompt}"
-        synthesis = await self._synthesize(
+        synthesis, model_diagnostic = await self._synthesize(
             [article_ids[ref] for ref in prioritized if ref in article_ids], question, event_refs,
             hypothesis_statements={alias: (statement[2], statements[statement]) for alias, statement in statement_keys.items()},
         )
-        if synthesis:
-            reading = synthesis.reading
-            assessments = {item.id: item.model_dump(exclude={"id", "evidenceIds"}) for item in synthesis.events}
-            events = [event.model_copy(update=assessments.get(event.id, {})) for event in events]
+        new_analyses = {}
+        if synthesis and model is not None:
+            analyzed_at = self.now()
+            for assessment in synthesis.events:
+                event_id = assessment.id
+                previous = analyses.get(event_id)
+                conclusion = EventConclusion.model_validate(assessment.model_dump(exclude={"id", "evidenceIds"}))
+                citations = list(dict.fromkeys(assessment.evidenceIds))
+                changed = []
+                if previous is not None:
+                    changed = [field for field in EventConclusion.model_fields
+                               if getattr(conclusion, field) != getattr(previous.conclusion, field)]
+                    if set(citations) != set(previous.evidenceIds):
+                        changed.append("evidenceIds")
+                new_analyses[event_id] = StoredEventAnalysis(
+                    revision=previous.revision + 1 if previous else 1, evidenceVersion=event_evidence_version(versions[event_id]),
+                    analyzedAt=analyzed_at, model=model.name, reportId=run.id, evidenceIds=citations, changedFields=changed,
+                    conclusion=conclusion, evidenceVersions=versions[event_id],
+                )
+            analyses.update(new_analyses)
             if synthesis.hypothesisMatches:
                 equivalents = {statement_keys[alias]: refs for alias, refs in synthesis.hypothesisMatches.items()}
                 reviews = review_theses(theses, events, last_report_at, names=names, equivalents=equivalents)
                 signals[thesis_signal_slice] = thesis_signals(reviews)
-        elif self.local_model:
-            limits.append("本地模型暂不可用或返回缺少有效引用，本轮使用本地规则。")
+        displayed_events = [with_event_analysis(event, analysis, versions[event.id])
+                            if (analysis := analyses.get(event.id)) else event for event in report_events]
+        for event in displayed_events:
+            if event.analysis is None:
+                continue
+            missing = [ref for ref in event.analysis.evidenceIds if ref not in article_ids]
+            if missing:
+                for item in await run_in_threadpool(self.store.evidence, missing, report_id=event.analysis.reportId):
+                    article_ids[item.id] = item
+                    evidence.append(item)
+        created_at = self.now()
+        if quote_evidence and (signal := probability_signal(quote_evidence, changes, threshold, created_at)) is not None:
+            signals.insert(probability_index, signal)
+        matching_signals = [signal for signal in signals if matches_watch(signal)] if monitor else []
+        if scheduled and monitor and monitor.trigger == "signal" and not matching_signals:
+            await run_in_threadpool(self.store.finish, run, created_at, status="skipped", reason="no_new_signal",
+                                    observation=observation)
+            return None
+        for index, mark in enumerate(marks):
+            if (status := current_mark_status(mark, created_at, completed_equity=True)) is not None and status != mark.status:
+                marks[index] = mark.model_copy(update={"status": status})
+        status_label, daily_status_label, reading = rule_reading(marks, signals, events, period)
+        if synthesis:
+            reading = (synthesis.reading.model_copy(update={"headline": reading.headline})
+                       if index_intraday else synthesis.reading)
         sources = [status.model_copy(update={"venue": status.venue or asset})
                    for asset, snapshot in snapshots.items() for status in (snapshot.marketMeta, snapshot.newsMeta)] + batch.statuses
         if probability:
-            sources.append(SourceMeta(source=probability[0].source, fetchedAt=probability[0].asOf,
-                                      through=probability[0].asOf, status=probability[0].status, venue="Polymarket"))
+            archived_quote = marks[-1]
+            sources.append(SourceMeta(source=archived_quote.source, fetchedAt=archived_quote.asOf,
+                                      through=archived_quote.asOf, status=archived_quote.status, venue="Polymarket"))
         if self.use_derivatives:
             sources.extend(SourceMeta(source="binance-futures", fetchedAt=now, through=mark.asOf if mark else None,
                                       status=mark.status if mark else "unavailable", venue=symbol)
                            for symbol in ("BTCUSDT", "ETHUSDT")
                            for mark in [next((item for item in extras[0] if item.id == f"{symbol}:mark"), None)])
-        for asset in self.assets:
-            if asset not in snapshots:
+        for asset in watched:
+            if asset in self.instruments and asset not in snapshots:
                 sources.append(SourceMeta(source="instrument", fetchedAt=None, through=None, status="unavailable", venue=asset))
         report = ResearchReport(
-            id=run.id, period=period, createdAt=now, previousId=prior.id if prior else None,
+            id=run.id, period=period, createdAt=created_at, previousId=prior.id if prior else None,
             taskId=monitor.id if monitor else None, method="local_model" if synthesis else "rules",
-            model=self.local_model.name if synthesis and self.local_model else None, statusLabel=status_label,
+            model=model_diagnostic.model if synthesis else None, modelDiagnostic=model_diagnostic, statusLabel=status_label,
             focus=list(dict.fromkeys(topic for event in events[:8] for topic in event.topics))[:4], marks=marks, changes=changes,
-            evidence=evidence, sources=sources, events=events[:24], signals=signals, relationships=relations, analogues=analogues,
+            evidence=evidence, sources=sources, events=displayed_events, signals=signals, relationships=relations, analogues=analogues,
             theses=reviews, calendar=batch.calendar[:40], limitations=limits, reading=reading,
+            dailyStatusLabel=daily_status_label,
         )
         evaluations = await run_in_threadpool(self._evaluate, pending, snapshots)
-        await run_in_threadpool(self.store.finish, run, self.now(), report=report, snapshots=snapshots, batch=batch, events=events, evaluations=evaluations)
-        if new_signal and monitor and monitor.notify and self.notifier:
-            try:
-                with await self.notifier.async_notify(body="Richman 发现新的研究信号。打开本地机会雷达查看证据。", timeout=10):
-                    pass
-            except Exception:
-                LOGGER.warning("Research notification delivery failed")
+        notifications = []
+        if matching_signals and monitor and monitor.notify and self.notification_channels:
+            channels = [(channel, str(notifier[0].service_name)) for channel, notifier in self.notification_channels.items()]
+            for signal in matching_signals:
+                body = research_notification_body(report, signal, monitor.thesisId, self.report_base_url)
+                notifications.extend((signal.id, channel, name, body) for channel, name in channels)
+        await run_in_threadpool(self.store.finish, run, self.now(), report=report, snapshots=snapshots, batch=batch,
+                                events=events, event_analyses=new_analyses, evaluations=evaluations,
+                                observation=observation, notifications=notifications)
         return report
 
     def _evaluate(self, pending, snapshots) -> list[PredictionEvaluation]:
@@ -435,17 +578,28 @@ class ResearchEngine:
         known = {item.id: item for event in events for item in event.evidence}
         known.update({item.id: item for item in report.evidence})
         matched_assets = assets_for(question, {asset: instrument.name for asset, instrument in self.instruments.items()})
-        tools = await run_in_threadpool(research_tools, question, matched_assets, report, self.store)
-        if matched_assets and any(term in question for term in ("基本面", "财报", "存货", "库存", "资本开支", "收入", "净利润")):
-            as_of = self.now().astimezone(NEW_YORK).date() - timedelta(days=1)
+        tools = await run_in_threadpool(research_tools, question, matched_assets, report, self.store, now=self.now())
+        sec_tools: list[ToolFinding] = []
+        sec_evidence: dict[str, EvidenceItem] = {}
+        wants_margin = any(term in question for term in ("净利率", "净利润率"))
+        financial_question = any(term in question for term in ("基本面", "财报", "存货", "库存", "资本开支", "收入", "净利润"))
+        if matched_assets and (wants_margin or financial_question):
+            now = self.now()
+            as_of = now.astimezone(NEW_YORK).date() - timedelta(days=1)
             for asset in matched_assets[:3]:
                 facts = await run_in_threadpool(self.sources.fundamentals_at, asset, as_of)
-                for fact in {item.field: item for item in reversed(facts)}.values():
-                    period = f"{fact.start} 至 {fact.end}" if fact.start else str(fact.end)
-                    tools.append(ToolFinding(title=f"{asset} · {fact.title}", text=f"{period}，{fact.value:,.0f} {fact.unit}，申报日 {fact.filed}。",
-                                             url=str(fact.url)))
-        tool_refs = list(dict.fromkeys(ref for item in tools for ref in item.evidenceIds))
-        known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, tool_refs) if item.id not in known})
+                findings, evidence = sec_findings(asset, facts, now, include_margin=wants_margin)
+                sec_tools.extend(findings)
+                sec_evidence.update(evidence)
+            if sec_evidence:
+                await run_in_threadpool(self.store.save_evidence, list(sec_evidence.values()))
+        tool_refs = list(dict.fromkeys([
+            *(ref for item in sec_tools for ref in item.evidenceIds), *sec_evidence,
+            *(ref for item in tools for ref in item.evidenceIds),
+        ]))
+        tools = sec_tools + tools
+        missing = [ref for ref in tool_refs if ref not in known]
+        known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, missing)})
         assets = set(matched_assets)
         terms = re.findall(r"[A-Za-z0-9]+|[㐀-鿿]{2,}", question.lower())
         terms.extend(question[index:index + 2] for index in range(len(question) - 1) if re.fullmatch(r"[㐀-鿿]{2}", question[index:index + 2]))
@@ -453,10 +607,11 @@ class ResearchEngine:
             text = item.title.lower() + " " + (item.detail or "").lower()
             return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in set(terms))
         relevant = sorted((item for item in known.values() if relevance(item)), key=relevance, reverse=True)
-        matches = list({item.id: item for item in [*(known[ref] for ref in tool_refs if ref in known), *relevant]}.values())[:22]
+        tool_items = (known[ref] for ref in tool_refs if ref in known)
+        matches = list({item.id: item for item in [*tool_items, *relevant]}.values())[:36 if sec_evidence else 22]
         if not matches:
             matches = [item for item in report.evidence if item.kind != "news"][:8]
-        synthesis = await self._synthesize(matches, question, findings=tools)
+        synthesis, _ = await self._synthesize(matches, question, findings=tools)
         reading = synthesis.reading if synthesis else Reading(
             headline="与问题相关的本地证据", risks=[], nextChecks=[],
             summary=[Claim(text=item.title + (f"，{item.value:.2f} {item.unit}" if item.value is not None else ""),

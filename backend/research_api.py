@@ -1,5 +1,5 @@
 import csv
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from io import StringIO
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -9,18 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field, ValidationError, computed_field
 
 from .market import NEW_YORK
-from .models import SourceMeta
+from .models import ApiError, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .research import ResearchEngine, next_run
-from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for
+from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for, current_mark_status
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
     PredictionStats, analyze_portfolio, event_study, summarize_predictions,
 )
 from .research_models import (
-    EvidenceItem, FinancialEvent, Input, Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput, ReportSummary,
-    ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest, SourceSettings, Thesis, ThesisDraft,
-    ThesisEdit, WorkspaceResult,
+    EvidenceItem, FinancialEvent, Input, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput,
+    ReportSummary, ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest, SourceSettings, Thesis,
+    ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
 )
 from .research_sources import CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ResearchConflict
@@ -54,7 +54,12 @@ def _evidence(engine: ResearchEngine, ids: list[str]) -> None:
 
 @router.get("/overview")
 def overview(engine: Engine, period: ResearchPeriod | None = None) -> ResearchReport | None:
-    return engine.store.latest(period)
+    report = engine.store.latest(period)
+    if report is None:
+        return None
+    now = engine.now().astimezone(UTC)
+    marks = [mark.model_copy(update={"currentStatus": current_mark_status(mark, now)}) for mark in report.marks]
+    return report.model_copy(update={"marks": marks, "freshnessCheckedAt": now})
 
 
 @router.post("/run", status_code=201)
@@ -82,8 +87,10 @@ def report(report_id: str, engine: Engine) -> ResearchReport:
 
 
 @router.get("/evidence/{evidence_id}")
-def evidence(evidence_id: str, engine: Engine) -> EvidenceItem:
-    items = engine.store.evidence([evidence_id])
+def evidence(
+    evidence_id: str, engine: Engine, report_id: Annotated[str | None, Query(alias="reportId")] = None,
+) -> EvidenceItem:
+    items = engine.store.evidence([evidence_id], report_id=report_id)
     if not items:
         raise HTTPException(404, "research_evidence_not_found")
     return items[0]
@@ -188,6 +195,23 @@ def runs(engine: Engine) -> list[RunRecord]:
 @router.get("/settings")
 def settings(engine: Engine) -> SourceSettings:
     return engine.settings()
+
+
+@router.post("/settings/model-test")
+async def test_model(engine: Engine) -> ModelDiagnostic:
+    return await engine.test_model()
+
+
+@router.post("/settings/watchlist", responses={
+    404: {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."},
+    503: {"model": ApiError, "description": "Current daily bars unavailable (market_source_unavailable)."},
+})
+def add_watchlist_instrument(entry: WatchlistEntry, engine: Engine) -> SourceMeta:
+    _instrument(engine, entry.instrumentId)
+    source = engine.follow_instrument(entry.instrumentId)
+    if source is None:
+        raise HTTPException(503, "market_source_unavailable")
+    return source
 
 
 class MacroView(BaseModel):
@@ -318,6 +342,7 @@ class Portfolio(BaseModel):
     analysis: PortfolioAnalysis
     calendar: list[CalendarRelease]
     events: list[FinancialEvent]
+    freshnessCheckedAt: UtcDatetime
 
 
 class PortfolioCSV(Input):
@@ -326,16 +351,17 @@ class PortfolioCSV(Input):
 
 @router.get("/portfolio")
 def portfolio(engine: Engine) -> Portfolio:
+    now = engine.now()
     positions = engine.store.positions()
     snapshots = {position.instrumentId: snapshot for position in positions if (snapshot := engine.store.snapshot(position.instrumentId))}
-    analysis = analyze_portfolio(positions, snapshots, engine.store.snapshot(BENCHMARK_ID))
+    analysis = analyze_portfolio(positions, snapshots, engine.store.snapshot(BENCHMARK_ID), now=now)
     ids = {position.instrumentId for position in positions}
     thesis_ids = {position.thesisId for position in positions if position.thesisId}
     relevant = [event for event in engine.store.events() if ids.intersection(event.instruments) or thesis_ids.intersection(event.thesisIds)]
-    today = engine.now().astimezone(NEW_YORK).date()
+    today = now.astimezone(NEW_YORK).date()
     calendar = [release for release in engine.store.source_batch().calendar
                 if release.date >= today and (not release.instruments or ids.intersection(release.instruments))]
-    return Portfolio(positions=positions, analysis=analysis, calendar=calendar[:24], events=relevant[:16])
+    return Portfolio(positions=positions, analysis=analysis, calendar=calendar[:24], events=relevant[:16], freshnessCheckedAt=now)
 
 
 def _check_position(position: PortfolioPosition, engine: ResearchEngine) -> None:

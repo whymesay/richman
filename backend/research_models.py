@@ -157,6 +157,15 @@ class ThesisEdit(ThesisDraft):
     revision: int = Field(ge=1)
 
 
+class HypothesisReview(BaseModel):
+    hypothesisIndex: int = Field(ge=0, description="Zero-based position in the saved thesis revision.")
+    text: str
+    savedStatus: ThesisStatus
+    supportEvidenceIds: list[str]
+    invalidationMatches: list[Claim]
+    nextCheck: str
+
+
 class ThesisReview(BaseModel):
     thesisId: str
     title: str
@@ -165,6 +174,7 @@ class ThesisReview(BaseModel):
     evidenceIds: list[str]
     conclusion: str
     nextCheck: str | None
+    hypothesisReviews: list[HypothesisReview] = Field(default_factory=list)
 
 
 class ResearchReport(BaseModel):

@@ -44,8 +44,17 @@ export interface ThesisDraft {
   hypotheses: Hypothesis[]; status: ThesisStatus; evidence: ThesisEvidence[]; updateNote: string | null;
 }
 export interface Thesis extends ThesisDraft { id: string; revision: number; createdAt: string; updatedAt: string }
+interface HypothesisReview {
+  hypothesisIndex: number;
+  text: string;
+  savedStatus: ThesisStatus;
+  supportEvidenceIds: string[];
+  invalidationMatches: Claim[];
+  nextCheck: string;
+}
 export interface ThesisReview {
   thesisId: string; title: string; revision: number; eventIds: string[]; evidenceIds: string[]; conclusion: string; nextCheck: string | null;
+  hypothesisReviews: HypothesisReview[];
 }
 
 export interface Report {

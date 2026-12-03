@@ -6,7 +6,7 @@ import { writeResearch } from './api';
 import type { Evidence, Mark, Period, Report, Signal } from './contract';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
-  PageHeading, Panel, SourcesTable, formatNumber, labelSymbol, periodLabel, signed, sourceLabel, useResearchAction,
+  PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol, periodLabel, signed, sourceLabel, useResearchAction,
 } from './ui';
 
 const kinds: Record<string, string> = {
@@ -99,8 +99,7 @@ function ReportContent({ report }: { report: Report }) {
         {!report.theses.length ? <p className="research-muted">建立投资主题后，报告会追踪新材料和待验证假设。</p> :
           <ul className="research-list">{report.theses.slice(0, 5).map((thesis) => <li key={thesis.thesisId} className="research-list-item">
             <h3><Link className="text-link" to={`/thesis?id=${thesis.thesisId}`}>{thesis.title}</Link></h3>
-            <p>{thesis.conclusion}<EvidenceLinks ids={thesis.evidenceIds} evidence={report.evidence} /></p>
-            {thesis.nextCheck && <p className="research-muted">{thesis.nextCheck}</p>}
+            <ThesisReviewDetails review={thesis} evidence={report.evidence} />
           </li>)}</ul>}
       </Panel>
       <CrossMarket report={report} />

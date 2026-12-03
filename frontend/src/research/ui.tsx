@@ -4,7 +4,7 @@ import { Link, useRevalidator, useRouteError, isRouteErrorResponse } from 'react
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
-import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, Nature, Period, ThesisStatus, Trigger, Unit } from './contract';
+import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, Nature, Period, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
 import { describeFredSource } from './macroSources';
 
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
@@ -104,6 +104,29 @@ export function EvidenceRow({ item }: { item: Evidence }) {
 export function Claims({ items, evidence }: { items: Claim[]; evidence: Evidence[] }) {
   if (!items.length) return <p className="research-muted">暂无可引用的结论。</p>;
   return <ul className="research-claims">{items.map((item, index) => <li key={index}>{item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} /></li>)}</ul>;
+}
+
+export function ThesisReviewDetails({ review, evidence }: { review: ThesisReview; evidence: Evidence[] }) {
+  const cited = new Set(review.hypothesisReviews.flatMap((item) => [
+    ...item.supportEvidenceIds, ...item.invalidationMatches.flatMap((match) => match.evidenceIds),
+  ]));
+  return <>
+    <p>{review.conclusion}<EvidenceLinks ids={review.evidenceIds.filter((id) => !cited.has(id))} evidence={evidence} /></p>
+    {review.hypothesisReviews.length > 0 ? <>
+      <p className="research-muted">对照主题修订 {review.revision}</p>
+      <ul className="research-list">{review.hypothesisReviews.map((item) => <li key={item.hypothesisIndex} className="research-list-item">
+        <strong>假设 {item.hypothesisIndex + 1} · {item.text}</strong>
+        <p className="research-muted">已保存判断 · {thesisLabel[item.savedStatus]}</p>
+        <ul className="research-claims">
+          {item.invalidationMatches.map((match) => <li key={match.text}>
+            挑战线索 · 失效条件「{match.text}」<EvidenceLinks ids={match.evidenceIds} evidence={evidence} />
+          </li>)}
+          {item.supportEvidenceIds.length > 0 && <li>支持线索<EvidenceLinks ids={item.supportEvidenceIds} evidence={evidence} /></li>}
+        </ul>
+        <p className="research-muted">下一步 · {item.nextCheck}</p>
+      </li>)}</ul>
+    </> : review.nextCheck && <p className="research-muted">下一步 · {review.nextCheck}</p>}
+  </>;
 }
 
 export function EventList({ events, detailed = false }: { events: FinancialEvent[]; detailed?: boolean }) {

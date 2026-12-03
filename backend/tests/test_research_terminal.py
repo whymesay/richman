@@ -73,6 +73,84 @@ class ResearchTerminalTest(TestCase):
             with restarted.app.state.research.store.connect() as db:
                 self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
 
+    def test_report_reviews_hypotheses_with_citations_and_preserves_thesis_revisions(self):
+        instant = NOW
+        condition = "官方公告确认产能翻倍"
+        feeds = {
+            "official": [("release", condition), ("demand", "客户订单保持增长。"),
+                         ("denial", "供应商否认下季新增产线"), ("question", "下季新增产线？")],
+            "rumor": [("inventory", "库存开始回落")],
+        }
+        rss = [{"url": f"https://news.example/{nature}", "name": nature, "nature": nature, "instruments": ["XNAS:QQQ"]}
+               for nature in feeds]
+
+        def upstream(request):
+            entries = "".join(
+                f"<item><title>{title}</title><link>https://news.example/articles/{slug}</link>"
+                "<pubDate>Wed, 02 Dec 2026 16:30:00 GMT</pubDate></item>"
+                for slug, title in feeds[request.url.path.lstrip("/")]
+            )
+            return httpx.Response(200, text=f"<rss><channel>{entries}</channel></rss>")
+
+        transport = httpx.MockTransport(upstream)
+        self.enterContext(patch("backend.research_sources._client", side_effect=lambda: httpx.Client(transport=transport)))
+        with patch.dict("os.environ", {"RICHMAN_RESEARCH_RSS": json.dumps(rss)}):
+            app = self.make_app()
+        app.state.research.now = lambda: instant
+        draft = {
+            "title": "QQQ 供需", "instruments": ["XNAS:QQQ"], "status": "supported",
+            "hypotheses": [
+                {"text": "供给继续收紧", "status": "supported", "invalidation": [condition], "nextCheck": "核对产能何时投产"},
+                {"text": "客户订单保持增长"},
+                {"text": "库存开始回落", "invalidation": ["下季新增产线"]},
+            ],
+        }
+        with TestClient(app) as client:
+            created = client.post(f"{ROOT}/theses", json=draft)
+            self.assertEqual(created.status_code, 201)
+            thesis = created.json()
+            thesis_url = f"{ROOT}/theses/{thesis['id']}"
+            baseline = client.post(f"{ROOT}/run", json={"period": "premarket"}).json()
+            with app.state.research.store.connect() as db:
+                db.execute("UPDATE research_report SET data = json_remove(data, '$.theses[0].hypothesisReviews') WHERE id = ?",
+                           (baseline["id"],))
+
+            instant += timedelta(hours=1)
+            response = client.post(f"{ROOT}/run", json={"period": "intraday"})
+            self.assertEqual(response.status_code, 201)
+            report = response.json()
+            self.assertEqual(report["previousId"], baseline["id"])
+            review, = report["theses"]
+            self.assertEqual((review["thesisId"], review["revision"]), (thesis["id"], 1))
+            self.assertIn("重新评估主题判断", review["conclusion"])
+            evidence = {item["title"]: item for item in report["evidence"] if item["source"].startswith("rss:")}
+            self.assertEqual(set(evidence), {title for entries in feeds.values() for _, title in entries})
+            challenge, support = review["hypothesisReviews"]
+            self.assertEqual(challenge, {
+                "hypothesisIndex": 0, "text": "供给继续收紧", "savedStatus": "supported", "supportEvidenceIds": [],
+                "invalidationMatches": [{"text": condition, "evidenceIds": [evidence[condition]["id"]]}],
+                "nextCheck": "核对产能何时投产",
+            })
+            self.assertEqual(support["hypothesisIndex"], 1)
+            self.assertEqual(support["supportEvidenceIds"], [evidence["客户订单保持增长。"]["id"]])
+            self.assertEqual(support["invalidationMatches"], [])
+            self.assertEqual(support["nextCheck"], "核对原文与跟踪指标，验证该假设。")
+            cited = client.get(f"{ROOT}/evidence/{evidence[condition]['id']}").json()
+            self.assertEqual((cited["title"], cited["url"], cited["nature"]),
+                             (condition, "https://news.example/articles/release", "official"))
+            self.assertEqual(client.get(f"{ROOT}/theses").json(), [thesis])
+
+            instant += timedelta(hours=1)
+            repeated = client.post(f"{ROOT}/run", json={"period": "close"}).json()
+            self.assertEqual(repeated["theses"][0]["hypothesisReviews"], [])
+            updated = client.put(thesis_url, json={**draft, "revision": 1, "status": "challenged",
+                                                  "hypotheses": list(reversed(draft["hypotheses"]))})
+            self.assertEqual(updated.status_code, 200)
+        with TestClient(self.make_app()) as restarted:
+            self.assertEqual(restarted.get(f"{ROOT}/history/{baseline['id']}").json(), baseline)
+            self.assertEqual(restarted.get(f"{ROOT}/history/{report['id']}").json(), report)
+            self.assertEqual(restarted.get(f"{thesis_url}/history").json(), [updated.json(), thesis])
+
     def test_invalid_csv_is_atomic_and_samples_have_separate_portfolio(self):
         with TestClient(self.make_app()) as client:
             bad = {"csv": "instrumentId,quantity\nXNAS:AAPL,2\nXNAS:INVALID,3"}

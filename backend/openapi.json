@@ -2867,6 +2867,58 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HypothesisReview": {
+        "properties": {
+          "hypothesisIndex": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Hypothesisindex",
+            "description": "Zero-based position in the saved thesis revision."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "savedStatus": {
+            "type": "string",
+            "enum": [
+              "watch",
+              "supported",
+              "challenged",
+              "invalidated"
+            ],
+            "title": "Savedstatus"
+          },
+          "supportEvidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supportevidenceids"
+          },
+          "invalidationMatches": {
+            "items": {
+              "$ref": "#/components/schemas/Claim"
+            },
+            "type": "array",
+            "title": "Invalidationmatches"
+          },
+          "nextCheck": {
+            "type": "string",
+            "title": "Nextcheck"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hypothesisIndex",
+          "text",
+          "savedStatus",
+          "supportEvidenceIds",
+          "invalidationMatches",
+          "nextCheck"
+        ],
+        "title": "HypothesisReview"
+      },
       "IndicatorEvidence": {
         "properties": {
           "id": {
@@ -6519,6 +6571,13 @@
               }
             ],
             "title": "Nextcheck"
+          },
+          "hypothesisReviews": {
+            "items": {
+              "$ref": "#/components/schemas/HypothesisReview"
+            },
+            "type": "array",
+            "title": "Hypothesisreviews"
           }
         },
         "type": "object",

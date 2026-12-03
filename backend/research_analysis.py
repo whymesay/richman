@@ -10,7 +10,7 @@ from .market import NEW_YORK, IntradayPrice
 from .models import Overview
 from .polymarket import PredictionDetail
 from .research_models import (
-    Analogue, Change, Claim, EvidenceItem, FinancialEvent, MarketMark, Nature, Reading, Relationship,
+    Analogue, Change, Claim, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, Nature, Reading, Relationship,
     ResearchPeriod, Signal, Thesis, ThesisReview,
 )
 from .research_sources import SourceBatch
@@ -389,18 +389,54 @@ def find_signals(
     return signals
 
 
+def _statement(text: str) -> str:
+    # 整句匹配避免把疑问或否认的标题算作证据。
+    return " ".join(text.casefold().split()).removesuffix("。").removesuffix(".")
+
+
 def review_theses(theses: list[Thesis], events: list[FinancialEvent], last_at: datetime | None) -> list[ThesisReview]:
     reviews = []
     for thesis in theses:
         linked = [event for event in events if thesis.id in event.thesisIds]
-        new = [item for event in linked for item in event.evidence if last_at is None or item.observedAt and item.observedAt > last_at]
+        new = {item.id: item for event in linked for item in event.evidence
+               if last_at is None or (item.observedAt is not None and item.observedAt > last_at)}
+        titles: dict[str, list[str]] = {}
+        for item in new.values():
+            if item.source != "demo" and item.nature in ("official", "report"):
+                titles.setdefault(_statement(item.title), []).append(item.id)
+
+        hypothesis_reviews = []
+        for index, hypothesis in enumerate(thesis.hypotheses):
+            matches = [Claim(text=condition, evidenceIds=refs[:12]) for condition in dict.fromkeys(hypothesis.invalidation)
+                       if (refs := titles.get(_statement(condition)))]
+            support_ids = titles.get(_statement(hypothesis.text), [])[:12]
+            if matches or support_ids:
+                next_check = hypothesis.nextCheck or (
+                    "核对原文和适用范围，验证失效条件是否成立。" if matches else "核对原文与跟踪指标，验证该假设。"
+                )
+                hypothesis_reviews.append(HypothesisReview(
+                    hypothesisIndex=index, text=hypothesis.text, savedStatus=hypothesis.status,
+                    supportEvidenceIds=support_ids, invalidationMatches=matches, nextCheck=next_check,
+                ))
+
+        challenge_ids = [ref for review in hypothesis_reviews for match in review.invalidationMatches for ref in match.evidenceIds]
+        support_ids = [ref for review in hypothesis_reviews for ref in review.supportEvidenceIds]
+        if challenge_ids:
+            finding = "发现挑战线索，建议核对原文并重新评估主题判断。"
+        elif support_ids:
+            finding = "发现支持线索，核实前沿用已保存的主题判断。"
+        elif new:
+            finding = f"新增 {len(new)} 条关联材料，单条假设仍待核对。"
+        else:
+            finding = "本轮没有新增关联证据。"
         support = sum(item.stance == "support" for item in thesis.evidence)
         oppose = sum(item.stance == "oppose" for item in thesis.evidence)
         reviews.append(ThesisReview(
             thesisId=thesis.id, title=thesis.title, revision=thesis.revision, eventIds=[event.id for event in linked[:12]],
-            evidenceIds=[item.id for item in new[:12]],
-            conclusion=f"已有 {support} 条支持证据、{oppose} 条反证。" + (f"新增 {len(new)} 条关联材料，保存的主题判断待复核。" if new else "本轮没有新增关联证据。"),
-            nextCheck=next((hypothesis.nextCheck for hypothesis in thesis.hypotheses if hypothesis.nextCheck), None),
+            evidenceIds=list(dict.fromkeys([*challenge_ids, *support_ids, *new]))[:12],
+            conclusion=f"已有 {support} 条支持证据、{oppose} 条反证。{finding}", hypothesisReviews=hypothesis_reviews,
+            nextCheck=hypothesis_reviews[0].nextCheck if hypothesis_reviews else next(
+                (hypothesis.nextCheck for hypothesis in thesis.hypotheses if hypothesis.nextCheck), None),
         ))
     return reviews
 

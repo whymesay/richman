@@ -1018,6 +1018,71 @@ class ResearchTerminalTest(TestCase):
             minute = next(mark for mark in report["marks"] if mark["id"] == "XNAS:QQQ:intraday")
             self.assertEqual(report["reading"]["summary"][0]["evidenceIds"], [minute["evidenceId"]])
 
+    def test_early_close_archive_checks_quote_freshness_when_the_model_returns(self):
+        qqq = "XNAS:QQQ"
+        quote_at = datetime(2025, 11, 28, 18, tzinfo=UTC)
+        cutoff = quote_at + timedelta(minutes=20)
+        before = cutoff - timedelta(seconds=1)
+        close_at = datetime(2025, 11, 26, 21, tzinfo=UTC)
+        instant = before
+        app = self.make_app()
+        engine = app.state.research
+        engine.now = lambda: instant
+        engine.assets = [qqq]
+        snapshot = timing_snapshot(engine.instruments[qqq], "alpaca", close_at,
+                                   [(date(2025, 11, 25), 123), (close_at.date(), 125)])
+        engine.overview = lambda _: snapshot
+        engine.intraday = lambda _: IntradayPrice(quote_at, 117.5)
+        engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+
+        def respond(request):
+            nonlocal instant
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            minute = next(item for item in payload["evidence"] if item["title"] == "QQQ 盘中（延迟）")
+            answer = {"reading": {"headline": "QQQ 盘中下跌", "summary": [
+                {"text": "18:00 UTC 的 QQQ 延迟分钟线较前收盘下跌。", "evidenceIds": [minute["ref"]]},
+            ], "risks": [], "nextChecks": []}}
+            instant = returned_at
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
+
+        factory = httpx.AsyncClient
+        transport = httpx.MockTransport(respond)
+        reports = []
+        with (patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=transport, **kwargs)),
+              TestClient(app) as client):
+            for returned_at, status, headline in ((before, "fresh", "QQQ 盘中下跌 6.00%"),
+                                                  (cutoff, "stale", "等待可比较的市场证据")):
+                instant = before
+                response = client.post(f"{ROOT}/run", json={"period": "intraday"})
+                self.assertEqual(response.status_code, 201, response.text)
+                report = response.json()
+                reports.append(report)
+                self.assertEqual(report["method"], "local_model")
+                self.assertEqual(datetime.fromisoformat(report["createdAt"]), returned_at)
+                self.assertEqual(report["reading"]["headline"], headline)
+                marks = {mark["id"]: mark for mark in report["marks"]}
+                daily, minute = marks[qqq], marks[f"{qqq}:intraday"]
+                self.assertEqual((daily["asOf"], daily["status"]), ("2025-11-26T21:00:00Z", status))
+                self.assertEqual((minute["asOf"], minute["status"], minute["currentStatus"]),
+                                 ("2025-11-28T18:00:00Z", status, None))
+                self.assertEqual(report["reading"]["summary"][0]["evidenceIds"], [minute["evidenceId"]])
+                home = client.get(f"{ROOT}/overview").json()
+                self.assertEqual(home["freshnessCheckedAt"], report["createdAt"])
+                self.assertIn({**minute, "currentStatus": status}, home["marks"])
+
+            quote_evidence = []
+            for report in reports:
+                history = client.get(f"{ROOT}/history/{report['id']}").json()
+                self.assertEqual(history, report)
+                ref, = history["reading"]["summary"][0]["evidenceIds"]
+                citation = client.get(f"{ROOT}/evidence/{ref}", params={"reportId": history["id"]})
+                self.assertEqual(citation.status_code, 200, citation.text)
+                evidence = citation.json()
+                self.assertEqual(evidence["observedAt"], "2025-11-28T18:00:00Z")
+                quote_evidence.append(evidence)
+            before_evidence, expired_evidence = quote_evidence
+            self.assertEqual(before_evidence, expired_evidence)
+
     def test_delayed_intraday_prices_and_prediction_evaluation_use_separate_bars(self):
         instant = NOW
         provider = AlpacaUsEquityProvider("sample-key", "sample-secret", clock=lambda: instant)

@@ -8,7 +8,9 @@ from statistics import correlation
 from unicodedata import normalize
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-from .market import NEW_YORK, IntradayPrice, current_price_session, delayed_equity_window, equity_calendar
+from .market import (
+    NEW_YORK, IntradayPrice, current_price_session, delayed_equity_window, equity_calendar, last_completed_equity_session,
+)
 from .models import Overview
 from .polymarket import PredictionDetail
 from .research_models import (
@@ -243,7 +245,7 @@ def _current_probability_quote(through: datetime, now: datetime) -> bool:
     return -timedelta(seconds=10) <= now - through <= QUOTE_MAX_AGE
 
 
-def current_mark_status(mark: MarketMark, now: datetime) -> MarkStatus | None:
+def current_mark_status(mark: MarketMark, now: datetime, *, completed_equity: bool = False) -> MarkStatus | None:
     if mark.source == "demo" or mark.category == "macro":
         return None
     if mark.status != "fresh":
@@ -254,7 +256,12 @@ def current_mark_status(mark: MarketMark, now: datetime) -> MarkStatus | None:
     if mark.quality == "delayed":
         fresh = _current_delayed_quote(through, now)
     elif mark.category in ("equity", "crypto"):
-        fresh = through <= now and mark.date == current_price_session(mark.category, now)
+        if completed_equity and mark.category == "equity":
+            calendar = equity_calendar(now.astimezone(NEW_YORK).year)
+            expected = last_completed_equity_session(calendar, now)
+        else:
+            expected = current_price_session(mark.category, now)
+        fresh = through <= now and mark.date == expected
     elif mark.category == "probability":
         fresh = _current_probability_quote(through, now)
     else:

@@ -4,7 +4,7 @@ import type { loadEvidence, loadHistory, loadOverview, loadRadar, loadReport } f
 import { readOverview, readResearchStatus, writeResearch } from './api';
 import type { Evidence, Mark, Period, Report, Signal } from './contract';
 import {
-  CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
+  ArchiveForm, ArchivePager, CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
   NewResearchNotice, PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol,
   modelDiagnosticLabel, periodLabel, signed, sourceLabel, useResearchAction,
 } from './ui';
@@ -192,12 +192,14 @@ export function RadarPage() {
 }
 
 export function HistoryPage() {
-  const reports = useLoaderData<typeof loadHistory>();
+  const { items: reports, instruments, theses, monitors, previousCursor, nextCursor } = useLoaderData<typeof loadHistory>();
   return <><PageHeading title="研究历史" />
+    <ArchiveForm instruments={instruments} theses={theses} monitors={monitors} />
     {reports.length ? <Panel title="已保存的报告"><ul className="research-list">{reports.map((report) => <li className="research-list-item" key={report.id}>
       <div className="research-row-title"><Link className="text-link" to={`/history/${report.id}`}>{report.headline}</Link><MethodLabel method={report.method} /></div>
       <p className="research-meta">{periodLabel[report.period]} · <UtcTime value={report.createdAt} /></p>
-    </li>)}</ul></Panel> : <Empty title="暂无已保存报告"><Link className="text-link" to="/">前往市场总览</Link></Empty>}
+    </li>)}</ul><ArchivePager previousCursor={previousCursor} nextCursor={nextCursor} /></Panel>
+      : <Empty title="暂无匹配报告"><Link className="text-link" to="/">前往市场总览</Link></Empty>}
   </>;
 }
 

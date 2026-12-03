@@ -91,6 +91,97 @@ class ResearchTerminalTest(TestCase):
                                   publishedAt=old["publishedAt"], kind="official", source="rss:qa-ir", instruments=old["instruments"])
         return report, official
 
+    def seed_archive_search(self, client, legacy):
+        old_evidence, = legacy["evidence"]
+        old_event, = legacy["events"]
+        instrument = "XNAS:MU"
+        thesis = client.post(f"{ROOT}/theses", json={
+            "title": "检索样例主题", "instruments": [instrument], "hypotheses": [{"text": "存储报价上涨"}],
+        }).raise_for_status().json()
+        task = client.post(f"{ROOT}/monitors", json={
+            "name": "检索样例任务", "instruments": [instrument], "thesisId": thesis["id"],
+        }).raise_for_status().json()
+        day = NOW.date() + timedelta(days=1)
+        end = datetime.combine(day, datetime.max.time(), UTC)
+        next_day = datetime.combine(day + timedelta(days=1), datetime.min.time(), UTC)
+        title = "美光 Straße %"
+        with client.app.state.research.store.connect() as db:
+            for index in range(375):
+                asset = "XNAS:QQQ" if index == 110 else instrument
+                thesis_id = "different-thesis" if index == 111 else thesis["id"]
+                task_id = None if index == 112 else task["id"]
+                nature = "rumor" if index == 113 else "official"
+                event_title = f"{title if index != 114 else '美光 Straße _'} {index:03d}"
+                at = (end - timedelta(seconds=index // 2) if index < 115 else next_day + timedelta(seconds=index - 115))
+                timestamp = at.isoformat(timespec="microseconds")
+                event_id, report_id = f"event-{index:03d}", f"report-{index:03d}"
+                evidence = {**old_evidence, "instruments": [asset], "title": event_title, "nature": nature,
+                            "publishedAt": timestamp, "observedAt": timestamp}
+                event = {**old_event, "id": event_id, "title": event_title, "evidence": [evidence], "nature": nature,
+                         "publishedAt": timestamp, "lastSeenAt": timestamp, "firstSeenAt": timestamp,
+                         "instruments": [asset], "thesisIds": [thesis_id]}
+                if index == 0:
+                    first_event = event
+                review = {"thesisId": thesis_id, "title": thesis["title"], "revision": 1, "eventIds": [event_id],
+                          "evidenceIds": [evidence["id"]], "conclusion": "继续跟踪", "nextCheck": None}
+                report = {**legacy, "id": report_id, "createdAt": timestamp, "taskId": task_id, "theses": [review],
+                          "evidence": [evidence], "events": [event, first_event] if index == 1 else [event],
+                          "reading": {**legacy["reading"], "headline": f"检索样例报告 {index:03d}"}}
+                run = {"id": report_id, "period": report["period"], "taskId": task_id, "status": "completed", "startedAt": timestamp}
+                db.execute("INSERT INTO research_run VALUES (?, ?, ?, 'completed', ?)", (report_id, task_id, timestamp, json.dumps(run)))
+                db.execute("INSERT INTO research_report VALUES (?, ?, ?, ?, '{}')", (report_id, report["period"], timestamp, json.dumps(report)))
+                db.execute("INSERT INTO financial_event VALUES (?, ?, ?)", (event_id, timestamp, json.dumps(event)))
+            db.execute("UPDATE research_evidence SET data = ? WHERE id = ?",
+                       (json.dumps({**old_evidence, "detail": "后续观测版本"}), old_evidence["id"]))
+        return {"start": day.isoformat(), "end": day.isoformat(), "instrument": instrument, "thesis": thesis["id"], "task": task["id"]}
+
+    def test_archive_search_pages_past_old_limits_and_keeps_legacy_citations(self):
+        legacy, _ = self.copy_legacy_event_database()
+        with TestClient(self.make_app()) as client:
+            filters = self.seed_archive_search(client, legacy)
+            cases = [
+                ("history", {}, [f"report-{n:03d}" for n in (*range(110), 113, 114)], 60),
+                ("events", {"q": "  美光 STRASSE %  ", "nature": "official"}, [f"event-{n:03d}" for n in range(110)], 100),
+            ]
+            for path, extra, expected, default_limit in cases:
+                with self.subTest(path=path):
+                    url = f"{ROOT}/{path}"
+                    default_page = client.get(url).raise_for_status().json()
+                    self.assertEqual(len(default_page), default_limit)
+                    self.assertEqual(default_page[0]["id"], expected[0].replace("000", "374"))
+                    limit = 39
+                    params = {**filters, **extra, "limit": limit}
+                    page = client.get(url, params=params).raise_for_status()
+                    for offset in range(0, len(expected), limit):
+                        self.assertEqual([row["id"] for row in page.json()], expected[offset:offset + limit])
+                        self.assertEqual("Previous-Cursor" in page.headers, offset > 0)
+                        cursor = page.headers.get("Next-Cursor")
+                        self.assertEqual(cursor is not None, offset + limit < len(expected))
+                        if cursor is not None:
+                            page = client.get(url, params={**params, "cursor": cursor}).raise_for_status()
+                    for offset in (limit, 0):
+                        page = client.get(url, params={**params, "cursor": page.headers["Previous-Cursor"]}).raise_for_status()
+                        self.assertEqual([row["id"] for row in page.json()], expected[offset:offset + limit])
+                    self.assertNotIn("Previous-Cursor", page.headers)
+                    for invalid, detail in [({"cursor": "older/invalid/report-001"}, "invalid_archive_cursor"),
+                                            ({"start": "2026-12-04", "end": filters["end"]}, "invalid_archive_date_range")]:
+                        rejected = client.get(url, params=invalid)
+                        self.assertEqual((rejected.status_code, rejected.json()), (422, {"detail": detail}))
+        with TestClient(self.make_app()) as restarted:
+            day = NOW.date().isoformat()
+            params = {"start": day, "end": day, "instrument": "XNAS:MU"}
+            reports = restarted.get(f"{ROOT}/history", params=params).raise_for_status().json()
+            self.assertEqual([report["id"] for report in reports], [legacy["id"]])
+            events = restarted.get(f"{ROOT}/events", params={**params, "q": "产能展望"}).raise_for_status().json()
+            self.assertEqual([event["id"] for event in events], [legacy["events"][0]["id"]])
+            report = restarted.get(f"{ROOT}/history/{legacy['id']}").raise_for_status().json()
+            self.assertEqual(report, legacy)
+            evidence_id, = report["reading"]["summary"][0]["evidenceIds"]
+            url = f"{ROOT}/evidence/{evidence_id}"
+            self.assertEqual(restarted.get(url).raise_for_status().json()["detail"], "后续观测版本")
+            archived = restarted.get(url, params={"reportId": report["id"]}).raise_for_status().json()
+            self.assertEqual(archived, legacy["evidence"][0])
+
     def test_reports_theses_and_citations_survive_restart(self):
         with TestClient(self.make_app()) as client:
             self.assertIsNone(client.get(f"{ROOT}/overview").json())

@@ -1841,6 +1841,10 @@
             "type": "string",
             "format": "date",
             "title": "Signaldate"
+          },
+          "retrospective": {
+            "type": "boolean",
+            "title": "Retrospective"
           }
         },
         "additionalProperties": false,
@@ -1856,7 +1860,8 @@
           "returnRatio",
           "maxAdverseExcursionRatio",
           "hit",
-          "signalDate"
+          "signalDate",
+          "retrospective"
         ],
         "title": "BacktestSample"
       },

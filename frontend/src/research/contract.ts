@@ -107,7 +107,7 @@ export interface Lab {
 export interface Backtest {
   instrumentId: string; source: string; horizon: number; lookback: number; rule: string; limitations: string[];
   sampleCount: number; hitRate: number | null; meanDirectionalReturnRatio: number | null; meanMaxAdverseExcursionRatio: number | null;
-  samples: (Evaluation & { signalDate: string; direction: PredictionDraft['direction'] })[];
+  samples: (Evaluation & { signalDate: string; retrospective: boolean; direction: PredictionDraft['direction'] })[];
 }
 export interface EventStudy { instrumentId: string; source: string; horizon: number; sampleCount: number; meanReturnRatio: number | null; limitations: string[];
   samples: { title: string; evidenceId: string; availableAt: string; entryDate: string; endDate: string; returnRatio: number }[] }

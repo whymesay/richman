@@ -18,6 +18,7 @@ from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
 from .research_analysis import (
     BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, assets_for, collect_news, compare, event_groups, find_signals,
     intraday_marks, key, macro_marks, price_marks, probability_mark, relationships, review_theses, rule_reading,
+    thesis_signals, thesis_statements,
 )
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
@@ -209,13 +210,15 @@ class ResearchEngine:
     async def _synthesize(
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
         *, findings: list[ToolFinding] | None = None,
+        hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
     ) -> ModelReading | None:
         if self.local_model is None or self.model_lock.locked() or not evidence:
             return None
         async with self.model_lock:
             try:
                 async with asyncio.timeout(35):
-                    return await self.local_model.read(evidence, question, events, findings=findings)
+                    return await self.local_model.read(evidence, question, events, findings=findings,
+                                                       hypothesis_statements=hypothesis_statements)
             except TimeoutError:
                 return None
 
@@ -310,10 +313,14 @@ class ResearchEngine:
         evidence.extend(await run_in_threadpool(self.store.evidence, old_ids))
         evidence.extend(article for event in events for article in event.evidence)
         evidence = list({item.id: item for item in evidence}.values())
-        reviews = review_theses(theses, events, prior.createdAt if prior else None)
-        signals = find_signals(marks, changes, snapshots, reviews, monitor.thresholdPp if monitor else 8)
+        last_report_at = prior.createdAt if prior else None
+        reviews = review_theses(theses, events, last_report_at)
+        signals = find_signals(marks, changes, snapshots, monitor.thresholdPp if monitor else 8)
         if arb:
             signals.insert(0, arb[0])
+        thesis_signal_start = len(signals)
+        signals.extend(thesis_signals(reviews))
+        thesis_signal_slice = slice(thesis_signal_start, len(signals))
         signals.extend(derivative_signals(marks, changes))
         for event in events[:12]:
             if event.nature == "rumor" or not (event.instruments or event.topics):
@@ -353,15 +360,26 @@ class ResearchEngine:
         article_ids = {item.id: item for item in evidence}
         chosen_events = events[:4]
         event_refs = {event.id: [item.id for item in event.evidence[:3]] for event in chosen_events}
-        prioritized = dict.fromkeys([*(mark.evidenceId for mark in marks), *(ref for ids in event_refs.values() for ref in ids), *old_ids, *article_ids])
+        statements = thesis_statements(theses, reviews, article_ids) if self.local_model else {}
+        statement_keys = {f"H{index}": key for index, key in enumerate(statements, 1)}
+        statement_refs = list(dict.fromkeys(ref for refs in statements.values() for ref in refs))[:12]
+        prioritized = dict.fromkeys([*statement_refs, *(mark.evidenceId for mark in marks),
+                                     *(ref for ids in event_refs.values() for ref in ids), *old_ids, *article_ids])
         question = f"生成{period}市场综述。关注主题状态、主要变化、潜在反证以及下一项检查。"
         if monitor and monitor.prompt:
             question += f" 任务要求：{monitor.prompt}"
-        synthesis = await self._synthesize([article_ids[ref] for ref in prioritized if ref in article_ids], question, event_refs)
+        synthesis = await self._synthesize(
+            [article_ids[ref] for ref in prioritized if ref in article_ids], question, event_refs,
+            hypothesis_statements={alias: (statement[2], statements[statement]) for alias, statement in statement_keys.items()},
+        )
         if synthesis:
             reading = synthesis.reading
             assessments = {item.id: item.model_dump(exclude={"id", "evidenceIds"}) for item in synthesis.events}
             events = [event.model_copy(update=assessments.get(event.id, {})) for event in events]
+            if synthesis.hypothesisMatches:
+                equivalents = {statement_keys[alias]: refs for alias, refs in synthesis.hypothesisMatches.items()}
+                reviews = review_theses(theses, events, last_report_at, equivalents=equivalents)
+                signals[thesis_signal_slice] = thesis_signals(reviews)
         elif self.local_model:
             limits.append("本地模型暂不可用或返回缺少有效引用，本轮使用本地规则。")
         sources = [status.model_copy(update={"venue": status.venue or asset})

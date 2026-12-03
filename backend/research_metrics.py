@@ -107,6 +107,7 @@ class PredictionStats(PredictionMetrics):
 
 class BacktestSample(_PriceOutcome):
     signalDate: date
+    retrospective: bool
 
 
 class BacktestResult(_MetricsModel):
@@ -467,7 +468,7 @@ def backtest_direction(
         window = history[entry:entry + horizon + 1]
         if _contiguous(window):
             outcome = _outcome(direction, window)
-            samples.append(BacktestSample(**outcome.model_dump(), signalDate=day))
+            samples.append(BacktestSample(**outcome.model_dump(), signalDate=day, retrospective=retrospective))
             retrospective_count += retrospective
     signal_basis = "信号使用下一交易日收盘前首次归档的完整日线。"
     if retrospective_count:

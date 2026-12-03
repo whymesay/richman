@@ -17,7 +17,7 @@ from backend.research import ResearchConflict
 from backend.research_model import LocalResearchModel
 from backend.research_models import EvidenceItem, MonitorDraft
 from backend.models import SourceMeta
-from backend.research_sources import MacroPoint, SourceBatch, _FeedLocation, _fundamentals, _ics_releases, _series
+from backend.research_sources import MacroPoint, SourceBatch, SourceDocument, _FeedLocation, _fundamentals, _ics_releases, _series
 from backend.research_store import ResearchStore
 
 
@@ -76,10 +76,14 @@ class ResearchTerminalTest(TestCase):
     def test_report_reviews_hypotheses_with_citations_and_preserves_thesis_revisions(self):
         instant = NOW
         condition = "官方公告确认产能翻倍"
+        paraphrase = "公司正式披露：产能已增至原来的两倍"
         feeds = {
-            "official": [("release", condition), ("demand", "客户订单保持增长。"),
-                         ("denial", "供应商否认下季新增产线"), ("question", "下季新增产线？")],
-            "rumor": [("inventory", "库存开始回落")],
+            "official": [("release", paraphrase), ("exact", f"{condition}。"), ("demand", "客户订单保持增长。"),
+                         ("denial", "公司否认产能已经增至原来的两倍"), ("question", f"{paraphrase}？"),
+                         ("planned", "公司计划将产能增至原来的两倍"), ("other-metric", "公司正式披露：营收已增至原来的两倍"),
+                         ("other-magnitude", "公司正式披露：产能已增至原来的三倍"),
+                         ("unrelated-denial", "供应商否认下季新增产线"), ("unrelated-question", "下季新增产线？")],
+            "rumor": [("inventory", "库存开始回落"), ("rumored-capacity", "公司宣布产能增加一倍")],
         }
         rss = [{"url": f"https://news.example/{nature}", "name": nature, "nature": nature, "instruments": ["XNAS:QQQ"]}
                for nature in feeds]
@@ -126,18 +130,20 @@ class ResearchTerminalTest(TestCase):
             evidence = {item["title"]: item for item in report["evidence"] if item["source"].startswith("rss:")}
             self.assertEqual(set(evidence), {title for entries in feeds.values() for _, title in entries})
             challenge, support = review["hypothesisReviews"]
+            match, = challenge["invalidationMatches"]
+            self.assertEqual(match["text"], condition)
+            self.assertCountEqual(match["evidenceIds"], [evidence[paraphrase]["id"], evidence[f"{condition}。"]["id"]])
             self.assertEqual(challenge, {
                 "hypothesisIndex": 0, "text": "供给继续收紧", "savedStatus": "supported", "supportEvidenceIds": [],
-                "invalidationMatches": [{"text": condition, "evidenceIds": [evidence[condition]["id"]]}],
-                "nextCheck": "核对产能何时投产",
+                "invalidationMatches": [match], "nextCheck": "核对产能何时投产",
             })
             self.assertEqual(support["hypothesisIndex"], 1)
             self.assertEqual(support["supportEvidenceIds"], [evidence["客户订单保持增长。"]["id"]])
             self.assertEqual(support["invalidationMatches"], [])
             self.assertEqual(support["nextCheck"], "核对原文与跟踪指标，验证该假设。")
-            cited = client.get(f"{ROOT}/evidence/{evidence[condition]['id']}").json()
+            cited = client.get(f"{ROOT}/evidence/{evidence[paraphrase]['id']}").json()
             self.assertEqual((cited["title"], cited["url"], cited["nature"]),
-                             (condition, "https://news.example/articles/release", "official"))
+                             (paraphrase, "https://news.example/articles/release", "official"))
             self.assertEqual(client.get(f"{ROOT}/theses").json(), [thesis])
 
             instant += timedelta(hours=1)
@@ -150,6 +156,60 @@ class ResearchTerminalTest(TestCase):
             self.assertEqual(restarted.get(f"{ROOT}/history/{baseline['id']}").json(), baseline)
             self.assertEqual(restarted.get(f"{ROOT}/history/{report['id']}").json(), report)
             self.assertEqual(restarted.get(f"{thesis_url}/history").json(), [updated.json(), thesis])
+
+    def test_report_reuses_local_model_for_other_paraphrases_with_scoped_citations(self):
+        app = self.make_app()
+        engine = app.state.research
+        engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+        condition = "库存降到十天以内"
+        title = "公司披露现有库存可覆盖九日出货"
+        documents = [
+            SourceDocument(id=slug, title=headline, publisher="样本", url=f"https://news.example/{slug}", publishedAt=NOW,
+                           kind=nature, source=f"rss:{nature}", instruments=[asset])
+            for slug, headline, nature, asset in (
+                ("release", title, "official", "XNAS:QQQ"),
+                ("denial", "公司否认库存可覆盖九日出货", "official", "XNAS:QQQ"),
+                ("question", "库存可覆盖九日出货？", "official", "XNAS:QQQ"),
+                ("rumor", "据悉库存只够九日出货", "rumor", "XNAS:QQQ"),
+                ("different-company", "另一公司披露库存可覆盖九日出货", "official", "XNAS:AAPL"),
+            )
+        ]
+        engine.sources = Mock(collect=lambda now: SourceBatch(documents=documents))
+        requests = []
+
+        def respond(request):
+            messages = json.loads(request.content)["messages"]
+            payload = json.loads(messages[1]["content"])
+            requests.append(payload)
+            aliases = {row["title"]: row["ref"] for row in payload["evidence"]}
+            check_id, check = next((key, row) for key, row in payload["hypothesisStatements"].items() if row["text"] == condition)
+            self.assertEqual(check["refs"], [aliases[title]])
+            result = {"reading": {"headline": "库存观察", "summary": [], "risks": [], "nextChecks": []},
+                      "hypothesisMatches": {check_id: [aliases[title]]}}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
+
+        transport = httpx.MockTransport(respond)
+        factory = httpx.AsyncClient
+        with patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=transport, **kwargs)):
+            with TestClient(app) as client:
+                created = client.post(f"{ROOT}/theses", json={
+                    "title": "QQQ 库存", "instruments": ["XNAS:QQQ"], "status": "supported",
+                    "hypotheses": [{"text": "库存依然充足", "status": "supported", "invalidation": [condition]}],
+                })
+                self.assertEqual(created.status_code, 201)
+                response = client.post(f"{ROOT}/run", json={"period": "close"})
+                self.assertEqual(response.status_code, 201)
+                report = response.json()
+                self.assertEqual(report["method"], "local_model")
+                review, = report["theses"]
+                hypothesis, = review["hypothesisReviews"]
+                citation = next(item for item in report["evidence"] if item["title"] == title)
+                self.assertEqual(hypothesis["invalidationMatches"], [{"text": condition, "evidenceIds": [citation["id"]]}])
+                signal = next(item for item in report["signals"] if item["kind"] == "thesis")
+                self.assertIn("重新评估主题判断", signal["detail"])
+                self.assertEqual(signal["evidenceIds"][0], citation["id"])
+                self.assertEqual(client.get(f"{ROOT}/theses").json(), [created.json()])
+        self.assertEqual(len(requests), 1)
 
     def test_invalid_csv_is_atomic_and_samples_have_separate_portfolio(self):
         with TestClient(self.make_app()) as client:
@@ -293,6 +353,7 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
 
     async def test_local_model_rejects_unknown_model_citations(self):
         source = EvidenceItem(id="price", kind="price", title="样例数据", source="demo", value=100)
+        unrelated = EvidenceItem(id="unrelated", kind="news", title="无关公告", source="rss:1", nature="official")
         tool = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
         seen = []
 
@@ -301,9 +362,12 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
             seen.append(data)
             payload = {"reading": {"headline": "观察", "summary": [{"text": "样例观测", "evidenceIds": [ref]}],
                                    "risks": [], "nextChecks": []}, "events": []}
+            if match:
+                payload["hypothesisMatches"] = {"H1": [match]}
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
 
         ref = "E1"
+        match = None
         transport = httpx.MockTransport(respond)
         factory = httpx.AsyncClient
         with patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kwargs: factory(transport=transport, **kwargs)):
@@ -311,6 +375,8 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
             self.assertEqual(entry.reading.summary[0].evidenceIds, ["price"])
             ref = "E404"
             self.assertIsNone(await tool.read([source], "研究市场"))
+            ref, match = "E1", "E2"
+            self.assertIsNone(await tool.read([source, unrelated], "研究市场", hypothesis_statements={"H1": ("相关陈述", [source.id])}))
         self.assertTrue(all("tools" not in body and body["max_tokens"] == 1400 for body in seen))
 
 

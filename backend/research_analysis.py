@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 from hashlib import sha256
 from statistics import correlation
+from unicodedata import normalize
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from .market import NEW_YORK, IntradayPrice
@@ -337,8 +338,7 @@ def relationships(
 
 
 def find_signals(
-    marks: list[MarketMark], changes: list[Change], snapshots: dict[str, Overview], theses: list[ThesisReview],
-    threshold: float = 8,
+    marks: list[MarketMark], changes: list[Change], snapshots: dict[str, Overview], threshold: float = 8,
 ) -> list[Signal]:
     signals = []
     by_id = {mark.id: mark for mark in marks if mark.status == "fresh"}
@@ -384,19 +384,64 @@ def find_signals(
                                   detail=f"{mark.name} 变动 {change.delta:+.2f} 个百分点。核对盘口、流动性与判定规则。",
                                   instruments=[instrument for instrument in (INDEX_ID, SECTOR_ID, BTC_ID, ETH_ID) if instrument in by_id],
                                   evidenceIds=[change.evidenceId, change.previousEvidenceId]))
-    for review in theses:
-        if review.evidenceIds:
-            signals.append(Signal(id=key("thesis", review.thesisId, *review.evidenceIds), kind="thesis", title=f"{review.title} 有待核对的新证据",
-                                  detail=review.conclusion, instruments=[], evidenceIds=review.evidenceIds[:8]))
     return signals
 
 
+def thesis_signals(reviews: list[ThesisReview]) -> list[Signal]:
+    return [
+        Signal(id=key("thesis", review.thesisId, *review.evidenceIds), kind="thesis", title=f"{review.title} 有待核对的新证据",
+               detail=review.conclusion, instruments=[], evidenceIds=review.evidenceIds[:8])
+        for review in reviews if review.evidenceIds
+    ]
+
+
+_UNCERTAIN_TITLE = re.compile(
+    r"[?？]|是否|能否|待确认|据传|网传|传闻|或将|可能|预计|有望|计划|"
+    r"\b(?:whether|could|might|rumou?rs?|plans? to|expected to)\b", re.IGNORECASE,
+)
+_DENIED_TITLE = re.compile(
+    r"否认|辟谣|不实|未(?:能|达|确认|披露|增|翻|扩|提|上)|没有|不会|并不|"
+    r"\b(?:no|not|never|den(?:y|ies|ied)|didn['’]t|hasn['’]t|isn['’]t)\b", re.IGNORECASE,
+)
+_DOUBLED = re.compile(
+    r"(?:(?:官方(?:公告|披露)(?:确认|称)?|公司(?:正式|官方)?(?:公告|披露|宣布|确认))\s*:?\s*)?"
+    r"(?P<metric>[\w\- ]{1,80}?)\s*(?:已经|已)?\s*"
+    r"(?:翻倍|翻(?:了)?(?:一|1)?番|(?:增加|增长|提高|提升|扩大)(?:了)?(?:一|1)倍|"
+    r"(?:增至|增加至|提高至|提升至|扩大到|达到|达)(?:原来|原先|原有|此前)的?(?:两|二|2)倍)"
+)
+ThesisStatement = tuple[str, int, str]
+
+
 def _statement(text: str) -> str:
-    # 整句匹配避免把疑问或否认的标题算作证据。
-    return " ".join(text.casefold().split()).removesuffix("。").removesuffix(".")
+    text = " ".join(normalize("NFKC", text).casefold().split()).removesuffix("。").removesuffix(".")
+    # shortcut: 离线仅归一明确的数量翻倍表述，其他同义关系交给已配置的本地模型。
+    if (match := _DOUBLED.fullmatch(text)) and not _DENIED_TITLE.search(text):
+        metric = match["metric"].strip()
+        return f"{'产能' if metric == '生产能力' else metric}翻倍"
+    return text
 
 
-def review_theses(theses: list[Thesis], events: list[FinancialEvent], last_at: datetime | None) -> list[ThesisReview]:
+def thesis_statements(
+    theses: list[Thesis], reviews: list[ThesisReview], evidence: dict[str, EvidenceItem],
+) -> dict[ThesisStatement, list[str]]:
+    statements = {}
+    for thesis, review in zip(theses, reviews):
+        refs = [ref for ref in review.evidenceIds if evidence[ref].source != "demo" and evidence[ref].nature == "official"
+                and not (_UNCERTAIN_TITLE.search(evidence[ref].title) or _DENIED_TITLE.search(evidence[ref].title))]
+        if not refs:
+            continue
+        for index, hypothesis in enumerate(thesis.hypotheses):
+            for text in (*hypothesis.invalidation, hypothesis.text):
+                statements[thesis.id, index, text] = refs
+                if len(statements) == 24:
+                    return statements
+    return statements
+
+
+def review_theses(
+    theses: list[Thesis], events: list[FinancialEvent], last_at: datetime | None,
+    *, equivalents: dict[ThesisStatement, list[str]] | None = None,
+) -> list[ThesisReview]:
     reviews = []
     for thesis in theses:
         linked = [event for event in events if thesis.id in event.thesisIds]
@@ -404,14 +449,20 @@ def review_theses(theses: list[Thesis], events: list[FinancialEvent], last_at: d
                if last_at is None or (item.observedAt is not None and item.observedAt > last_at)}
         titles: dict[str, list[str]] = {}
         for item in new.values():
-            if item.source != "demo" and item.nature in ("official", "report"):
+            if item.source != "demo" and item.nature in ("official", "report") and not _UNCERTAIN_TITLE.search(item.title):
                 titles.setdefault(_statement(item.title), []).append(item.id)
+
+        def matching_ids(index: int, text: str) -> list[str]:
+            exact = titles.get(_statement(text), [])
+            if equivalents and (extra := equivalents.get((thesis.id, index, text))):
+                return list(dict.fromkeys([*exact, *extra]))[:12]
+            return exact[:12]
 
         hypothesis_reviews = []
         for index, hypothesis in enumerate(thesis.hypotheses):
-            matches = [Claim(text=condition, evidenceIds=refs[:12]) for condition in dict.fromkeys(hypothesis.invalidation)
-                       if (refs := titles.get(_statement(condition)))]
-            support_ids = titles.get(_statement(hypothesis.text), [])[:12]
+            matches = [Claim(text=condition, evidenceIds=refs) for condition in dict.fromkeys(hypothesis.invalidation)
+                       if (refs := matching_ids(index, condition))]
+            support_ids = matching_ids(index, hypothesis.text)
             if matches or support_ids:
                 next_check = hypothesis.nextCheck or (
                     "核对原文和适用范围，验证失效条件是否成立。" if matches else "核对原文与跟踪指标，验证该假设。"

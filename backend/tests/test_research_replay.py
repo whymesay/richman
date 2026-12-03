@@ -57,11 +57,19 @@ class ResearchReplayTest(TestCase):
             sample, = first["samples"]
             self.assertEqual((sample["signalDate"], sample["entryDate"], sample["endDate"], sample["direction"]),
                              ("2026-12-03", "2026-12-04", "2026-12-07", "bullish"))
+            self.assertTrue(sample["retrospective"])
             self.assertIn("1 个回溯样本", first["limitations"][0])
             self.prices[date(2026, 12, 2)] = 170
+            self.prices[date(2026, 12, 4)] = 150
+            self.prices[date(2026, 12, 7)] = 180
             self.collect(client, 8)
             revised = client.get(f"{ROOT}/lab/backtest", params=params).json()
-            self.assertEqual(revised["samples"], [sample])
+            updated, = revised["samples"]
+            self.assertEqual((updated["signalDate"], updated["direction"], updated["retrospective"]),
+                             (sample["signalDate"], sample["direction"], True))
+            self.assertEqual((updated["entryClose"], updated["endClose"]), (150, 180))
+            self.assertAlmostEqual(updated["returnRatio"], 0.2)
+            self.assertIn("收益使用当前可用的日线", revised["limitations"][1])
 
     def test_price_replay_uses_archive_before_entry_in_api_workspace_and_mcp(self):
         self.prices[date(2026, 11, 30)] = 90
@@ -74,6 +82,7 @@ class ResearchReplayTest(TestCase):
             sample, = replay["samples"]
             self.assertEqual((sample["signalDate"], sample["direction"], sample["entryClose"], sample["endClose"]),
                              ("2026-12-03", "bullish", 130, 140))
+            self.assertFalse(sample["retrospective"])
             self.assertNotIn("回溯样本", replay["limitations"][0])
             workspace = client.post(f"{ROOT}/workspace", json={"question": "QQQ 回测 1 个交易日"}).json()
             self.assertIn("1 个样本", workspace["tools"][0]["text"])

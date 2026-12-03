@@ -166,8 +166,9 @@ export function LabPage() {
             <p>{backtest.rule}</p><p>{backtest.sampleCount} 个样本 · 命中率 {ratio(backtest.hitRate)} · 平均方向收益 {ratio(backtest.meanDirectionalReturnRatio)}</p>
             {backtest.limitations.map((item) => <p className="research-muted" key={item}>{item}</p>)}
             {backtest.samples.length > 0 && <details className="research-details"><summary>最近的样本</summary>
-              <DataTable caption="历史价格回放样本" labels={['信号日期', '入场', '到期', '方向', '收益']}>
-                {backtest.samples.slice(-12).reverse().map((sample) => <tr key={sample.signalDate}><th scope="row">{sample.signalDate}</th><td>{sample.entryDate}</td>
+              <DataTable caption="历史价格回放样本" labels={['信号日期', '信号依据', '入场', '到期', '方向', '收益']}>
+                {backtest.samples.slice(-12).reverse().map((sample) => <tr key={sample.signalDate}><th scope="row">{sample.signalDate}</th>
+                  <td>{sample.retrospective ? '缺少时点归档' : '时点归档'}</td><td>{sample.entryDate}</td>
                   <td>{sample.endDate}</td><td>{directionLabel[sample.direction]}</td><td>{ratio(sample.returnRatio)}</td></tr>)}
               </DataTable></details>}
           </div>}

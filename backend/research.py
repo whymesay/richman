@@ -23,10 +23,10 @@ from .notifications import (
 from .polymarket import PREDICTION_VENDORS, PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
 from .research_analysis import (
-    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, assets_for, collect_news, compare, current_mark_status,
-    event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks, material_claims,
-    news_available_at, price_marks, probability_mark, probability_signal, relationships, review_theses, rule_reading, thesis_signals,
-    thesis_statements, with_event_analysis,
+    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, ROLLING_PROBABILITY_SAMPLE_INTERVAL, ROLLING_PROBABILITY_WINDOW,
+    assets_for, collect_news, compare, current_mark_status, event_evidence_version, event_evidence_versions, event_groups,
+    find_signals, intraday_marks, key, macro_marks, material_claims, news_available_at, price_marks, probability_mark,
+    probability_signal, relationships, review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
 )
 from .research_cpi import CpiReplay
 from .research_market_inputs import btc_window_evidence, complete_set_signal, derivative_signals, derivatives
@@ -47,7 +47,6 @@ from .vendor_config import vendor_order
 LOGGER = logging.getLogger("uvicorn.error.richman.research")
 WATCH_CONDITION = re.compile(r"0x[0-9a-f]{64}", re.IGNORECASE)
 DEFAULT_DB = Path.home() / ".cache/richman/research.sqlite3"
-_ROLLING_PROBABILITY_WINDOW = timedelta(hours=1)
 
 
 def research_database_path() -> Path:
@@ -60,7 +59,7 @@ def next_run(task: MonitorDraft, now: datetime) -> datetime:
         interval = timedelta(minutes=task.intervalMinutes)
         if tracking and tracking.mode == "rolling_hour":
             # Keep spare time for scheduler and upstream latency before the last quote leaves the window.
-            interval = min(interval, _ROLLING_PROBABILITY_WINDOW / 2)
+            interval = min(interval, ROLLING_PROBABILITY_SAMPLE_INTERVAL)
         regular = now + interval
         deadline = tracking.marketEndUtc if tracking else None
         return min(regular, deadline) if deadline else regular
@@ -374,7 +373,7 @@ class ResearchEngine:
         recent = []
         previous = latest
         if rolling:
-            cutoff = stamp - _ROLLING_PROBABILITY_WINDOW
+            cutoff = stamp - ROLLING_PROBABILITY_WINDOW
             recent = [row for row in window.marks if row.asOf and row.asOf >= cutoff] if window else []
             previous = recent[0] if recent else None
         change = compare([mark], [previous]) if previous else []

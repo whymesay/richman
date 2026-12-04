@@ -13,7 +13,10 @@ from uuid import uuid4
 from pydantic import BaseModel, TypeAdapter
 
 from .models import Instrument, Overview
-from .research_analysis import EVENT_WINDOW, assets_for, event_evidence_versions, filing_archive, macro_evidence, news_available_at, with_event_analysis
+from .research_analysis import (
+    EVENT_WINDOW, ROLLING_PROBABILITY_SAMPLE_INTERVAL, assets_for, event_evidence_versions, filing_archive,
+    macro_evidence, news_available_at, with_event_analysis,
+)
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
@@ -289,6 +292,28 @@ def _expire_runs(db: sqlite3.Connection, now: datetime) -> None:
         _complete_run(db, run, now, "failed", "run_interrupted")
 
 
+def _migrate_rolling_schedules(db: sqlite3.Connection) -> None:
+    # Keep pending retries ahead of their original regular run during migration.
+    monitors = _rows(db.execute(MONITOR_SELECT + """
+        WHERE m.enabled = 1 AND r.next_retry IS NULL
+          AND json_extract(m.data, '$.trigger') = 'probability'
+          AND json_extract(m.data, '$.polymarketTracking.mode') = 'rolling_hour'
+    """), Monitor)
+    for monitor in monitors:
+        interval = timedelta(minutes=monitor.intervalMinutes)
+        if interval <= ROLLING_PROBABILITY_SAMPLE_INTERVAL:
+            continue
+        # An edit can schedule the next run from a time later than the last run.
+        anchor = monitor.nextRunAt - interval
+        if monitor.lastRunAt is not None:
+            anchor = max(anchor, monitor.lastRunAt)
+        candidate = anchor + ROLLING_PROBABILITY_SAMPLE_INTERVAL
+        if candidate < monitor.nextRunAt:
+            next_at = _iso(candidate)
+            db.execute("UPDATE monitor_rule SET next_run = ?, data = json_set(data, '$.nextRunAt', ?) WHERE id = ?",
+                       (next_at, next_at, monitor.id))
+
+
 class ResearchStore:
     def __init__(self, path: Path | None = None, *, read_only: bool = False):
         self.path = path
@@ -335,14 +360,17 @@ class ResearchStore:
                     if "vendor" not in macro_columns:
                         db.execute("ALTER TABLE macro_vintage ADD COLUMN vendor TEXT NOT NULL DEFAULT 'fred'")
                         db.execute("ALTER TABLE macro_vintage ADD COLUMN vintage TEXT")
-                    if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    version, = db.execute("PRAGMA user_version").fetchone()
+                    if version == 0:
                         reports = db.execute("""
                             SELECT sources, created FROM research_report WHERE json_array_length(sources, '$.macro') > 0
                             ORDER BY created, rowid
                         """)
                         for data, created in reports:
                             _archive_macro(db, SourceBatch.model_validate_json(data), datetime.fromisoformat(created))
-                        db.execute("PRAGMA user_version = 1")
+                    if version < 2:
+                        _migrate_rolling_schedules(db)
+                        db.execute("PRAGMA user_version = 2")
             finally:
                 if self.keeper is None:
                     db.close()
@@ -383,6 +411,8 @@ class ResearchStore:
                     current.nextRunAt = next_at
                 elif current.nextRetryAt is not None and current.nextRetryAt <= now:
                     attempt = current.retryCount + 1
+                    if current.polymarketTracking and current.polymarketTracking.mode == "rolling_hour":
+                        current.nextRunAt = min(current.nextRunAt, next_at)
                 else:
                     raise ResearchConflict("monitor_changed")
                 current.lastRunAt = now

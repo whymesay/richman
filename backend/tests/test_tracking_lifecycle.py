@@ -1,9 +1,14 @@
+import asyncio
 import json
 import logging
+import sqlite3
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from queue import Queue
 from tempfile import TemporaryDirectory
+from types import ModuleType
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -262,3 +267,120 @@ class TrackingLifecycleTest(TestCase):
             self.assertEqual(sent.await_count, 3)
             tick(290, "0.72", seconds=3)
             check_alert(4, -8, BASELINE + timedelta(minutes=260, seconds=3))
+
+
+class TrackingUpgradeTest(TestCase):
+    def setUp(self):
+        self.last_run = datetime(2026, 12, 4, 13, 0, 20, tzinfo=UTC)
+        self.now = self.last_run + timedelta(minutes=10)
+        self.database = Path(self.enterContext(TemporaryDirectory())) / "tracking.sqlite3"
+        fixture = Path(__file__).with_name("research_before_rolling_sampling.sql")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript(fixture.read_text(encoding="utf-8"))
+
+        self.enterContext(patch.dict("os.environ", {
+            "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_RESEARCH_NOTIFICATION_URLS": "json://127.0.0.1/tracking-qa",
+        }, clear=True))
+        self.enterContext(patch.object(logging.getLogger("apprise"), "disabled"))
+        self.source = BtcPriceBook(lambda: self.now - timedelta(seconds=11), end=self.last_run + timedelta(hours=6))
+        self.source.midpoint = Decimal("0.62")
+        self.enterContext(patch("backend.polymarket.PredictionMarkets", side_effect=lambda _: PredictionMarkets(
+            self.source, now=lambda: self.now, elapsed=lambda: self.now.timestamp(),
+        )))
+        response = Response()
+        response.status_code = 200
+        response._content = b"{}"
+        self.sent = self.enterContext(patch("requests.sessions.Session.send", autospec=True, return_value=response))
+
+    @contextmanager
+    def start(self):
+        app = create_app(research_store=ResearchStore(self.database), research_automatic=True)
+        app.state.research.now = lambda: self.now
+        app.state.research.assets = []
+        waiting = Queue()
+
+        async def pause(_seconds):
+            wake = asyncio.Event()
+            waiting.put_nowait((asyncio.current_task().get_coro().__name__, wake))
+            await wake.wait()
+
+        scheduler_asyncio = ModuleType("asyncio")
+        scheduler_asyncio.__getattr__ = lambda name: getattr(asyncio, name)
+        scheduler_asyncio.sleep = pause
+        with patch("backend.research.asyncio", scheduler_asyncio), TestClient(app) as client:
+            parked = dict(waiting.get(timeout=5) for _ in range(2))
+
+            def tick(at):
+                self.now = at
+                for worker in ("_loop", "_notification_loop"):
+                    client.portal.call(parked[worker].set)
+                    name, wake = waiting.get(timeout=5)
+                    parked[name] = wake
+
+            yield client, tick
+
+    def monitors(self, client):
+        return {row["name"]: row for row in client.get(f"{ROOT}/monitors").raise_for_status().json()}
+
+    def latest_run(self, client, task):
+        return next(row for row in client.get(f"{ROOT}/runs").raise_for_status().json() if row["taskId"] == task)
+
+    def test_upgrade_samples_existing_hourly_monitor_before_its_legacy_due_time(self):
+        with self.start() as (client, _):
+            before = self.monitors(client)
+            hourly = before["旧版滚动提醒"]
+            waiting = before["旧版待重试任务"]
+            old_run = self.latest_run(client, hourly["id"])
+            delivery, = old_run["deliveries"]
+            self.assertEqual((delivery["status"], delivery["attempts"]), ("sent", 1))
+            self.sent.assert_not_called()
+
+        self.now += timedelta(minutes=2)
+        with self.start() as (client, tick):
+            self.assertEqual(self.monitors(client), before)
+            tick(self.last_run + timedelta(minutes=13))
+            retried = self.latest_run(client, waiting["id"])
+            recovered = self.monitors(client)["旧版待重试任务"]
+
+            tick(self.last_run + timedelta(minutes=30))
+            sample = self.latest_run(client, hourly["id"])
+            self.source.midpoint = Decimal("0.47")
+            tick(self.last_run + timedelta(hours=1, seconds=1))
+            reports = client.get(f"{ROOT}/history", params={"task": hourly["id"]}).raise_for_status().json()
+            self.assertEqual(len(reports), 2)
+            latest, original = reports
+            self.assertEqual(original["id"], old_run["id"])
+            alert = client.get(f"{ROOT}/history/{latest['id']}").raise_for_status().json()
+            change, = alert["changes"]
+            self.assertEqual((change["previousValue"], change["delta"], change["unit"]), (62, -15, "pp"))
+            for ref, stamp, value in ((change["previousEvidenceId"], "2026-12-04T13:30:09Z", 62),
+                                      (change["evidenceId"], "2026-12-04T14:00:10Z", 47)):
+                evidence = client.get(f"{ROOT}/evidence/{ref}", params={"reportId": alert["id"]}).raise_for_status().json()
+                self.assertEqual((evidence["observedAt"], evidence["value"]), (stamp, value))
+            delivery, = self.latest_run(client, hourly["id"])["deliveries"]
+            self.assertEqual((delivery["status"], delivery["attempts"]), ("sent", 1))
+            self.sent.assert_called_once()
+            body = json.loads(self.sent.call_args.args[1].body)["message"]
+            self.assertIn("-15.00 个百分点", body)
+            self.assertIn(f"/history/{alert['id']}", body)
+
+        self.assertEqual((hourly["intervalMinutes"], hourly["revision"], hourly["nextRunAt"]),
+                         (60, 1, "2026-12-04T13:30:20Z"))
+        self.assertEqual((sample["startedAt"], sample["reason"]),
+                         ("2026-12-04T13:30:20Z", "probability_below_threshold"))
+        for name in ("旧版相邻提醒", "旧版停用滚动任务"):
+            self.assertEqual(before[name]["nextRunAt"], "2026-12-04T14:09:20Z")
+        self.assertEqual((waiting["retryCount"], waiting["nextRetryAt"], retried["retryAttempt"], retried["reason"]),
+                         (1, "2026-12-04T13:13:20Z", 2, "probability_baseline_initialized"))
+        self.assertEqual((recovered["nextRunAt"], recovered["nextRetryAt"], recovered["retryCount"]),
+                         ("2026-12-04T13:43:20Z", None, 0))
+
+    def test_upgrade_preserves_overdue_retry_before_the_legacy_due_time(self):
+        self.now = self.last_run + timedelta(minutes=40, seconds=1)
+        with self.start() as (client, _):
+            monitor = self.monitors(client)["旧版待重试任务"]
+            run = self.latest_run(client, monitor["id"])
+            self.assertEqual((run["startedAt"], run["retryAttempt"], run["reason"]),
+                             ("2026-12-04T13:40:21Z", 2, "probability_baseline_initialized"))
+            self.assertEqual((monitor["nextRunAt"], monitor["nextRetryAt"]), ("2026-12-04T14:03:20Z", None))

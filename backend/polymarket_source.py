@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Awaitable, Literal, Protocol
 
@@ -111,6 +111,89 @@ class PublicPolymarket:
     async def last_trade(self, asset_id: str) -> Decimal | None:
         trade = await self._sdk(self.client.get_last_trade_price(asset_id=asset_id))
         return trade.price if trade is not None else None
+
+
+class SkewtapePolymarket:
+    name: Literal["polymarket"] = "polymarket"
+
+    def __init__(self, client: httpx.AsyncClient | None):
+        self.client = client
+
+    async def _page(self, path: str, params: dict[str, str]) -> tuple[list[dict[str, Any]], str | None]:
+        if self.client is None:
+            raise UpstreamUnavailable
+        try:
+            response = await self.client.get(f"/v1/{path}", params={"venue": "polymarket", **params})
+            response.raise_for_status()
+            payload = response.json(parse_float=Decimal)
+        except (httpx.HTTPError, ValueError) as error:
+            raise UpstreamUnavailable from error
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise UpstreamUnavailable
+        cursor = payload.get("next_cursor")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
+            raise UpstreamUnavailable
+        return rows, cursor
+
+    async def markets(self, condition_id: str | None = None) -> list[dict[str, Any]]:
+        params = ({"market_id": condition_id} if condition_id is not None else
+                  {"status": "open", "sort": "updated_at", "order": "desc", "limit": "50"})
+        rows, _ = await self._page("markets", params)
+        markets = []
+        for row in rows:
+            market_id = row.get("market_id")
+            if row.get("venue") != "polymarket" or row.get("blocked") is True or not isinstance(market_id, str):
+                continue
+            if condition_id is not None and market_id.lower() != condition_id:
+                continue
+            outcomes = row.get("outcomes")
+            if not isinstance(outcomes, list) or len(outcomes) != 2 or not all(isinstance(outcome, dict) for outcome in outcomes):
+                continue
+            status = row.get("status")
+            markets.append({
+                "conditionId": market_id, "question": row.get("question"), "description": row.get("rules_text"),
+                "slug": row.get("slug"), "endDate": row.get("close_at"), "lastTradeAt": row.get("last_trade_at"),
+                "outcomes": [outcome.get("label") for outcome in outcomes],
+                "clobTokenIds": [outcome.get("token_id") for outcome in outcomes],
+                "closed": status in ("closed", "resolved", "voided"), "acceptingOrders": True if status == "open" else None,
+            })
+        return markets
+
+    async def resolution_event(self, condition_id: str) -> dict[str, Any] | None:
+        rows, cursor = await self._page("resolutions", {"market_id": condition_id, "order": "desc"})
+        current = [row for row in rows if row.get("venue") == "polymarket" and row.get("market_id") == condition_id
+                   and row.get("is_current") is True]
+        if len(current) == 1:
+            return current[0]
+        if current or cursor or any(row.get("venue") == "polymarket" and row.get("market_id") == condition_id for row in rows):
+            raise UpstreamUnavailable
+        return None
+
+    async def latest_fills(self, condition_id: str, stamp: datetime) -> dict[str, Decimal | None]:
+        # shortcut: read the latest indexed instant only, expand the history scan when per-token recency is needed
+        rows, cursor = await self._page("fills", {
+            "market_id": condition_id, "from": stamp.isoformat(),
+            "to": (stamp + timedelta(microseconds=1)).isoformat(), "limit": "1000",
+        })
+        if cursor is not None:
+            raise UpstreamUnavailable
+        prices = {}
+        for row in rows:
+            token = row.get("token_id")
+            if (row.get("venue") != "polymarket" or row.get("market_id") != condition_id
+                    or row.get("blocked") is True or not isinstance(token, str)):
+                continue
+            try:
+                traded = datetime.fromisoformat(row.get("ts"))
+            except (TypeError, ValueError):
+                continue
+            if traded != stamp:
+                continue
+            raw = row.get("price")
+            price = Decimal(raw) if type(raw) in (Decimal, int) else None
+            prices[token] = price if price is not None and price.is_finite() and 0 <= price <= 1 else None
+        return prices
 
 
 DEMO_OPEN = "0x" + "01".zfill(64)

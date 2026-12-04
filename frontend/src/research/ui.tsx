@@ -5,7 +5,7 @@ import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
 import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, Nature, Period, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
-import { describeFredSource } from './macroSources';
+import { describeMacroSource } from './macroSources';
 
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
 export const triggerLabel: Record<Trigger, string> = {
@@ -15,6 +15,7 @@ export const natureLabel: Record<Nature, string> = { official: '官方公告', r
 export const thesisLabel: Record<ThesisStatus, string> = { watch: '跟踪中', supported: '暂获支持', challenged: '受到挑战', invalidated: '已失效' };
 export const sourceLabel: Record<string, string> = {
   demo: '本地样例', alpaca: 'Alpaca', massive: 'Massive', aihot: 'AIHOT', polymarket: 'Polymarket', coinbase: 'Coinbase',
+  yfinance: 'Yahoo Finance', alpha_vantage: 'Alpha Vantage',
   binance: 'Binance', 'binance-futures': 'Binance 合约', okx: 'OKX', none: '未接入', fresh: '可用', stale: '已过期', empty: '暂无数据', unavailable: '暂不可用',
 };
 const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
@@ -168,9 +169,9 @@ export function CalendarList({ releases }: { releases: CalendarRelease[] }) {
 export function SourcesTable({ items }: { items: SourceMeta[] }) {
   return items.length ? <DataTable caption="来源和时效" labels={['来源', '状态', '范围', '数据截止', '最近获取']}>
     {items.map((item, index) => {
-      const fred = describeFredSource(item);
-      return <tr key={`${item.source}-${index}`}><th scope="row">{fred?.name ?? sourceLabel[item.source] ?? item.source}</th>
-        <td>{fred?.status ?? sourceLabel[item.status]}</td><td>{item.venue ?? '—'}</td><td><UtcTime value={item.through} /></td><td><UtcTime value={item.fetchedAt} /></td></tr>;
+      const macro = describeMacroSource(item);
+      return <tr key={`${item.source}-${index}`}><th scope="row">{macro?.name ?? sourceLabel[item.source] ?? item.source}</th>
+        <td>{macro?.status ?? sourceLabel[item.status]}</td><td>{item.venue ?? '—'}</td><td><UtcTime value={item.through} /></td><td><UtcTime value={item.fetchedAt} /></td></tr>;
     })}
   </DataTable> : <p className="research-muted">完成首轮研究后将显示来源状态。</p>;
 }

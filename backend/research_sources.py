@@ -1,6 +1,6 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from ipaddress import ip_address
@@ -16,9 +16,11 @@ import re
 
 import httpx
 from icalendar import Calendar
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, HttpUrl, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, HttpUrl, PrivateAttr, StringConstraints, field_validator
 
+from .market import NEW_YORK
 from .models import SourceMeta, UtcDatetime
+from .vendor_config import vendor_order
 
 
 class MacroPoint(BaseModel):
@@ -66,6 +68,12 @@ class FundamentalFact(BaseModel):
     unit: str
     url: HttpUrl
 
+    _via_gdelt: bool = PrivateAttr(default=False)
+
+    @property
+    def via_gdelt(self) -> bool:
+        return self._via_gdelt
+
 
 class SourceBatch(BaseModel):
     macro: list[MacroSeries] = Field(default_factory=list)
@@ -73,10 +81,24 @@ class SourceBatch(BaseModel):
     calendar: list[CalendarRelease] = Field(default_factory=list)
     statuses: list[SourceMeta] = Field(default_factory=list)
 
+    def macro_status(self, series_id: str) -> SourceMeta | None:
+        sources = (f"fred:{series_id}", f"{GDELT_MACRO_SOURCE}{series_id}")
+        first = None
+        for status in self.statuses:
+            if status.source in sources:
+                if status.status in ("fresh", "stale"):
+                    return status
+                first = first or status
+        return first
+
 
 _FRED_API = "https://api.stlouisfed.org/fred"
 _FRED_WEB = "https://fred.stlouisfed.org"
 _FRED_TIMEZONE = ZoneInfo("America/Chicago")
+_GDELT_API = "https://gdeltcloud.com/api/v2"
+GDELT_MACRO_SOURCE = "gdelt_cloud:macro:"
+GDELT_FILINGS_SOURCE = "gdelt_cloud:filings:"
+_MAX_GDELT_PAGES = 4
 _FRED_SERIES = {
     "CPIAUCSL": ("Consumer Price Index for All Urban Consumers", "Index 1982-1984=100"),
     "UNRATE": ("Unemployment Rate", "Percent"),
@@ -86,6 +108,9 @@ _FRED_SERIES = {
 _CALENDAR_SOURCE = "fred:release-dates"
 _DEFAULT_CIKS = {"XNAS:AAPL": "320193", "XNAS:MU": "723125"}
 _SEC_FORMS = {"10-K", "10-Q", "8-K"}
+_SEC_PERIODIC_FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A")
+_SEC_ACCESSION = re.compile(r"[0-9]{10}-[0-9]{2}-[0-9]{6}")
+_SEC_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
 _SEC_FACT_FIELDS = {
     "RevenueFromContractWithCustomerExcludingAssessedTax": "营业收入",
     "NetIncomeLoss": "净利润",
@@ -172,11 +197,7 @@ def _config_json(raw: str) -> object:
     return None
 
 
-def _sec_companies(user_agent: str, raw_ciks: str) -> tuple[dict[str, list[str]], bool]:
-    if not user_agent:
-        return {}, bool(raw_ciks)
-    if len(user_agent) > 200 or not user_agent.isascii() or not user_agent.isprintable():
-        return {}, True
+def _sec_companies(raw_ciks: str) -> tuple[dict[str, list[str]], bool]:
     configured = _config_json(raw_ciks) if raw_ciks else _DEFAULT_CIKS
     if not isinstance(configured, dict):
         return {}, True
@@ -305,6 +326,26 @@ def _macro_points(body: bytes, as_of: date) -> list[MacroPoint]:
     return [observations[day][1] for day in sorted(observations)]
 
 
+def _gdelt_macro_points(rows: list, as_of: date) -> list[MacroPoint]:
+    observations: dict[date, MacroPoint] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        day = _iso_date(row.get("date"))
+        vintage = _iso_date(row.get("vintage"))
+        value = row.get("value")
+        if day is None or day > as_of or vintage is None or vintage > as_of or type(value) not in (int, float):
+            continue
+        previous = observations.get(day)
+        if previous and previous.vintageDate >= vintage:
+            continue
+        try:
+            observations[day] = MacroPoint(date=day, value=value, vintageDate=vintage)
+        except (ValueError, OverflowError):
+            continue
+    return sorted(observations.values(), key=lambda point: point.date)
+
+
 def _calendar_releases(body: bytes, start: date, end: date) -> list[CalendarRelease]:
     releases: dict[str, CalendarRelease] = {}
     for row in _json_rows(body, "release_dates")[:_MAX_RELEASES]:
@@ -334,6 +375,15 @@ def _newest_documents(documents: list[SourceDocument]) -> list[SourceDocument]:
     return list(unique.values())
 
 
+def _sec_archive(cik: str, accession: str) -> str:
+    return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/"
+
+
+def filing_available_at(day: date) -> datetime:
+    # The filing date has no acceptance time, so the next New York midnight is the availability bound.
+    return datetime.combine(day + timedelta(days=1), time.min, NEW_YORK).astimezone(UTC)
+
+
 def _sec_documents(body: bytes, cik: str, instruments: list[str], now: datetime) -> list[SourceDocument]:
     payload = json.loads(body)
     filings = payload.get("filings") if isinstance(payload, dict) else None
@@ -347,23 +397,48 @@ def _sec_documents(body: bytes, cik: str, instruments: list[str], now: datetime)
     primary = primary if isinstance(primary, list) else []
     publisher = _short_text(payload.get("name"), 120) or "SEC EDGAR"
     source = f"sec:{cik}"
-    archive = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}"
     documents = []
     for index, (form, accession, timestamp) in enumerate(islice(zip(forms, accessions, timestamps), _MAX_SEC_FILINGS)):
         if not isinstance(form, str) or form not in _SEC_FORMS:
             continue
-        if not isinstance(accession, str) or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession):
+        if not isinstance(accession, str) or not _SEC_ACCESSION.fullmatch(accession):
             continue
         published = _published_at(timestamp)
         if published is None or published > now:
             continue
         filename = primary[index] if index < len(primary) else None
-        if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}", filename):
+        if not isinstance(filename, str) or not _SEC_FILENAME.fullmatch(filename):
             filename = f"{accession}-index.html"
         documents.append(SourceDocument(
             id=f"{source}:{accession}", title=f"{publisher} {form}", publisher=publisher,
-            url=HttpUrl(f"{archive}/{accession.replace('-', '')}/{filename}"), publishedAt=published,
+            url=HttpUrl(f"{_sec_archive(cik, accession)}{filename}"), publishedAt=published,
             kind="official", source=source, instruments=instruments,
+        ))
+    return _newest_documents(documents)
+
+
+def _gdelt_documents(rows: list, cik: str, instruments: list[str], cutoff: date) -> list[SourceDocument]:
+    documents = []
+    company = int(cik)
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("cik")) is not int or row["cik"] != company:
+            continue
+        form = row.get("form_type")
+        accession = row.get("accession_no")
+        day = _iso_date(row.get("file_date"))
+        if (not isinstance(form, str) or form not in _SEC_FORMS or day is None or day > cutoff
+                or not isinstance(accession, str) or not _SEC_ACCESSION.fullmatch(accession)):
+            continue
+        publisher = _short_text(row.get("company_name"), 120) or "SEC EDGAR"
+        archive = _sec_archive(cik, accession)
+        original_url = row.get("primary_doc_url")
+        filename = original_url[len(archive):] if isinstance(original_url, str) and original_url.startswith(archive) else ""
+        if not _SEC_FILENAME.fullmatch(filename):
+            filename = f"{accession}-index.html"
+        documents.append(SourceDocument(
+            id=f"sec:{cik}:{accession}", title=f"{publisher} {form}", publisher=publisher,
+            url=HttpUrl(f"{archive}{filename}"), publishedAt=filing_available_at(day),
+            kind="official", source=f"{GDELT_FILINGS_SOURCE}{cik}", instruments=instruments,
         ))
     return _newest_documents(documents)
 
@@ -427,23 +502,54 @@ def _fundamentals(body: bytes, field: str, cik: str, cutoff: date) -> list[Funda
     if not isinstance(rows, list):
         return []
     for item in rows[:20_000]:
-        if not isinstance(item, dict) or item.get("form") not in ("10-K", "10-Q", "10-K/A", "10-Q/A"):
+        if not isinstance(item, dict) or item.get("form") not in _SEC_PERIODIC_FORMS:
             continue
         start, end, filed = (_iso_date(item.get(key)) for key in ("start", "end", "filed"))
         accession = item.get("accn")
         if (end is None or filed is None or not end <= filed <= cutoff or not isinstance(accession, str)
-                or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession)):
+                or not _SEC_ACCESSION.fullmatch(accession)):
             continue
         pair = start, end
         if pair in reported and reported[pair].filed >= filed:
             continue
         try:
-            url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{accession}-index.htm"
+            url = f"{_sec_archive(cik, accession)}{accession}-index.htm"
             reported[pair] = FundamentalFact(field=field, title=_SEC_FACT_FIELDS[field], start=start, end=end, filed=filed,
                                              value=item.get("val"), unit="USD", url=url)
         except ValueError:
             continue
     return sorted(reported.values(), key=lambda item: (item.end, item.filed), reverse=True)[:4]
+
+
+def _gdelt_fundamentals(rows: list, field: str, cik: str, cutoff: date) -> list[FundamentalFact]:
+    reported: dict[date, tuple[date, FundamentalFact | None]] = {}
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("concept") != field or row.get("taxonomy") != "us-gaap"
+                or row.get("unit") != "USD" or row.get("form_type") not in _SEC_PERIODIC_FORMS):
+            continue
+        end = _iso_date(row.get("period_end"))
+        filed = _iso_date(row.get("filed_date"))
+        accession = row.get("accession_no")
+        value = row.get("value")
+        if (end is None or filed is None or not end <= filed <= cutoff or type(value) not in (int, float)
+                or not isinstance(accession, str) or not _SEC_ACCESSION.fullmatch(accession)):
+            continue
+        previous = reported.get(end)
+        if previous and previous[0] > filed:
+            continue
+        try:
+            fact = FundamentalFact(field=field, title=_SEC_FACT_FIELDS[field], start=None, end=end, filed=filed,
+                                   value=value, unit="USD", url=f"{_sec_archive(cik, accession)}{accession}-index.htm")
+        except (ValueError, OverflowError):
+            continue
+        fact._via_gdelt = True
+        if previous and previous[0] == filed:
+            # Without period starts, conflicting same-day values for one end date cannot be disambiguated.
+            if previous[1] is None or previous[1].value != fact.value:
+                reported[end] = (filed, None)
+        else:
+            reported[end] = (filed, fact)
+    return sorted((fact for _, fact in reported.values() if fact is not None), key=lambda item: item.end, reverse=True)[:4]
 
 
 def _ics_releases(body: bytes, feed: _FeedLocation, source: str, now: datetime) -> list[CalendarRelease]:
@@ -489,23 +595,82 @@ class ResearchSources:
     _feeds: list[tuple[str, _Feed]]
     _config_errors: list[str]
     _calendars: list[tuple[str, _FeedLocation]]
+    _gdelt_key: str
+    macro_vendors: tuple[str, ...]
+    filing_vendors: tuple[str, ...]
 
     @classmethod
     def from_env(cls) -> Self:
+        macro_order = vendor_order("RICHMAN_MACRO_VENDORS", ("fred", "gdelt_cloud"))
+        filing_order = vendor_order("RICHMAN_FILINGS_VENDORS", ("sec_edgar", "gdelt_cloud"))
         fred_key = getenv("FRED_API_KEY", "").strip()
         sec_agent = getenv("RICHMAN_SEC_USER_AGENT", "").strip()
-        companies, sec_invalid = _sec_companies(sec_agent, getenv("RICHMAN_SEC_CIKS", "").strip())
+        raw_ciks = getenv("RICHMAN_SEC_CIKS", "").strip()
+        gdelt_key = getenv("GDELT_CLOUD_API_KEY", "").strip()
         feeds, errors = _configured_feeds(getenv("RICHMAN_RESEARCH_RSS", "").strip(), "rss", _Feed, _MAX_RSS_FEEDS)
         calendars, calendar_errors = _configured_feeds(getenv("RICHMAN_RESEARCH_CALENDARS", "").strip(), "calendar", _FeedLocation, 4)
         errors.extend(calendar_errors)
-        if fred_key and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", fred_key):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", fred_key):
+            if "fred" in macro_order or (not macro_order and fred_key):
+                errors.append("fred:config")
             fred_key = ""
-            errors.append("fred:config")
+        use_sec = not filing_order or "sec_edgar" in filing_order
+        sec_invalid = bool(sec_agent) and (len(sec_agent) > 200 or not sec_agent.isascii() or not sec_agent.isprintable())
         if sec_invalid:
+            sec_agent = ""
+        if (use_sec and sec_agent) or "gdelt_cloud" in filing_order:
+            companies, ciks_invalid = _sec_companies(raw_ciks)
+        else:
+            companies, ciks_invalid = {}, bool(raw_ciks) and not filing_order
+        if ciks_invalid or (use_sec and sec_invalid) or ("sec_edgar" in filing_order and not sec_agent):
             errors.append("sec:config")
-        return cls(fred_key, sec_agent, companies, feeds, errors, calendars)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", gdelt_key):
+            gdelt_key = ""
+            if "gdelt_cloud" in macro_order:
+                errors.append(f"{GDELT_MACRO_SOURCE}config")
+            if "gdelt_cloud" in filing_order:
+                errors.append(f"{GDELT_FILINGS_SOURCE}config")
+        macro_credentials = {"fred": fred_key, "gdelt_cloud": gdelt_key}
+        filing_credentials = {"sec_edgar": sec_agent, "gdelt_cloud": gdelt_key}
+        macro_vendors = tuple(vendor for vendor in macro_order or ("fred",) if macro_credentials[vendor])
+        filing_vendors = tuple(vendor for vendor in filing_order or ("sec_edgar",) if companies and filing_credentials[vendor])
+        return cls(fred_key, sec_agent, companies, feeds, errors, calendars, gdelt_key, macro_vendors, filing_vendors)
 
-    def _get_macro(self, client: httpx.Client, series_id: str, as_of: date) -> list[MacroPoint] | None:
+    def _gdelt_rows(
+        self, client: httpx.Client, path: str, params: dict[str, str], *,
+        limit: int = 100, identity: tuple[str, str | int] | None = None,
+    ) -> list | None:
+        def parse(body: bytes) -> tuple[list, str | None]:
+            payload = json.loads(body)
+            if (not isinstance(payload, dict) or payload.get("success") is not True
+                    or not isinstance((data := payload.get("data")), list)):
+                raise ValueError("Invalid GDELT Cloud response")
+            if identity:
+                name, expected = identity
+                actual = payload.get(name)
+                if type(actual) is not type(expected) or actual != expected:
+                    raise ValueError("Unexpected GDELT Cloud record identity")
+            pagination = payload.get("pagination")
+            cursor = pagination.get("next_cursor") if isinstance(pagination, dict) else None
+            return data, cursor if isinstance(cursor, str) and 0 < len(cursor) <= 512 else None
+
+        rows = []
+        cursors = set()
+        params = {**params, "limit": str(limit)}
+        headers = {"Authorization": f"Bearer {self._gdelt_key}"}
+        for _ in range(_MAX_GDELT_PAGES):
+            page = _fetch(client, f"{_GDELT_API}/{path}", parse, params=params, headers=headers)
+            if page is None:
+                return rows or None
+            data, cursor = page
+            rows.extend(islice(data, limit))
+            if cursor is None or cursor in cursors:
+                break
+            cursors.add(cursor)
+            params["cursor"] = cursor
+        return rows
+
+    def _get_fred(self, client: httpx.Client, series_id: str, as_of: date) -> list[MacroPoint] | None:
         cutoff = as_of.isoformat()
         return _fetch(client, f"{_FRED_API}/series/observations", lambda body: _macro_points(body, as_of), params={
             "api_key": self._fred_key, "file_type": "json", "series_id": series_id,
@@ -513,39 +678,60 @@ class ResearchSources:
             "output_type": "1", "sort_order": "desc", "limit": str(_MAX_MACRO_POINTS),
         })
 
+    def _get_macro(
+        self, client: httpx.Client, series_id: str, as_of: date, statuses: list[SourceMeta] | None = None,
+    ) -> list[MacroPoint]:
+        for vendor in self.macro_vendors:
+            if vendor == "fred":
+                source = f"fred:{series_id}"
+                points = self._get_fred(client, series_id, as_of)
+            else:
+                source = f"{GDELT_MACRO_SOURCE}{series_id}"
+                cutoff = as_of.isoformat()
+                rows = self._gdelt_rows(client, "macro/observations", {
+                    "series_id": series_id, "as_of": cutoff, "date_end": cutoff,
+                }, identity=("series_id", series_id))
+                points = _gdelt_macro_points(rows, as_of) if rows is not None else None
+            if statuses is not None:
+                statuses.append(_status(source, points))
+            if points:
+                return points
+        return []
+
     def macro_at(self, series_id: str, as_of: date) -> MacroSeries:
-        """Read the inclusive ALFRED date snapshot. Disabled or failed reads return an empty series."""
+        """Read the inclusive date snapshot. Disabled or failed reads return an empty series."""
         if series_id not in _FRED_SERIES:
             raise ValueError("Unsupported macro series")
         points = None
-        if self._fred_key:
+        if self.macro_vendors:
             with _client() as client:
                 points = self._get_macro(client, series_id, as_of)
         return _series(series_id, points or [])
 
     def fundamentals_at(self, instrument_id: str, as_of: date) -> list[FundamentalFact]:
         cik = next((cik for cik, instruments in self._companies.items() if instrument_id in instruments), None)
-        if not cik:
+        if not cik or not self.filing_vendors:
             return []
-        facts = []
+        company = int(cik)
         with _client() as client:
-            for field in _SEC_FACT_FIELDS:
-                url = f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{field}.json"
-                rows = _fetch(client, url, lambda body: _fundamentals(body, field, cik, as_of),
-                              headers={"User-Agent": self._sec_user_agent})
-                if rows:
-                    facts.extend(rows)
-        return facts
+            for vendor in self.filing_vendors:
+                facts = []
+                for field in _SEC_FACT_FIELDS:
+                    if vendor == "sec_edgar":
+                        url = f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{field}.json"
+                        rows = _fetch(client, url, lambda body: _fundamentals(body, field, cik, as_of),
+                                      headers={"User-Agent": self._sec_user_agent})
+                    else:
+                        data = self._gdelt_rows(client, f"filings/{company}/facts", {"concept": field, "taxonomy": "us-gaap"},
+                                                limit=500, identity=("cik", company))
+                        rows = _gdelt_fundamentals(data, field, cik, as_of) if data else None
+                    if rows:
+                        facts.extend(rows)
+                if facts:
+                    return facts
+        return []
 
-    def _collect_fred(self, client: httpx.Client, batch: SourceBatch, today: date) -> None:
-        # A vintage is day-granular, so only completed FRED calendar days are safe for an instant cutoff.
-        as_of = today - timedelta(days=1)
-        for series_id in _FRED_SERIES:
-            points = self._get_macro(client, series_id, as_of)
-            batch.statuses.append(_status(f"fred:{series_id}", points))
-            if points:
-                batch.macro.append(_series(series_id, points))
-
+    def _collect_fred_calendar(self, client: httpx.Client, batch: SourceBatch, today: date) -> None:
         end = today + timedelta(days=30)
         releases = _fetch(
             client, f"{_FRED_API}/releases/dates", lambda body: _calendar_releases(body, today, end), params={
@@ -558,22 +744,45 @@ class ResearchSources:
         if releases:
             batch.calendar.extend(releases)
 
+    def _collect_filings(self, client: httpx.Client, batch: SourceBatch, now: datetime) -> None:
+        cutoff = now.astimezone(NEW_YORK).date() - timedelta(days=1)
+        for cik, instruments in self._companies.items():
+            for vendor in self.filing_vendors:
+                if vendor == "sec_edgar":
+                    source = f"sec:{cik}"
+                    documents = _fetch(
+                        client, f"https://data.sec.gov/submissions/CIK{cik}.json",
+                        lambda body: _sec_documents(body, cik, instruments, now),
+                        headers={"User-Agent": self._sec_user_agent},
+                    )
+                else:
+                    source = f"{GDELT_FILINGS_SOURCE}{cik}"
+                    rows = self._gdelt_rows(client, "filings", {
+                        "cik": str(int(cik)), "form_type": "10-K,10-Q,8-K", "date_end": cutoff.isoformat(),
+                        "sort": "recent",
+                    }, limit=25)
+                    documents = _gdelt_documents(rows, cik, instruments, cutoff) if rows is not None else None
+                _record_documents(batch, source, documents)
+                if documents:
+                    break
+
     def collect(self, now: datetime) -> SourceBatch:
         """Collect bounded official and configured sources, treating a naive cutoff as UTC."""
         batch = SourceBatch(statuses=[_status(source, None) for source in self._config_errors])
-        if not (self._fred_key or self._companies or self._feeds or self._calendars):
+        if not (self.macro_vendors or self.filing_vendors or self._feeds or self._calendars):
             return batch
         now = now.replace(tzinfo=UTC) if now.utcoffset() is None else now.astimezone(UTC)
         with _client() as client:
-            if self._fred_key:
-                self._collect_fred(client, batch, now.astimezone(_FRED_TIMEZONE).date())
-            for cik, instruments in self._companies.items():
-                documents = _fetch(
-                    client, f"https://data.sec.gov/submissions/CIK{cik}.json",
-                    lambda body: _sec_documents(body, cik, instruments, now),
-                    headers={"User-Agent": self._sec_user_agent},
-                )
-                _record_documents(batch, f"sec:{cik}", documents)
+            today = now.astimezone(_FRED_TIMEZONE).date()
+            # Only completed FRED calendar days are safe for a day-granular vintage at an instant cutoff.
+            as_of = today - timedelta(days=1)
+            for series_id in _FRED_SERIES:
+                if points := self._get_macro(client, series_id, as_of, batch.statuses):
+                    batch.macro.append(_series(series_id, points))
+            if "fred" in self.macro_vendors:
+                self._collect_fred_calendar(client, batch, today)
+            if self.filing_vendors:
+                self._collect_filings(client, batch, now)
             for source, feed in self._feeds:
                 documents = _fetch(client, str(feed.url), lambda body: _feed_documents(body, feed, source, now))
                 _record_documents(batch, source, documents)

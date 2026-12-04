@@ -11,3 +11,4 @@ polymarket-client==0.20.1
 pydantic==2.12.5
 urllib3>=2,<3
 uvicorn==0.40.0
+yfinance==1.7.0

@@ -15,7 +15,7 @@ from .research_models import (
     Analogue, Change, Claim, EvidenceItem, FinancialEvent, HypothesisReview, MarketMark, Nature, Reading, Relationship,
     ResearchPeriod, Signal, StoredFinancialEvent, Thesis, ThesisReview,
 )
-from .research_sources import MacroPoint, MacroSeries, SourceBatch
+from .research_sources import GDELT_FILINGS_SOURCE, GDELT_MACRO_SOURCE, MacroPoint, MacroSeries, SourceBatch, filing_available_at
 
 
 INDEX_ID = "XNAS:QQQ"
@@ -73,6 +73,12 @@ def _news_evidence(overview: Overview, now: datetime) -> list[EvidenceItem]:
     ) for article in overview.news if article.publishedAt <= now]
 
 
+def news_available_at(item: EvidenceItem) -> datetime | None:
+    if item.eventDate is not None and item.source.startswith(GDELT_FILINGS_SOURCE):
+        return filing_available_at(item.eventDate)
+    return item.publishedAt
+
+
 def collect_news(snapshots: dict[str, Overview], batch: SourceBatch, now: datetime) -> list[EvidenceItem]:
     news = {}
     for overview in snapshots.values():
@@ -84,14 +90,22 @@ def collect_news(snapshots: dict[str, Overview], batch: SourceBatch, now: dateti
     for document in batch.documents:
         if document.publishedAt > now:
             continue
-        doc_id = key("article", _canonical_url(str(document.url)), document.publishedAt, document.title, False)
+        day = None
+        detail = document.publisher
+        if document.source.startswith(GDELT_FILINGS_SOURCE):
+            doc_id = key("filing", document.id)
+            day = document.publishedAt.astimezone(NEW_YORK).date() - timedelta(days=1)
+            detail += " · 仅有申报日期，按纽约时间次日零点计入研究。"
+        else:
+            doc_id = key("article", _canonical_url(str(document.url)), document.publishedAt, document.title, False)
         previous = news.get(doc_id)
         news[doc_id] = EvidenceItem(
             id=doc_id, kind="news", title=document.title, source=document.source, url=str(document.url),
-            publishedAt=document.publishedAt, observedAt=now, nature=document.kind, detail=document.publisher,
+            eventDate=day, publishedAt=document.publishedAt if day is None else None,
+            observedAt=now, nature=document.kind, detail=detail,
             instruments=sorted(set(document.instruments + (previous.instruments if previous else []))),
         )
-    return sorted(news.values(), key=lambda article: article.publishedAt or now, reverse=True)
+    return sorted(news.values(), key=lambda article: news_available_at(article) or now, reverse=True)
 
 
 def _title_key(title: str) -> str:
@@ -105,12 +119,12 @@ def event_groups(
     cache = {event.id: event for event in existing}
     owners = {item.id: event.id for event in existing for item in event.evidence}
     earliest = {
-        event.id: event.firstPublishedAt or min((item.publishedAt for item in event.evidence if item.publishedAt is not None),
+        event.id: event.firstPublishedAt or min((at for item in event.evidence if (at := news_available_at(item)) is not None),
                                                default=event.publishedAt)
         for event in existing
     }
     for article in news:
-        published = article.publishedAt
+        published = news_available_at(article)
         if published is None:
             continue
         title = _title_key(article.title)
@@ -232,25 +246,26 @@ def intraday_marks(
     return marks, evidence
 
 
-def macro_evidence(series: MacroSeries, point: MacroPoint, observed_at: datetime | None) -> EvidenceItem:
+def macro_evidence(series: MacroSeries, point: MacroPoint, observed_at: datetime | None, source: str) -> EvidenceItem:
+    identity = ("macro", series.id, point.date, point.vintageDate, point.value)
+    gdelt = source.startswith(GDELT_MACRO_SOURCE)
     return EvidenceItem(
-        id=key("macro", series.id, point.date, point.vintageDate, point.value), kind="macro",
-        title=MACRO_NAMES.get(series.id, series.title), source=f"fred:{series.id}", eventDate=point.date,
+        id=key(*identity, source) if gdelt else key(*identity), kind="macro",
+        title=MACRO_NAMES.get(series.id, series.title), source=source, eventDate=point.date,
         observedAt=observed_at, url=str(series.url), value=point.value, unit="%" if series.unit == "Percent" else "指数点",
-        detail=f"ALFRED 查询版本 {point.vintageDate.isoformat()}。",
+        detail=f"GDELT Cloud 版本 {point.vintageDate.isoformat()}。" if gdelt else f"ALFRED 查询版本 {point.vintageDate.isoformat()}。",
     )
 
 
 def macro_marks(batch: SourceBatch, now: datetime) -> tuple[list[MarketMark], list[EvidenceItem]]:
     marks, evidence = [], []
-    statuses = {status.source: status for status in batch.statuses}
     for series in batch.macro:
         if not series.observations:
             continue
         newest = series.observations[-1]
         movement = newest.value - series.observations[-2].value if len(series.observations) > 1 else None
-        state = statuses.get(f"fred:{series.id}")
-        item = macro_evidence(series, newest, state.fetchedAt if state else now)
+        state = batch.macro_status(series.id)
+        item = macro_evidence(series, newest, state.fetchedAt if state else now, state.source if state else f"fred:{series.id}")
         evidence.append(item)
         marks.append(MarketMark(id=series.id, name=item.title, category="macro", value=newest.value, unit=item.unit,
                                 move=movement, moveUnit="pp" if item.unit == "%" else "points", date=newest.date,

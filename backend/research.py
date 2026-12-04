@@ -10,11 +10,13 @@ from pathlib import Path
 from exchange_calendars import get_calendar
 from fastapi.concurrency import run_in_threadpool
 
+from .crypto import CRYPTO_VENDORS, SOURCE_ORDER
 from .market import NEW_YORK, IntradayPrice
+from .market_vendors import EQUITY_VENDORS, NEWS_VENDORS
 from .models import Instrument, Overview, SourceMeta
 from .notifications import notifier_from_env
-from .polymarket import PredictionDetail, PredictionMarkets
-from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
+from .polymarket import PREDICTION_VENDORS, PredictionDetail, PredictionMarkets
+from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
 from .research_analysis import (
     BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, assets_for, collect_news, compare, event_groups, find_signals,
     intraday_marks, key, macro_marks, price_marks, probability_mark, relationships, review_theses, rule_reading,
@@ -28,8 +30,9 @@ from .research_models import (
     RunRecord, Signal, SourceSettings, ToolFinding, WorkspaceResult,
 )
 from .research_query import research_tools
-from .research_sources import ResearchSources, SourceBatch
+from .research_sources import ResearchSources, SourceBatch, _FRED_TIMEZONE
 from .research_store import ResearchConflict, ResearchStore
+from .vendor_config import vendor_order
 
 
 LOGGER = logging.getLogger("uvicorn.error.richman.research")
@@ -61,11 +64,16 @@ def next_run(task: MonitorDraft, now: datetime) -> datetime:
 def _with_fallback(batch: SourceBatch, prior: SourceBatch, now: datetime) -> SourceBatch:
     failed = {status.source for status in batch.statuses if status.status == "unavailable"}
     recovered = set()
+    present = {series.id for series in batch.macro}
+    today = now.astimezone(_FRED_TIMEZONE).date()
     for series in prior.macro:
-        source = f"fred:{series.id}"
-        if source in failed:
+        status = prior.macro_status(series.id)
+        source = status.source if status else f"fred:{series.id}"
+        if (series.id not in present and source in failed
+                and all(point.date < today and point.vintageDate < today for point in series.observations)):
             recovered.add(source)
             batch.macro.append(series)
+            present.add(series.id)
     for event in prior.calendar:
         if event.source in failed and event.date >= now.astimezone(NEW_YORK).date():
             recovered.add(event.source)
@@ -103,12 +111,30 @@ class ResearchEngine:
             self.assets = list(instruments)[:6]
 
     def settings(self) -> SourceSettings:
+        equity = vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
+        crypto = vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
+        news = vendor_order("RICHMAN_NEWS_VENDORS", NEWS_VENDORS)
+        prediction = vendor_order("RICHMAN_PREDICTION_VENDORS", PREDICTION_VENDORS)
+        exchanges = (*SOURCE_ORDER["USD"], *SOURCE_ORDER["USDT"])
+        if not crypto:
+            crypto = vendor_order("RICHMAN_CRYPTO_SOURCES", exchanges)
+        market_vendors = set(equity).union(crypto, news)
+        skewtape = "skewtape" in prediction and bool(getenv("SKEWTAPE_API_KEY", "").strip())
         channels = {
-            "Alpaca": bool(getenv("APCA_API_KEY_ID") and getenv("APCA_API_SECRET_KEY")), "Massive": bool(getenv("MASSIVE_API_KEY")),
-            "交易所现货": bool(getenv("RICHMAN_CRYPTO_SOURCES")), "Polymarket": getenv("RICHMAN_POLYMARKET_MODE") == "live",
-            "AIHOT": bool(getenv("RICHMAN_AIHOT_URL") and getenv("RICHMAN_AIHOT_QUERIES")), "FRED / ALFRED": bool(getenv("FRED_API_KEY")),
-            "SEC EDGAR": bool(getenv("RICHMAN_SEC_USER_AGENT")), "RSS / Atom": bool(getenv("RICHMAN_RESEARCH_RSS")),
-            "Binance USDⓈ-M 衍生品": self.use_derivatives, "官方发布日历": bool(getenv("RICHMAN_RESEARCH_CALENDARS")),
+            "Yahoo Finance": "yfinance" in market_vendors,
+            "Alpha Vantage": "alpha_vantage" in market_vendors and bool(getenv("ALPHA_VANTAGE_API_KEY", "").strip()),
+            "Alpaca": (not equity or "alpaca" in equity) and bool(getenv("APCA_API_KEY_ID") and getenv("APCA_API_SECRET_KEY")),
+            "Massive": (not equity or not news or "massive" in market_vendors) and bool(getenv("MASSIVE_API_KEY")),
+            "交易所现货": any(name in crypto for name in ("coinbase", "binance", "okx", "massive")),
+            "Polymarket": "polymarket" in prediction or (not prediction and getenv("RICHMAN_POLYMARKET_MODE") == "live"),
+            "Skewtape": skewtape,
+            "AIHOT": (not news or "aihot" in news) and bool(getenv("RICHMAN_AIHOT_URL") and getenv("RICHMAN_AIHOT_QUERIES")),
+            "FRED / ALFRED": "fred" in self.sources.macro_vendors,
+            "SEC EDGAR": "sec_edgar" in self.sources.filing_vendors,
+            "GDELT Cloud（宏观）": "gdelt_cloud" in self.sources.macro_vendors,
+            "GDELT Cloud（财报）": "gdelt_cloud" in self.sources.filing_vendors,
+            "RSS / Atom": bool(getenv("RICHMAN_RESEARCH_RSS")), "Binance USDⓈ-M 衍生品": self.use_derivatives,
+            "官方发布日历": bool(getenv("RICHMAN_RESEARCH_CALENDARS")),
         }
         latest = self.store.latest()
         return SourceSettings(automatic=self.automatic, localModel=self.local_model.name if self.local_model else None,
@@ -274,8 +300,8 @@ class ResearchEngine:
         now = self.now()
         batch = _with_fallback(fresh_sources, old_batch, now)
         extras = await derivatives(now) if self.use_derivatives else ([], [])
-        arb = (await complete_set_signal(markets.source, probability[2], self.now)
-               if probability and isinstance(markets.source, PublicPolymarket) else None)
+        official = probability[2]._official_source if probability else None
+        arb = await complete_set_signal(official, probability[2], self.now) if official is not None and probability else None
         return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch, probability, quote_previous, extras, arb)
 
     async def _publish(
@@ -354,7 +380,7 @@ class ResearchEngine:
         limits = ["美股日线在实际收盘满 20 分钟后更新。盘中报告有可用的 Alpaca 延迟分钟线时同时显示，相关性和历史对照仍以完整日线计算。",
                   "跨市场比较使用共同交易日期，各市场收盘时点不同。相似日期按同方向及涨跌幅接近程度匹配，因果关系待验证。"]
         if not batch.macro:
-            limits.append("宏观观测暂缺。配置 FRED 后可核对利率、美元、通胀和就业数据。")
+            limits.append("宏观观测暂缺。可配置宏观数据来源以核对利率、美元、通胀和就业数据。")
         if any(mark.source == "demo" for mark in marks) or any(item.source == "demo" for item in evidence):
             limits.append("部分来源是本地合成样例。仅使用同类来源比较样例与样例、真实行情与真实行情。")
         if probability:
@@ -442,7 +468,8 @@ class ResearchEngine:
                 facts = await run_in_threadpool(self.sources.fundamentals_at, asset, as_of)
                 for fact in {item.field: item for item in reversed(facts)}.values():
                     period = f"{fact.start} 至 {fact.end}" if fact.start else str(fact.end)
-                    tools.append(ToolFinding(title=f"{asset} · {fact.title}", text=f"{period}，{fact.value:,.0f} {fact.unit}，申报日 {fact.filed}。",
+                    vendor = "经 GDELT Cloud 取得。" if fact.via_gdelt else ""
+                    tools.append(ToolFinding(title=f"{asset} · {fact.title}", text=f"{period}，{fact.value:,.0f} {fact.unit}，申报日 {fact.filed}。{vendor}",
                                              url=str(fact.url)))
         tool_refs = list(dict.fromkeys(ref for item in tools for ref in item.evidenceIds))
         known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, tool_refs) if item.id not in known})

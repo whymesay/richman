@@ -12,7 +12,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from .models import Overview
-from .research_analysis import EVENT_WINDOW, macro_evidence
+from .research_analysis import EVENT_WINDOW, macro_evidence, news_available_at
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, ReportSummary,
@@ -83,9 +83,9 @@ def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
 
 def _archive_macro(db: sqlite3.Connection, batch: SourceBatch, at: datetime) -> None:
     observed = _iso(at)
-    statuses = {status.source: status.status for status in batch.statuses}
     for series in batch.macro:
-        if statuses.get(f"fred:{series.id}", "fresh") != "fresh":
+        status = batch.macro_status(series.id)
+        if status and status.status != "fresh":
             continue
         # 每个观察期内的 observed 唯一。SQLite 取 MAX 所在行的 value。
         known = {period: value for period, value, _ in db.execute("""
@@ -97,7 +97,7 @@ def _archive_macro(db: sqlite3.Connection, batch: SourceBatch, at: datetime) -> 
                 continue
             evidence_id = None
             if known:
-                item = macro_evidence(series, point, at)
+                item = macro_evidence(series, point, at, status.source if status else f"fred:{series.id}")
                 evidence_id = item.id
                 db.execute("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)", (item.id, item.model_dump_json()))
             db.execute("INSERT OR IGNORE INTO macro_vintage VALUES (?, ?, ?, ?, ?)",
@@ -316,7 +316,7 @@ class ResearchStore:
             return _rows(db.execute(f"SELECT data FROM research_evidence WHERE id IN ({placeholders})", ids), EvidenceItem)
 
     def event_candidates(self, news: list[EvidenceItem], archived: list[EvidenceItem]) -> list[StoredFinancialEvent]:
-        published = [item.publishedAt for item in news if item.publishedAt is not None]
+        published = [at for item in news if (at := news_available_at(item)) is not None]
         if not published:
             return []
         start, end = _iso(min(published) - EVENT_WINDOW), _iso(max(published) + EVENT_WINDOW)

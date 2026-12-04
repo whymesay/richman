@@ -507,7 +507,7 @@ def event_study(
     return EventStudy(instrumentId=overview.instrument.id, source=overview.marketMeta.source, horizon=horizon,
                       sampleCount=len(samples), meanReturnRatio=_mean(sample.returnRatio for sample in samples),
                       samples=sorted(samples, key=lambda item: item.availableAt, reverse=True), limitations=[
-                          "宏观样本使用本地报告首次捕获的 ALFRED 观测更新，再从首个完整交易日收盘开始观察。"
+                          "宏观样本使用本地报告首次捕获的宏观观测更新，再从首个完整交易日收盘开始观察。"
                           if macro else "新闻样本使用原始发布时间和本地实际采集时间中的较晚者，再从首个完整交易日收盘开始观察。",
                           "使用可获得且连续的历史日线。事件窗口可能重叠，缺少完整样本时不报告平均值。",
                       ])

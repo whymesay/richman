@@ -6,7 +6,7 @@ import { stockPath } from '../stocks/contract';
 import type { loadLab, loadPortfolio } from './api';
 import { readResearch, writeResearch } from './api';
 import type { Backtest, EventStudy, Metrics, Position, PredictionDraft, PredictionRecord, Settings } from './contract';
-import { fredProvider, getFredStatus, macroSeries } from './macroSources';
+import { getMacroSource, hasMacroProvider, macroSeries } from './macroSources';
 import {
   CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, PageHeading, Panel, UseChosenEvidence,
   formatNumber, labelSymbol, ratio, sourceLabel, useResearchAction,
@@ -20,10 +20,9 @@ interface MacroReplaySource {
 }
 
 function macroReplaySourceNote({ series, settings }: MacroReplaySource) {
-  if (!settings) return '无法读取 FRED / ALFRED 来源状态。';
-  if (!settings.configured.includes(fredProvider)) return 'FRED / ALFRED 未配置。添加 FRED_API_KEY 后可采集宏观观测。';
-  if (getFredStatus(settings.statuses, 'config') === 'unavailable') return '最近一次研究发现 FRED API Key 格式无效。';
-  switch (getFredStatus(settings.statuses, series)) {
+  if (!settings) return '无法读取宏观数据源状态。';
+  if (!hasMacroProvider(settings.configured)) return '尚未启用宏观数据源。';
+  switch (getMacroSource(settings.statuses, series)?.status) {
     case 'fresh': return null;
     case 'stale': return '所选指标最近一次采集失败，沿用归档观测。';
     case 'empty': return '最近一次研究中，所选指标暂无数据。';
@@ -137,7 +136,7 @@ export function LabPage() {
           setEventReplay(null);
         }}>
           <option value="price">连续同向价格规则</option><option value="event">本地归档新闻事件</option>
-          <option value="macro">ALFRED 宏观观测更新</option></select></label>
+          <option value="macro">归档宏观观测更新</option></select></label>
           <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
           <div className="research-fields">
             {replayMode === 'event' && <label className="research-field"><span>事件关键词（可选）</span><input name="q" maxLength={120} /></label>}

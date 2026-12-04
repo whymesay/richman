@@ -8,7 +8,7 @@ import { readResearch, writeResearch } from './api';
 import type {
   Evidence, Hypothesis, MacroSeries, Monitor, MonitorDraft, Period, Report, Stance, Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
-import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
+import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel } from './macroSources';
 import {
   CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel, PageHeading,
   Panel, SourcesTable, ThesisReviewDetails, formatNumber, natureLabel, periodLabel, thesisLabel, triggerLabel, useResearchAction,
@@ -224,20 +224,20 @@ export function MacroPage() {
   const [vintage, setVintage] = useState<MacroSeries | null>(null);
   const [vintageDate, setVintageDate] = useState('');
   const task = useResearchAction();
-  const configured = settings?.configured.includes(fredProvider);
-  const invalidConfig = getFredStatus(source.statuses, 'config') === 'unavailable';
+  const configured = settings && hasMacroProvider(settings.configured);
+  const invalidConfig = getMacroSource(source.statuses, 'config')?.status === 'unavailable';
   const observations = new Map(source.macro.map((series) => [series.id, series]));
-  const seriesIds = new Set([...Object.keys(macroSeries).filter((id) => getFredStatus(source.statuses, id)), ...observations.keys()]);
+  const seriesIds = new Set([...Object.keys(macroSeries).filter((id) => getMacroSource(source.statuses, id)), ...observations.keys()]);
 
   return <><PageHeading title="宏观经济" />
     <div className="research-grid">
       <Panel title="最新宏观观测" action={<Link className="text-link" to="/sources">来源设置</Link>}>
-        {configured === false && <p className="research-note">FRED / ALFRED 未配置。在服务端设置 <code>FRED_API_KEY</code> 并重启后可开始采集。</p>}
-        {invalidConfig && <p className="research-note">最近一次研究发现 FRED API Key 格式无效。</p>}
+        {configured === false && <p className="research-note">尚未启用宏观数据源。可在来源设置中查看当前配置。</p>}
+        {invalidConfig && <p className="research-note">最近一次研究发现宏观数据源的凭据缺失或无效。</p>}
         {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测">
           {[...seriesIds].map((id) => {
             const series = observations.get(id);
-            const status = getFredStatus(source.statuses, id);
+            const status = getMacroSource(source.statuses, id)?.status;
             const last = series?.observations.at(-1);
             const label = macroSeries[id] ?? series?.title ?? id;
             return <tr key={id}>
@@ -263,7 +263,7 @@ export function MacroPage() {
         });
       }}><label className="research-field"><span>宏观序列</span><select name="series">{Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
         <label className="research-field"><span>截至日期</span><input name="asOf" type="date" max={new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)} required /></label>
-        <div><button className="research-primary" type="submit" disabled={task.busy}>查询 ALFRED</button></div>
+        <div><button className="research-primary" type="submit" disabled={task.busy}>查询历史版本</button></div>
       </form><Feedback {...task} />
         {vintage && <div className="research-subsection"><h3>截至 {vintageDate} 可用的观测</h3>
           {vintage.observations.length ? <DataTable labels={['观测日期', '数值', '查询版本']} caption="宏观历史版本">
@@ -308,7 +308,7 @@ export function SourcesPage() {
   const settings = useLoaderData<typeof loadSettings>();
   const configured = settings.configured.includes(fredProvider);
   const otherSources = settings.configured.filter((name) => name !== fredProvider);
-  return <><PageHeading title="数据源管理" description="凭据由服务端环境配置。" />
+  return <><PageHeading title="数据源管理" description="供应商顺序和凭据由服务端环境配置。" />
     <div className="research-stack"><Panel title="当前数据源配置">
       <dl className="research-facts research-source-config">
         <div><dt>{fredProvider}</dt><dd>{configured ? '已配置' : <>未配置。在服务端设置 <code>FRED_API_KEY</code> 并重启后可开始采集。</>}</dd></div>

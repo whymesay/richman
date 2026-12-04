@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from os import environ
 from unittest import TestCase
 from unittest.mock import patch
@@ -7,16 +7,28 @@ import json
 
 import httpx
 
-from backend.research_sources import ResearchSources
+from backend.research import _with_fallback
+from backend.research_analysis import collect_news, event_groups, key, macro_marks
+from backend.research_sources import ResearchSources, SourceBatch
+from backend.research_store import ResearchStore, _archive_macro
 
 
 NOW = datetime(2024, 3, 1, 2, tzinfo=UTC)
 FRED_KEY = "private-fred-key"
 SEC_AGENT = "Richman Research contact@example.com"
+GDELT_KEY = "private-gdelt-key"
+FACT_FIELDS = (
+    "RevenueFromContractWithCustomerExcludingAssessedTax", "NetIncomeLoss",
+    "InventoryNet", "PaymentsToAcquirePropertyPlantAndEquipment",
+)
 
 
 def observation(day, value, *, start="2024-02-15", end="9999-12-31"):
     return {"date": day, "value": value, "realtime_start": start, "realtime_end": end}
+
+
+def gdelt(data, *, next_cursor=None, **identity):
+    return httpx.Response(200, json={"success": True, "data": data, "pagination": {"next_cursor": next_cursor}, **identity})
 
 
 def rss_item(title, link, published="Thu, 29 Feb 2024 18:30:00 -0500"):
@@ -187,6 +199,8 @@ class ResearchSourcesTest(TestCase):
             ("sec:0000320193", "fresh", newest.publishedAt), ("sec:0000723125", "unavailable", None),
         ])
         self.assertNotIn(SEC_AGENT, batch.model_dump_json())
+        article = next(item for item in collect_news({}, batch, NOW) if item.title == quarter.title)
+        self.assertEqual(article.id, key("article", str(quarter.url), quarter.publishedAt, quarter.title, False))
 
     def test_feeds_keep_original_links_and_valid_entries_after_parse_failures(self):
         def upstream(request):
@@ -305,3 +319,231 @@ class ResearchSourcesTest(TestCase):
             ("sec:0000320193", "empty"), ("sec:0000723125", "empty"),
         ])
         self.assertEqual(len(self.requests), 2)
+
+    def test_explicit_config_is_validated_and_missing_credentials_are_skipped(self):
+        for variable in ("RICHMAN_MACRO_VENDORS", "RICHMAN_FILINGS_VENDORS"):
+            with self.subTest(variable=variable), self.assertRaisesRegex(ValueError, f"^{variable} accepts "):
+                self.sources(**{variable: f"gdelt_cloud,{GDELT_KEY}"})
+        self.assertEqual(self.sources(GDELT_CLOUD_API_KEY=GDELT_KEY).collect(NOW).statuses, [])
+        sources = self.sources(RICHMAN_MACRO_VENDORS="fred,gdelt_cloud", RICHMAN_FILINGS_VENDORS="sec_edgar,gdelt_cloud")
+        batch = sources.collect(NOW)
+        self.assertEqual({status.source for status in batch.statuses}, {
+            "fred:config", "gdelt_cloud:macro:config", "sec:config", "gdelt_cloud:filings:config",
+        })
+        self.assertTrue(all(status.status == "unavailable" for status in batch.statuses))
+        self.assertEqual(sources.fundamentals_at("XNAS:AAPL", NOW.date()), [])
+        self.client.assert_not_called()
+
+    def test_collect_uses_independent_vendor_orders_and_keeps_macroeconomic_calendar(self):
+        def upstream(request):
+            query = request.url.params
+            if request.url.host == "api.stlouisfed.org":
+                self.assertNotIn("Authorization", request.headers)
+                if request.url.path == "/fred/releases/dates":
+                    return httpx.Response(200, json={"release_dates": [
+                        {"release_id": 50, "release_name": "Employment Situation", "date": "2024-03-08"},
+                    ]})
+                if query["series_id"] == "UNRATE":
+                    raise httpx.ReadTimeout("upstream timeout", request=request)
+                rows = [observation("2024-01-01", "301")] if query["series_id"] == "CPIAUCSL" else []
+                return httpx.Response(200, json={"observations": rows})
+            if request.url.host == "data.sec.gov":
+                self.assertEqual(request.headers["User-Agent"], SEC_AGENT)
+                self.assertNotIn("Authorization", request.headers)
+                return httpx.Response(200, json={"name": "Apple", "filings": {"recent": {
+                    "form": ["8-K"], "accessionNumber": ["0000320193-24-000001"],
+                    "acceptanceDateTime": ["2024-02-29T22:00:00Z"], "primaryDocument": ["apple.htm"],
+                }}})
+            self.assertEqual(request.url.host, "gdeltcloud.com")
+            self.assertEqual(request.headers["Authorization"], f"Bearer {GDELT_KEY}")
+            self.assertNotIn(GDELT_KEY, str(request.url))
+            if request.url.path == "/api/v2/filings":
+                rows = [{"cik": 723125, "company_name": "Micron", "form_type": "10-Q", "file_date": "2024-02-27",
+                         "accession_no": "0000723125-24-000001"}] if query["cik"] == "723125" else []
+                return gdelt(rows)
+            self.assertEqual(request.url.path, "/api/v2/macro/observations")
+            self.assertEqual(query["as_of"], "2024-02-28")
+            self.assertEqual(query["date_end"], "2024-02-28")
+            if query["series_id"] == "DTWEXBGS":
+                return httpx.Response(403, text=GDELT_KEY)
+            if query["series_id"] == "UNRATE":
+                return gdelt([{"date": "2024-01-01", "value": 4.1, "vintage": "2024-02-02"}], series_id="UNRATE")
+            return gdelt([], series_id="DGS10")
+
+        self.upstream = upstream
+        batch = self.sources(
+            RICHMAN_MACRO_VENDORS=" FRED , Gdelt_Cloud, fred ", RICHMAN_FILINGS_VENDORS="gdelt_cloud,sec_edgar",
+            FRED_API_KEY=FRED_KEY, RICHMAN_SEC_USER_AGENT=SEC_AGENT, GDELT_CLOUD_API_KEY=GDELT_KEY,
+        ).collect(NOW)
+        self.assertEqual([(request.url.host, request.url.params.get("series_id") or request.url.params.get("cik") or request.url.path)
+                          for request in self.requests], [
+            ("api.stlouisfed.org", "CPIAUCSL"), ("api.stlouisfed.org", "UNRATE"), ("gdeltcloud.com", "UNRATE"),
+            ("api.stlouisfed.org", "DGS10"), ("gdeltcloud.com", "DGS10"),
+            ("api.stlouisfed.org", "DTWEXBGS"), ("gdeltcloud.com", "DTWEXBGS"), ("api.stlouisfed.org", "/fred/releases/dates"),
+            ("gdeltcloud.com", "320193"), ("data.sec.gov", "/submissions/CIK0000320193.json"), ("gdeltcloud.com", "723125"),
+        ])
+        marks, evidence = macro_marks(batch, NOW)
+        self.assertEqual([(mark.id, mark.source, mark.status) for mark in marks], [
+            ("CPIAUCSL", "fred:CPIAUCSL", "fresh"), ("UNRATE", "gdelt_cloud:macro:UNRATE", "fresh"),
+        ])
+        self.assertEqual([item.source for item in evidence], ["fred:CPIAUCSL", "gdelt_cloud:macro:UNRATE"])
+        self.assertEqual([item.source for item in batch.calendar], ["fred:release-dates"])
+        self.assertEqual([(item.id, item.source) for item in batch.documents], [
+            ("sec:0000320193:0000320193-24-000001", "sec:0000320193"),
+            ("sec:0000723125:0000723125-24-000001", "gdelt_cloud:filings:0000723125"),
+        ])
+        for credential in (FRED_KEY, SEC_AGENT, GDELT_KEY):
+            self.assertNotIn(credential, batch.model_dump_json())
+
+    def test_gdelt_macro_snapshot_validates_vintages_and_bounds_cursor_walk(self):
+        def upstream(request):
+            self.assertEqual((request.url.host, request.url.path), ("gdeltcloud.com", "/api/v2/macro/observations"))
+            query = request.url.params
+            self.assertEqual((query["series_id"], query["as_of"], query["date_end"], query["limit"]),
+                             ("DGS10", "2024-02-29", "2024-02-29", "100"))
+            cursor = int(query.get("cursor", "0"))
+            rows = {
+                0: [{"date": "2024-02-28", "value": 3.3, "vintage": "2024-02-28"},
+                    {"date": "2024-02-28", "value": 9.9, "vintage": "2024-03-01"},
+                    {"date": "2024-03-01", "value": 9.9, "vintage": "2024-02-29"}],
+                1: [{"date": "2024-02-28", "value": 3.4, "vintage": "2024-02-29"},
+                    {"date": "2024-02-27", "value": 3.1, "vintage": "2024-02-28"}],
+                2: [{"date": "2024-02-26", "value": True, "vintage": "2024-02-28"},
+                    {"date": "2024-02-25", "value": 3.2, "vintage": "latest"}],
+                3: [{"date": "2024-02-24", "value": "NaN", "vintage": "2024-02-28"}],
+            }
+            return gdelt(rows[cursor], next_cursor=str(cursor + 1), series_id="DGS10")
+
+        self.upstream = upstream
+        series = self.sources(RICHMAN_MACRO_VENDORS="gdelt_cloud,fred", FRED_API_KEY=FRED_KEY,
+                              GDELT_CLOUD_API_KEY=GDELT_KEY).macro_at("DGS10", date(2024, 2, 29))
+        self.assertEqual([request.url.params.get("cursor") for request in self.requests], [None, "1", "2", "3"])
+        self.assertEqual([(row.date, row.value, row.vintageDate) for row in series.observations], [
+            (date(2024, 2, 27), 3.1, date(2024, 2, 28)), (date(2024, 2, 28), 3.4, date(2024, 2, 29)),
+        ])
+
+    def test_macro_archives_retain_vendor_and_do_not_duplicate_live_series(self):
+        winner = "gdelt"
+        value = 4.1
+
+        def upstream(request):
+            if request.url.path == "/fred/releases/dates":
+                return httpx.Response(200, json={"release_dates": []})
+            series_id = request.url.params["series_id"]
+            if series_id != "UNRATE":
+                return httpx.Response(404)
+            if request.url.host == "api.stlouisfed.org" and winner == "fred":
+                return httpx.Response(200, json={"observations": [observation("2024-01-01", "4.3")]})
+            if request.url.host == "gdeltcloud.com" and winner == "gdelt":
+                return gdelt([{"date": "2024-01-01", "value": value, "vintage": "2024-02-02"}], series_id=series_id)
+            return httpx.Response(503)
+
+        self.upstream = upstream
+        sources = self.sources(RICHMAN_MACRO_VENDORS="fred,gdelt_cloud", FRED_API_KEY=FRED_KEY, GDELT_CLOUD_API_KEY=GDELT_KEY)
+        store = ResearchStore()
+        self.addCleanup(store.close)
+        base = sources.collect(NOW)
+        value = 4.2
+        updated_at = NOW + timedelta(days=1)
+        prior = SourceBatch.model_validate_json(sources.collect(updated_at).model_dump_json())
+        with store.connect() as db:
+            _archive_macro(db, base, NOW)
+            _archive_macro(db, prior, updated_at)
+        (_, evidence_id, observed), = store.macro_updates("UNRATE")
+        archived, = store.evidence([evidence_id])
+        self.assertEqual((observed, archived.source, archived.value), (updated_at, "gdelt_cloud:macro:UNRATE", 4.2))
+
+        winner = "fred"
+        later = updated_at + timedelta(days=1)
+        fresh = _with_fallback(sources.collect(later), prior, later)
+        self.assertEqual([item.id for item in fresh.macro], ["UNRATE"])
+        self.assertEqual(fresh.macro_status("UNRATE").source, "fred:UNRATE")
+        winner = None
+        stale = _with_fallback(sources.collect(later), prior, later)
+        marks, _ = macro_marks(stale, later)
+        self.assertEqual([(item.source, item.status, item.value) for item in marks], [("gdelt_cloud:macro:UNRATE", "stale", 4.2)])
+
+    def test_filing_index_falls_back_after_unusable_sec_result_and_respects_new_york_cutoff(self):
+        accession = "0000320193-24-000001"
+        filing = {"cik": 320193, "company_name": "Apple", "form_type": "8-K", "file_date": "2024-02-28",
+                  "accession_no": accession, "primary_doc_url": f"https://wrong.example/filing.htm?key={GDELT_KEY}"}
+
+        def upstream(request):
+            if request.url.host == "data.sec.gov":
+                return httpx.Response(200, json={"filings": {"recent": {
+                    "form": ["8-K"], "accessionNumber": [accession], "acceptanceDateTime": ["2024-03-01T03:00:00Z"],
+                }}})
+            self.assertEqual(request.url.path, "/api/v2/filings")
+            self.assertEqual(request.url.params["cik"], "320193")
+            self.assertEqual(request.url.params["date_end"], "2024-02-28")
+            self.assertEqual(request.url.params["form_type"], "10-K,10-Q,8-K")
+            return gdelt([filing, filing, {**filing, "cik": 723125, "accession_no": "0000723125-24-000002"},
+                          {**filing, "file_date": "2024-02-29"},
+                          {**filing, "accession_no": "2024-02-29"}])
+
+        self.upstream = upstream
+        config = {"RICHMAN_FILINGS_VENDORS": "sec_edgar,gdelt_cloud", "GDELT_CLOUD_API_KEY": GDELT_KEY,
+                  "RICHMAN_SEC_CIKS": '{"XNAS:AAPL":320193,"AAPL":320193}'}
+        batch = self.sources(RICHMAN_SEC_USER_AGENT=SEC_AGENT, **config).collect(NOW)
+        self.assertEqual([request.url.host for request in self.requests], ["data.sec.gov", "gdeltcloud.com"])
+        document, = batch.documents
+        bound = datetime(2024, 2, 29, 5, tzinfo=UTC)
+        self.assertEqual((document.id, document.publishedAt, document.instruments), (f"sec:0000320193:{accession}", bound, ["XNAS:AAPL", "AAPL"]))
+        self.assertEqual(str(document.url), f"https://www.sec.gov/Archives/edgar/data/320193/000032019324000001/{accession}-index.html")
+        evidence, = collect_news({}, batch, NOW)
+        self.assertIsNone(evidence.publishedAt)
+        self.assertEqual((evidence.eventDate, evidence.observedAt, evidence.source), (date(2024, 2, 28), NOW, "gdelt_cloud:filings:0000320193"))
+        event, = event_groups([evidence], [], [], {}, NOW, archived={})
+        self.assertEqual(event.publishedAt, bound)
+        self.assertNotIn(GDELT_KEY, batch.model_dump_json())
+
+        self.requests.clear()
+        alternate = self.sources(**config).collect(NOW)
+        self.assertEqual([request.url.host for request in self.requests], ["gdeltcloud.com"])
+        self.assertEqual(alternate.documents, batch.documents)
+
+    def test_facts_use_first_usable_provider_and_keep_filing_date_and_unknown_start(self):
+        primary_works = True
+        accession = "0000320193-24-000001"
+        cutoff = date(2024, 2, 29)
+
+        def upstream(request):
+            if request.url.host == "data.sec.gov":
+                if request.url.path.endswith("/NetIncomeLoss.json"):
+                    if not primary_works:
+                        return httpx.Response(503)
+                    return httpx.Response(200, json={"units": {"USD": [{
+                        "form": "10-Q", "accn": accession, "start": "2023-10-01", "end": "2023-12-31", "filed": "2024-02-15", "val": 501,
+                    }]}})
+                return httpx.Response(200, json={"units": {"USD": []}})
+            self.assertEqual(request.url.path, "/api/v2/filings/320193/facts")
+            query = request.url.params
+            self.assertEqual(query["taxonomy"], "us-gaap")
+            if query["concept"] != "NetIncomeLoss":
+                return gdelt([], cik=320193)
+            row = {"concept": "NetIncomeLoss", "taxonomy": "us-gaap", "unit": "USD", "form_type": "10-Q",
+                   "filed_date": "2024-02-29", "period_end": "2023-12-31", "value": 501, "accession_no": accession}
+            if "cursor" not in query:
+                return gdelt([{**row, "filed_date": "2024-03-01"}, {**row, "period_end": "2024-03-01"}], cik=320193, next_cursor="page2")
+            self.assertEqual(query["cursor"], "page2")
+            return gdelt([row, {**row, "unit": "EUR"}, {**row, "period_end": "2023-09-30", "value": False}], cik=320193)
+
+        self.upstream = upstream
+        sources = self.sources(RICHMAN_FILINGS_VENDORS="sec_edgar,gdelt_cloud", GDELT_CLOUD_API_KEY=GDELT_KEY,
+                               RICHMAN_SEC_USER_AGENT=SEC_AGENT)
+        sec_fact, = sources.fundamentals_at("XNAS:AAPL", cutoff)
+        paths = [f"/api/xbrl/companyconcept/CIK0000320193/us-gaap/{field}.json" for field in FACT_FIELDS]
+        self.assertEqual([(request.url.host, request.url.path) for request in self.requests], [("data.sec.gov", path) for path in paths])
+        self.assertEqual(sec_fact.start, date(2023, 10, 1))
+        self.assertFalse(sec_fact.via_gdelt)
+        self.requests.clear()
+        primary_works = False
+        fact, = sources.fundamentals_at("XNAS:AAPL", cutoff)
+        self.assertEqual([(request.url.host, request.url.params.get("concept") or request.url.path) for request in self.requests], [
+            *(("data.sec.gov", path) for path in paths),
+            *(("gdeltcloud.com", field) for field in (FACT_FIELDS[0], "NetIncomeLoss", *FACT_FIELDS[1:])),
+        ])
+        self.assertEqual((fact.start, fact.end, fact.filed, fact.value), (None, date(2023, 12, 31), cutoff, 501))
+        self.assertTrue(fact.via_gdelt)
+        self.assertNotIn("via_gdelt", fact.model_dump())
+        self.assertNotIn(GDELT_KEY, fact.model_dump_json())

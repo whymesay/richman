@@ -12,7 +12,7 @@ from .market import NEW_YORK
 from .models import SourceMeta
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .research import ResearchEngine, next_run
-from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for
+from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for, news_available_at
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
     PredictionStats, analyze_portfolio, event_study, summarize_predictions,
@@ -22,7 +22,7 @@ from .research_models import (
     ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest, SourceSettings, Thesis, ThesisDraft,
     ThesisEdit, WorkspaceResult,
 )
-from .research_sources import CalendarRelease, FundamentalFact, MacroSeries
+from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ResearchConflict
 
 
@@ -201,7 +201,7 @@ def macro(engine: Engine) -> MacroView:
     batch = engine.store.source_batch()
     today = engine.now().astimezone(NEW_YORK).date()
     return MacroView(macro=batch.macro, calendar=[item for item in batch.calendar if not item.instruments and item.date >= today],
-                     statuses=[item for item in batch.statuses if item.source.startswith(("fred:", "calendar:"))])
+                     statuses=[item for item in batch.statuses if item.source.startswith(("fred:", GDELT_MACRO_SOURCE, "calendar:"))])
 
 
 @router.get("/macro/{series_id}")
@@ -289,8 +289,8 @@ def historical_events(
     names = {instrument: engine.instruments[instrument].name}
     evidence = []
     for event in engine.store.events(250):
-        sources = [(max(item.publishedAt, item.observedAt), item.id, item.title) for item in event.evidence
-                   if item.publishedAt is not None and item.observedAt is not None
+        sources = [(max(available, item.observedAt), item.id, item.title) for item in event.evidence
+                   if (available := news_available_at(item)) is not None and item.observedAt is not None
                    and (not q or q.casefold() in item.title.casefold())
                    and (item.source == "demo") == (snapshot.marketMeta.source == "demo")
                    and (instrument in item.instruments or assets_for(item.title, names))]

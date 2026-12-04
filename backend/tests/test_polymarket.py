@@ -284,7 +284,7 @@ class PredictionMarketTest(TestCase):
         self.assertEqual(upstream.calls["/v2/resolutions"], 1)
 
     def test_offline_entry_points_and_openapi(self):
-        with patch.dict(environ, {"RICHMAN_POLYMARKET_MODE": "demo"}), TestClient(create_app()) as client:
+        with patch.dict(environ, {"RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_PREDICTION_VENDORS": ""}), TestClient(create_app()) as client:
             rows = client.get(ROOT).json()
             self.assertEqual([row["source"] for row in rows], ["demo", "demo"])
             details = [client.get(f"{ROOT}/{row['conditionId']}").json() for row in rows]
@@ -294,3 +294,183 @@ class PredictionMarketTest(TestCase):
             self.assertEqual(client.get(f"{ROOT}/invalid").status_code, 422)
             static = Path(__file__).parents[1] / "openapi.json"
             self.assertEqual(client.get("/openapi.json").json(), json.loads(static.read_text(encoding="utf-8")))
+
+
+class VendorUpstream:
+    def __init__(self):
+        self.official = Upstream()
+        self.official.price_input(FIXTURE["cases"]["P01"]["input"])
+        self.gamma_status = self.skew_status = self.fills_status = 200
+        self.calls = []
+        official = FIXTURE["markets"]["station-a"]
+        self.condition = official["conditionId"]
+        self.assets = official["clobTokenIds"]
+        self.stamp = "2020-01-01T00:00:00Z"
+        self.market = {
+            "venue": "polymarket", "market_id": self.condition, "question": "Skewtape market question",
+            "rules_text": "Skewtape rules https://example.com/rules", "status": "open", "last_trade_at": self.stamp,
+            "outcomes": [{"label": label, "token_id": asset} for label, asset in zip(("1", "2"), self.assets)],
+        }
+        self.markets = [self.market]
+        self.resolutions = []
+        self.fills = []
+
+    def __call__(self, request):
+        path = request.url.path
+        self.calls.append((path, dict(request.url.params)))
+        if request.url.host != "api.skewtape.com":
+            if path == "/markets/keyset" and self.gamma_status != 200:
+                return httpx.Response(self.gamma_status)
+            return self.official(request)
+        if request.headers.get("X-API-Key") != "test-skewtape" or request.url.params.get("venue") != "polymarket":
+            return httpx.Response(401)
+        if path == "/v1/markets":
+            status, rows = self.skew_status, self.markets
+        elif path == "/v1/resolutions":
+            status, rows = 200, self.resolutions
+        elif path == "/v1/fills":
+            status, rows = self.fills_status, self.fills
+        else:
+            raise AssertionError(f"Unexpected upstream path {path}")
+        return httpx.Response(status, json={"data": rows, "next_cursor": None})
+
+
+class PredictionVendorTest(TestCase):
+    def client(self, upstream, **settings):
+        transport = httpx.MockTransport(upstream)
+        self.enterContext(patch.dict(environ, {"SKEWTAPE_API_KEY": "test-skewtape", **settings}, clear=True))
+        self.enterContext(patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=transport.handle_async_request))
+        return self.enterContext(TestClient(create_app()))
+
+    def test_official_success_short_circuits_backup_through_lifespan(self):
+        upstream = VendorUpstream()
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS=" POLYMARKET , skewtape, polymarket ")
+        self.assertEqual(client.get(ROOT).json()[0]["conditionId"], upstream.condition)
+        detail = client.get(f"{ROOT}/{upstream.condition}").json()
+        self.assertEqual(detail["outcomeLabels"], ["Yes", "No"])
+        self.assertEqual([row["price"] for row in detail["outcomes"]], [0.47, 0.52])
+        self.assertFalse(any(path.startswith("/v1/") for path, _ in upstream.calls))
+
+    def test_official_error_then_skewtape_filters_exact_identity_and_exposes_settled_state(self):
+        upstream = VendorUpstream()
+        upstream.gamma_status = 502
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="polymarket,skewtape")
+        listed = client.get(ROOT)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual([(row["conditionId"], row["source"]) for row in listed.json()], [(upstream.condition, "polymarket")])
+        self.assertEqual([path for path, _ in upstream.calls], ["/markets/keyset", "/v1/markets"])
+
+        other_id = FIXTURE["markets"]["station-b"]["conditionId"]
+        upstream.markets = [
+            {**upstream.market, "venue": "kalshi", "question": "Wrong venue"},
+            {**upstream.market, "market_id": other_id, "question": "Wrong condition"},
+            upstream.market,
+        ]
+        resolved = {"venue": "polymarket", "market_id": upstream.condition, "event_type": "resolved",
+                    "is_current": True, "outcome": "1", "resolved_at": upstream.stamp}
+        upstream.resolutions = [{**resolved, "event_type": "disputed", "is_current": False}, resolved]
+        response = client.get(f"{ROOT}/{upstream.condition}")
+        self.assertEqual(response.status_code, 200)
+        detail = response.json()
+        self.assertEqual(detail["question"], upstream.market["question"])
+        self.assertEqual(detail["conditionId"], upstream.condition)
+        self.assertEqual(detail["rulesText"], upstream.market["rules_text"])
+        self.assertEqual(detail["resolutionSourceUrls"], ["https://example.com/rules"])
+        self.assertEqual(detail["outcomeLabels"], ["1", "2"])
+        self.assertEqual(detail["tradingStatus"], "closed")
+        self.assertEqual(detail["resolutionStatus"], "settled")
+        self.assertIsNone(detail["settlementResult"])
+        self.assertEqual(upstream.calls[2:], [
+            ("/markets/keyset", {"closed": "any", "condition_ids": upstream.condition}),
+            ("/v1/markets", {"venue": "polymarket", "market_id": upstream.condition}),
+            ("/v1/resolutions", {"venue": "polymarket", "market_id": upstream.condition, "order": "desc"}),
+        ])
+
+    def test_skewtape_first_empty_then_official(self):
+        upstream = VendorUpstream()
+        upstream.markets = []
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="skewtape,polymarket")
+        self.assertEqual(client.get(ROOT).json()[0]["conditionId"], upstream.condition)
+        detail = client.get(f"{ROOT}/{upstream.condition}").json()
+        self.assertEqual(detail["outcomeLabels"], ["Yes", "No"])
+        self.assertEqual([path for path, _ in upstream.calls[:4]], [
+            "/v1/markets", "/markets/keyset", "/v1/markets", "/markets/keyset",
+        ])
+
+    def test_official_partial_merges_only_missing_quote_for_same_token(self):
+        upstream = VendorUpstream()
+        upstream.official.books = [{**book, "ask": None} if book["assetId"] == upstream.assets[1] else book
+                                   for book in upstream.official.books]
+        fill = {"venue": "polymarket", "market_id": upstream.condition, "token_id": upstream.assets[1],
+                "ts": upstream.stamp, "price": 0.53}
+        upstream.fills = [
+            fill,
+            {**fill, "market_id": FIXTURE["markets"]["station-b"]["conditionId"], "price": 0.91},
+            {**fill, "token_id": upstream.assets[0], "price": 0.75},
+            {**fill, "token_id": "99999", "price": 0.99},
+            {**fill, "ts": "2020-01-01T00:01:00Z", "price": 0.84},
+        ]
+        upstream.market["outcomes"].reverse()
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="polymarket,skewtape")
+        detail = client.get(f"{ROOT}/{upstream.condition}").json()
+        self.assertEqual(detail["rulesText"], FIXTURE["markets"]["station-a"]["description"])
+        first, second = detail["outcomes"]
+        self.assertEqual((first["label"], first["method"], first["price"]), ("Yes", "midpoint", 0.47))
+        self.assertEqual((second["label"], second["method"], second["price"], second["asOf"], second["tradeAt"]),
+                         ("No", "last_trade", 0.53, upstream.stamp, upstream.stamp))
+
+    def test_unavailable_fills_preserve_valid_primary_detail(self):
+        upstream = VendorUpstream()
+        upstream.official.fail_clob = True
+        upstream.fills_status = 403
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="polymarket,skewtape")
+        response = client.get(f"{ROOT}/{upstream.condition}")
+        self.assertEqual(response.status_code, 200)
+        detail = response.json()
+        self.assertEqual(detail["rulesText"], FIXTURE["markets"]["station-a"]["description"])
+        self.assertEqual([(quote["price"], quote["reason"]) for quote in detail["outcomes"]],
+                         [(None, "upstream_unavailable"), (None, "upstream_unavailable")])
+        self.assertIn("/v1/fills", [path for path, _ in upstream.calls])
+
+    def test_skewtape_only_disputed_keeps_market_when_fills_are_plan_blocked(self):
+        upstream = VendorUpstream()
+        upstream.fills_status = 403
+        disputed = {"venue": "polymarket", "market_id": upstream.condition, "event_type": "disputed", "is_current": True}
+        upstream.resolutions = [disputed, {**disputed, "event_type": "resolved", "is_current": False}]
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="skewtape")
+        detail = client.get(f"{ROOT}/{upstream.condition}").json()
+        self.assertEqual(detail["resolutionStatus"], "disputed")
+        self.assertEqual(detail["rulesText"], upstream.market["rules_text"])
+        self.assertIsNone(detail["settlementResult"])
+        self.assertIsNone(detail["clarifications"])
+        self.assertEqual([quote["price"] for quote in detail["outcomes"]], [None, None])
+        self.assertEqual([path for path, _ in upstream.calls], ["/v1/markets", "/v1/resolutions", "/v1/fills"])
+
+    def test_both_vendors_down_return_existing_503(self):
+        upstream = VendorUpstream()
+        upstream.gamma_status, upstream.skew_status = 502, 503
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="polymarket,skewtape")
+        for url in (ROOT, f"{ROOT}/{upstream.condition}"):
+            response = client.get(url)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json(), {"detail": "prediction_markets_unavailable"})
+
+    def test_missing_key_skips_skewtape_and_missing_detail_returns_existing_404(self):
+        upstream = VendorUpstream()
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="skewtape,polymarket", SKEWTAPE_API_KEY="")
+        response = client.get(f"{ROOT}/0x{'f' * 64}")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"detail": "prediction_market_not_found"})
+        self.assertEqual([path for path, _ in upstream.calls], ["/markets/keyset"])
+
+    def test_legacy_live_ignores_skewtape_key_without_chain(self):
+        upstream = VendorUpstream()
+        client = self.client(upstream, RICHMAN_POLYMARKET_MODE="live")
+        self.assertEqual(client.get(ROOT).json()[0]["conditionId"], upstream.condition)
+        self.assertEqual([path for path, _ in upstream.calls], ["/markets/keyset"])
+
+    def test_default_offline_ignores_skewtape_key_without_chain(self):
+        upstream = VendorUpstream()
+        client = self.client(upstream)
+        self.assertEqual([row["source"] for row in client.get(ROOT).json()], ["demo", "demo"])
+        self.assertEqual(upstream.calls, [])

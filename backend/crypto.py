@@ -14,6 +14,8 @@ from .demo import DEMO_FETCHED_AT, DEMO_SOURCE
 from .market import HISTORY_SESSIONS, MarketData
 from .massive_client import MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, massive_client
 from .models import DailyBar, Instrument, SourceMeta
+from .quote_vendors import FEED_ERRORS, VENUES, AlphaVantage, PriceRow, yahoo_prices
+from .vendor_config import vendor_order
 
 
 DAY = timedelta(days=1)
@@ -29,8 +31,10 @@ CRYPTO_INSTRUMENTS = tuple(
 )
 INSTRUMENTS_BY_ID = {instrument.id: instrument for instrument in CRYPTO_INSTRUMENTS}
 SOURCE_ORDER = {"USD": ("massive", "coinbase"), "USDT": ("binance", "okx")}
+VENDORS_BY_QUOTE = {"USD": ("yfinance", "alpha_vantage", *SOURCE_ORDER["USD"]), "USDT": SOURCE_ORDER["USDT"]}
+CRYPTO_VENDORS = (*VENDORS_BY_QUOTE["USD"], *VENDORS_BY_QUOTE["USDT"])
 
-Candle = Sequence[int | float]
+Candle = Sequence[int | float | None]
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,13 @@ def _midnight(day: date) -> datetime:
 
 def _millis(day: date) -> int:
     return int(_midnight(day).timestamp()) * 1000
+
+
+def _vendor_candles(
+    load: Callable[[Instrument, date, date], Iterable[PriceRow]], instrument: Instrument, start: date, end: date,
+) -> Iterator[Candle]:
+    for day, open_, high, low, close, volume in load(instrument, start, end):
+        yield _millis(day), open_, high, low, close, volume
 
 
 def _massive_candles(sdk: RESTClient, instrument: Instrument, start: date, end: date) -> Iterator[Candle]:
@@ -131,13 +142,17 @@ def _demo_snapshot(instrument: Instrument) -> MarketData:
 
 
 class CryptoMarketProvider:
-    def __init__(self, sources: Iterable[CryptoSource] = (), *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
+    def __init__(
+        self, sources: Iterable[CryptoSource] = (), *, order: tuple[str, ...] = (),
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ):
         enabled = {source.name: source for source in sources}
         self._sources = {
-            quote: tuple(enabled[name] for name in order if name in enabled) for quote, order in SOURCE_ORDER.items()
+            quote: tuple(enabled[name] for name in (order or SOURCE_ORDER[quote]) if name in supported and name in enabled)
+            for quote, supported in VENDORS_BY_QUOTE.items()
         }
         self._demo = {
-            inst.id: _demo_snapshot(inst) for inst in CRYPTO_INSTRUMENTS if not self._sources[inst.currency]
+            inst.id: _demo_snapshot(inst) for inst in CRYPTO_INSTRUMENTS if not order and not self._sources[inst.currency]
         }
         self._clock = clock
         self._history: dict[tuple[str, str], _History] = {}
@@ -147,17 +162,21 @@ class CryptoMarketProvider:
 
     @classmethod
     def from_env(cls) -> Self:
-        enabled = {name.strip() for name in getenv("RICHMAN_CRYPTO_SOURCES", "").split(",") if name.strip()}
-        supported = {name for order in SOURCE_ORDER.values() for name in order}
-        if enabled - supported:
-            raise ValueError("RICHMAN_CRYPTO_SOURCES accepts massive, coinbase, binance, okx")
-        sources = [_exchange_source(name) for name in ("coinbase", "binance", "okx") if name in enabled]
+        order = vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
+        enabled = order or vendor_order("RICHMAN_CRYPTO_SOURCES", (*SOURCE_ORDER["USD"], *SOURCE_ORDER["USDT"]))
+        sources = [_exchange_source(name) for name in enabled if name in ("coinbase", "binance", "okx")]
+        if "yfinance" in enabled:
+            sources.append(CryptoSource("yfinance", VENUES["yfinance"], partial(_vendor_candles, yahoo_prices)))
+        if "alpha_vantage" in enabled and (key := getenv("ALPHA_VANTAGE_API_KEY", "").strip()):
+            sources.append(CryptoSource("alpha_vantage", VENUES["alpha_vantage"],
+                                        partial(_vendor_candles, AlphaVantage(key).crypto_prices)))
         if "massive" in enabled:
             key = getenv("MASSIVE_API_KEY", "").strip()
-            if not key:
+            if key:
+                sources.append(CryptoSource("massive", "Massive aggregate", partial(_massive_candles, massive_client(key))))
+            elif not order:
                 raise ValueError("MASSIVE_API_KEY is required for the massive crypto source")
-            sources.append(CryptoSource("massive", "Massive aggregate", partial(_massive_candles, massive_client(key))))
-        return cls(sources)
+        return cls(sources, order=order)
 
     def instruments(self) -> tuple[Instrument, ...]:
         return CRYPTO_INSTRUMENTS
@@ -185,7 +204,7 @@ class CryptoMarketProvider:
                 self._disallow(source.name, now)
                 return None
             bars = []
-        except (MassiveRateLimited, MassiveUnavailable, HTTPError, OSError, TypeError, ValueError, OverflowError):
+        except (MassiveRateLimited, MassiveUnavailable, HTTPError, *FEED_ERRORS):
             bars = []
 
         self._retry_at[key] = now + RETRY_DELAY
@@ -215,12 +234,13 @@ class CryptoMarketProvider:
                     break
                 if best is None or (history.latest, len(history.bars)) > (best.latest, len(best.bars)):
                     best = history
-        source = best.source if best else sources[0]
+        source = best.source if best else next(iter(sources), None)
         status = "unavailable" if best is None else "fresh" if best.latest == expected else "stale"
         return MarketData(
             bars=best.bars if best else [], news=[],
             market_meta=SourceMeta(
-                source=source.name, venue=source.venue, fetchedAt=best.fetched_at if best else None,
+                source=source.name if source else "none", venue=source.venue if source else None,
+                fetchedAt=best.fetched_at if best else None,
                 through=_midnight(best.latest + DAY) if best else None, status=status,
             ),
             news_meta=SourceMeta(source="none", fetchedAt=None, through=None, status="empty"),

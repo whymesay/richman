@@ -3,7 +3,7 @@ import json
 import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from os import environ
@@ -14,13 +14,15 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Request
 from polymarket import AsyncPublicClient, Resolution
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError
 
 from .models import ApiError, UtcDatetime
 from .polymarket_alerts import watch_opportunities
-from .polymarket_source import DemoPolymarket, PredictionSource, PublicPolymarket, UpstreamUnavailable
+from .polymarket_source import DemoPolymarket, PredictionSource, PublicPolymarket, SkewtapePolymarket, UpstreamUnavailable
+from .vendor_config import vendor_order
 
 
+PREDICTION_VENDORS = ("polymarket", "skewtape")
 CONDITION_ID = r"^0x[0-9a-fA-F]{64}$"
 SLUG = re.compile(r"[a-zA-Z0-9_-]+")
 SOURCE_LINK = re.compile(r"https?://[^\s<>\[\]()\"'，。；！？、（）]+", re.IGNORECASE)
@@ -78,6 +80,7 @@ class PredictionDetail(PredictionMarket):
     resolutionStatus: ResolutionStatus
     settlementResult: SettlementResult | None
     outcomes: tuple[OutcomeQuote, OutcomeQuote]
+    _official_source: PublicPolymarket | None = PrivateAttr(default=None)
 
 
 class TtlCache[K, V]:
@@ -175,10 +178,10 @@ def settlement(row: Resolution, labels: tuple[str, str]) -> SettlementResult | N
     )
 
 
-class PredictionMarkets:
+class _PredictionVendor:
     def __init__(
         self,
-        source: PredictionSource,
+        source: PredictionSource | SkewtapePolymarket,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         elapsed: Callable[[], float] = monotonic,
@@ -186,9 +189,12 @@ class PredictionMarkets:
         self.source = source
         self.now = now
         self.markets = TtlCache[str | None, list[dict[str, Any]]](60, elapsed)
-        self.notes = TtlCache[str, list[str]](60, elapsed)
-        self.resolutions = TtlCache[str, Resolution | None](60, elapsed)
-        self.quotes = TtlCache[tuple[str, str, str], OutcomeQuote](30, elapsed)
+        self.resolutions = TtlCache[str, Resolution | dict[str, Any] | None](60, elapsed)
+        if isinstance(source, SkewtapePolymarket):
+            self.fills = TtlCache[tuple[str, datetime], dict[str, Decimal | None]](30, elapsed)
+        else:
+            self.notes = TtlCache[str, list[str]](60, elapsed)
+            self.quotes = TtlCache[tuple[str, str, str], OutcomeQuote](30, elapsed)
 
     async def list(self) -> list[PredictionMarket]:
         rows = await self.markets.read(None, self.source.markets)
@@ -198,9 +204,9 @@ class PredictionMarkets:
                 markets.setdefault(market.conditionId, market)
         return list(markets.values())[:30]
 
-    async def _quote(self, condition_id: str, asset_id: str, label: str) -> OutcomeQuote:
+    async def _quote(self, source: PredictionSource, condition_id: str, asset_id: str, label: str) -> OutcomeQuote:
         async def load() -> OutcomeQuote:
-            book = await self.source.book(condition_id, asset_id)
+            book = await source.book(condition_id, asset_id)
             collected = self.now()
             bid, ask = book.bid, book.ask
             fields = {"label": label, "assetId": asset_id, "asOf": collected,
@@ -215,7 +221,7 @@ class PredictionMarkets:
             if spread <= Decimal("0.10"):
                 price, method = (ask + bid) / 2, "midpoint"
             else:
-                price, method = await self.source.last_trade(asset_id), "last_trade"
+                price, method = await source.last_trade(asset_id), "last_trade"
                 fields["asOf"] = self.now()
                 if price is None or not valid_price(price):
                     return OutcomeQuote(**fields, spread=float(spread), reason="no_trade")
@@ -226,11 +232,35 @@ class PredictionMarkets:
         except UpstreamUnavailable:
             return OutcomeQuote(label=label, assetId=asset_id, reason="upstream_unavailable")
 
+    async def _fill_quotes(
+        self, source: SkewtapePolymarket, condition_id: str, assets: tuple[str, str], labels: tuple[str, str], raw_stamp: Any,
+    ) -> tuple[OutcomeQuote, OutcomeQuote]:
+        reason: QuoteReason = "no_trade"
+        prices: dict[str, Decimal | None] = {}
+        stamp = None
+        try:
+            stamp = UTC_DATETIME.validate_python(raw_stamp) if isinstance(raw_stamp, str) else None
+            if stamp is not None and stamp <= self.now():
+                prices = await self.fills.read((condition_id, stamp), lambda: source.latest_fills(condition_id, stamp))
+        except (ValidationError, UpstreamUnavailable):
+            reason = "upstream_unavailable"
+
+        def quote(label: str, asset: str) -> OutcomeQuote:
+            price = prices.get(asset)
+            if price is None:
+                return OutcomeQuote(label=label, assetId=asset, reason=reason)
+            return OutcomeQuote(label=label, assetId=asset, method="last_trade", price=float(price),
+                                impliedProbability=float(price), asOf=stamp, tradeAt=stamp)
+
+        return quote(labels[0], assets[0]), quote(labels[1], assets[1])
+
     async def detail(self, condition_id: str) -> PredictionDetail | None:
-        rows = await self.markets.read(condition_id, lambda: self.source.markets(condition_id))
-        row = next((row for row in rows if (safe_text(row.get("conditionId")) or "").lower() == condition_id), None)
-        market = market_summary(row, self.source.name) if row is not None else None
-        if market is None:
+        source = self.source
+        rows = await self.markets.read(condition_id, lambda: source.markets(condition_id))
+        for row in rows:
+            if (safe_text(row.get("conditionId")) or "").lower() == condition_id and (market := market_summary(row, source.name)):
+                break
+        else:
             return None
         labels = market.outcomeLabels
         rules = safe_text(row.get("description"))
@@ -242,56 +272,143 @@ class PredictionMarkets:
             assets = string_pair(row.get("positionIds"))
 
         async def notes() -> list[str] | None:
+            if isinstance(source, SkewtapePolymarket) or not market_id.isdecimal():
+                return None
             try:
-                return await self.notes.read(market_id, lambda: self.source.clarifications(market_id)) if market_id.isdecimal() else None
+                return await self.notes.read(market_id, lambda: source.clarifications(market_id))
             except UpstreamUnavailable:
                 return None
 
         async def resolution() -> tuple[ResolutionStatus, SettlementResult | None]:
+            load = source.resolution_event if isinstance(source, SkewtapePolymarket) else source.resolution
             try:
-                result = await self.resolutions.read(condition_id, lambda: self.source.resolution(condition_id))
+                result = await self.resolutions.read(condition_id, lambda: load(condition_id))
             except UpstreamUnavailable:
                 return "unavailable", None
-            if result is not None and result.status == "resolved":
-                return "settled", settlement(result, labels)
-            if result is not None and result.status in {"challenged", "disputed", "arbitration"}:
-                return "disputed", None
+            if isinstance(result, dict):
+                event = result.get("event_type")
+                if event == "resolved":
+                    return "settled", None
+                if event == "disputed":
+                    return "disputed", None
+                if event not in ("pending", "proposed", "reset"):
+                    return "unavailable", None
+            elif result is not None:
+                if result.status == "resolved":
+                    return "settled", settlement(result, labels)
+                if result.status in {"challenged", "disputed", "arbitration"}:
+                    return "disputed", None
             return "pending", None
 
         clarifications, (status, result) = await asyncio.gather(notes(), resolution())
         trading_status = "closed" if status == "settled" else market.tradingStatus
         if trading_status == "open" and assets is not None:
-            first, second = await asyncio.gather(
-                self._quote(condition_id, assets[0], labels[0]),
-                self._quote(condition_id, assets[1], labels[1]),
-            )
+            if isinstance(source, SkewtapePolymarket):
+                first, second = await self._fill_quotes(source, condition_id, assets, labels, row.get("lastTradeAt"))
+            else:
+                first, second = await asyncio.gather(
+                    self._quote(source, condition_id, assets[0], labels[0]),
+                    self._quote(source, condition_id, assets[1], labels[1]),
+                )
         else:
             reason: QuoteReason = "trading_closed" if trading_status == "closed" else "no_asset" if assets is None else "upstream_unavailable"
             first = OutcomeQuote(label=labels[0], assetId=assets[0] if assets else None, reason=reason)
             second = OutcomeQuote(label=labels[1], assetId=assets[1] if assets else None, reason=reason)
         summary = market.model_dump(exclude={"tradingStatus"})
-        return PredictionDetail(
+        detail = PredictionDetail(
             **summary, tradingStatus=trading_status, rulesText=rules, clarifications=clarifications,
             resolutionSourceName=None if declared_links else declared_source,
             resolutionSourceUrls=list(dict.fromkeys(declared_links + source_links(rules))),
             resolutionStatus=status, settlementResult=result, outcomes=(first, second),
         )
+        if isinstance(source, PublicPolymarket):
+            detail._official_source = source
+        return detail
+
+
+class PredictionMarkets:
+    def __init__(
+        self, source: PredictionSource | SkewtapePolymarket, *fallbacks: PredictionSource | SkewtapePolymarket,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC), elapsed: Callable[[], float] = monotonic,
+    ):
+        self.source = source
+        self.vendors = tuple(_PredictionVendor(item, now=now, elapsed=elapsed) for item in (source, *fallbacks))
+
+    async def list(self) -> list[PredictionMarket]:
+        reachable = False
+        for vendor in self.vendors:
+            try:
+                markets = await vendor.list()
+            except UpstreamUnavailable:
+                continue
+            reachable = True
+            if markets:
+                return markets
+        if not reachable:
+            raise UpstreamUnavailable
+        return []
+
+    async def detail(self, condition_id: str) -> PredictionDetail | None:
+        condition_id = condition_id.lower()
+        reachable = False
+        primary = None
+        for vendor in self.vendors:
+            try:
+                detail = await vendor.detail(condition_id)
+            except UpstreamUnavailable:
+                continue
+            reachable = True
+            if detail is None:
+                continue
+            if primary is None:
+                primary = detail
+            elif detail.tradingStatus == "open":
+                alternate = {quote.assetId: quote for quote in detail.outcomes if quote.assetId is not None and quote.price is not None}
+                first, second = primary.outcomes
+                if first.price is None and first.assetId in alternate:
+                    first = alternate[first.assetId].model_copy(update={"label": first.label})
+                if second.price is None and second.assetId in alternate:
+                    second = alternate[second.assetId].model_copy(update={"label": second.label})
+                if first is not primary.outcomes[0] or second is not primary.outcomes[1]:
+                    primary.outcomes = first, second
+                    primary._official_source = None
+            if primary.tradingStatus != "open" or all(quote.price is not None or quote.assetId is None for quote in primary.outcomes):
+                return primary
+        if not reachable:
+            raise UpstreamUnavailable
+        return primary
 
 
 @asynccontextmanager
 async def prediction_lifespan(app: FastAPI):
-    mode = environ.get("RICHMAN_POLYMARKET_MODE", "demo")
-    if mode == "demo":
-        app.state.prediction_markets = PredictionMarkets(DemoPolymarket())
+    order = vendor_order("RICHMAN_PREDICTION_VENDORS", PREDICTION_VENDORS)
+    if not order:
+        mode = environ.get("RICHMAN_POLYMARKET_MODE", "demo")
+        if mode == "demo":
+            app.state.prediction_markets = PredictionMarkets(DemoPolymarket())
+            yield
+            return
+        if mode != "live":
+            raise ValueError("RICHMAN_POLYMARKET_MODE must be demo or live")
+        order = ("polymarket",)
+
+    async with AsyncExitStack() as stack:
+        sources: list[PredictionSource | SkewtapePolymarket] = []
+        for vendor in order:
+            if vendor == "polymarket":
+                sdk = await stack.enter_async_context(AsyncPublicClient())
+                gamma = await stack.enter_async_context(httpx.AsyncClient(base_url="https://gamma-api.polymarket.com", timeout=5))
+                official = PublicPolymarket(gamma, sdk)
+                sources.append(official)
+                await stack.enter_async_context(watch_opportunities(official))
+            else:
+                key = environ.get("SKEWTAPE_API_KEY", "").strip()
+                client = (await stack.enter_async_context(httpx.AsyncClient(
+                    base_url="https://api.skewtape.com", timeout=5, headers={"X-API-Key": key},
+                )) if key else None)
+                sources.append(SkewtapePolymarket(client))
+        app.state.prediction_markets = PredictionMarkets(sources[0], *sources[1:])
         yield
-    elif mode == "live":
-        async with AsyncPublicClient() as sdk, httpx.AsyncClient(base_url="https://gamma-api.polymarket.com", timeout=5) as gamma:
-            source = PublicPolymarket(gamma, sdk)
-            app.state.prediction_markets = PredictionMarkets(source)
-            async with watch_opportunities(source):
-                yield
-    else:
-        raise ValueError("RICHMAN_POLYMARKET_MODE must be demo or live")
 
 
 def get_prediction_markets(request: Request) -> PredictionMarkets:

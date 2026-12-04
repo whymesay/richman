@@ -36,10 +36,14 @@ EVENT_CONCLUSION = {
 }
 
 
-def timing_snapshot(instrument, source, through, closes):
+def timing_snapshot(instrument, source, through, closes, *, opens=None):
+    opens = opens or {}
+    bars = []
+    for session, close in closes:
+        opening = opens.get(session, close)
+        bars.append(DailyBar(sessionDate=session, open=opening, high=max(opening, close), low=min(opening, close), close=close, volume=100))
     return overview_for(instrument, MarketData(
-        bars=[DailyBar(sessionDate=session, open=close, high=close, low=close, close=close, volume=100)
-              for session, close in closes],
+        bars=bars,
         news=[], market_meta=SourceMeta(source=source, fetchedAt=through + timedelta(minutes=20), through=through, status="fresh"),
         news_meta=SourceMeta(source="none", fetchedAt=None, through=None, status="empty"),
     ))
@@ -54,6 +58,31 @@ class ResearchTerminalTest(TestCase):
     def make_app(self):
         app = create_app(crypto_provider=CryptoMarketProvider.from_env(), research_store=ResearchStore(self.database))
         app.state.research.now = lambda: NOW
+        return app
+
+    def make_prediction_gap_app(self):
+        app = self.make_app()
+        engine = app.state.research
+        self.prediction_now = NOW.replace(hour=13)
+        self.prediction_source = "offline-gap-fixture"
+        self.prediction_baseline = 100
+        asset = "XNAS:MU"
+        previous, target = NOW.date() - timedelta(days=1), NOW.date()
+        engine.now = lambda: self.prediction_now
+        engine.assets = [asset]
+        overview = engine.overview
+
+        def prices(instrument_id):
+            if instrument_id != asset:
+                return overview(instrument_id)
+            matured = self.prediction_now >= NOW.replace(hour=21, minute=20)
+            closes = [(previous, self.prediction_baseline)]
+            if matured:
+                closes.append((target, 108))
+            through = NOW.replace(day=closes[-1][0].day, hour=21)
+            return timing_snapshot(engine.instruments[asset], self.prediction_source, through, closes, opens={target: 120})
+
+        engine.overview = prices
         return app
 
     @contextmanager
@@ -1057,6 +1086,54 @@ class ResearchTerminalTest(TestCase):
             self.assertGreater(backtest["sampleCount"], 0)
             self.assertTrue(all(row["signalDate"] < row["entryDate"] < row["endDate"] for row in backtest["samples"]))
 
+    def test_premarket_prediction_scores_target_and_post_publication_execution_separately(self):
+        with TestClient(self.make_prediction_gap_app()) as client:
+            draft = {"instrumentId": "XNAS:MU", "horizon": 1, "direction": "bullish", "probability": 0.75, "feeBpsPerSide": 25}
+            self.assertEqual(client.post(f"{ROOT}/lab/predictions", json={**draft, "feeBpsPerSide": -1}).status_code, 422)
+            record = client.post(f"{ROOT}/lab/predictions", json=draft).raise_for_status().json()
+            short = client.post(f"{ROOT}/lab/predictions", json={**draft, "direction": "bearish"}).raise_for_status().json()
+            prediction = record["prediction"]
+            path = f"{ROOT}/lab/predictions/{prediction['id']}"
+            self.assertEqual((prediction["baselineDate"], prediction["baselineClose"], prediction["feeBpsPerSide"]),
+                             ("2026-12-01", 100, 25))
+            self.assertEqual(prediction["window"], {
+                "firstDate": "2026-12-02", "firstOpenAt": "2026-12-02T14:30:00Z",
+                "endDate": "2026-12-02", "endAt": "2026-12-02T21:00:00Z",
+            })
+            self.prediction_now = NOW.replace(hour=21, minute=19, second=59)
+            self.assertEqual(client.get(path).json()["status"], "pending")
+            self.prediction_now += timedelta(seconds=1)
+            self.assertEqual(client.get(path).json()["status"], "missing_history")
+
+            source = self.prediction_source
+            for next_source, baseline, status in (
+                ("other-source", 100, "source_changed"), (source, 99, "baseline_revised"), (source, 100, "evaluated"),
+            ):
+                self.prediction_now += timedelta(minutes=1)
+                self.prediction_source, self.prediction_baseline = next_source, baseline
+                client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+                result = client.get(path).raise_for_status().json()
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["prediction"], prediction)
+                if status != "evaluated":
+                    self.assertIsNone(result["evaluation"])
+
+            outcome = result["evaluation"]
+            self.assertTrue(outcome["hit"])
+            self.assertEqual((outcome["entryClose"], outcome["endClose"], outcome["returnRatio"], outcome["brierScore"]),
+                             (100, 108, 0.08, 0.0625))
+            simulation = outcome["simulation"]
+            self.assertEqual((simulation["entryPrice"], simulation["grossReturnRatio"]), (120, -0.10))
+            self.assertAlmostEqual(simulation["feeRatio"], 0.00475)
+            self.assertAlmostEqual(simulation["netReturnRatio"], -0.10475)
+            short_id = short["prediction"]["id"]
+            short_outcome = client.get(f"{ROOT}/lab/predictions/{short_id}").json()["evaluation"]
+            self.assertFalse(short_outcome["hit"])
+            self.assertAlmostEqual(short_outcome["simulation"]["netReturnRatio"], 0.09525)
+
+        with TestClient(self.make_app()) as restarted:
+            self.assertEqual(restarted.get(path).raise_for_status().json(), result)
+
     def test_refresh_status_tracks_latest_report_in_scope_and_ignores_failed_runs(self):
         app = self.make_app()
         store = app.state.research.store
@@ -1289,7 +1366,9 @@ class ResearchTerminalTest(TestCase):
             self.assertNotIn("XNAS:QQQ:intraday", {item["id"] for item in close["marks"]})
             evaluated = client.get(f"{ROOT}/lab").json()["predictions"][0]
             self.assertEqual(evaluated["status"], "evaluated")
-            self.assertEqual((evaluated["evaluation"]["entryClose"], evaluated["evaluation"]["endClose"]), (106, 110))
+            self.assertEqual((evaluated["evaluation"]["entryClose"], evaluated["evaluation"]["endClose"]), (100, 110))
+            self.assertEqual(evaluated["prediction"]["window"]["firstOpenAt"], "2026-12-03T14:30:00Z")
+            self.assertEqual(evaluated["evaluation"]["simulation"]["entryPrice"], 110)
             macro_query = {"instrument": "XNAS:QQQ", "series": series, "horizon": 1}
             self.assertEqual(client.get(f"{ROOT}/lab/macro-study", params=macro_query).json()["sampleCount"], 0)
 

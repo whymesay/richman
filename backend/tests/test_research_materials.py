@@ -300,7 +300,7 @@ class ResearchMaterialsTest(TestCase):
 
             self.now = NOW.replace(day=3, hour=22)
             with open_app() as client:
-                self.assertEqual(client.get(prediction_url).raise_for_status().json()["status"], "pending")
+                self.assertEqual(client.get(prediction_url).raise_for_status().json()["status"], "missing_history")
                 client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
 
         with open_app() as client:
@@ -309,6 +309,7 @@ class ResearchMaterialsTest(TestCase):
             self.assertEqual((evaluated["status"], evaluated["evaluation"]["endDate"], evaluated["evaluation"]["endClose"]),
                              ("evaluated", "2026-12-03", 106))
             self.assertAlmostEqual(evaluated["evaluation"]["returnRatio"], 0.06)
+            self.assertEqual(evaluated["evaluation"]["simulation"]["netReturnRatio"], 0)
             old = client.get(f"{ROOT}/evidence/{old_id}", params={"reportId": ref["reportId"]}).raise_for_status().json()
             self.assertEqual(old["material"]["financials"][1]["value"], 48)
             self.assertEqual(client.get(f"{ROOT}/history/{ref['reportId']}").raise_for_status().json()["reading"]["summary"][0], claim)

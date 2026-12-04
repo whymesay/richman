@@ -11,6 +11,8 @@ from backend.research_metrics import (
     analyze_portfolio,
     backtest_direction,
     evaluate_prediction,
+    pending_prediction_status,
+    prediction_window,
     summarize_predictions,
 )
 
@@ -114,6 +116,22 @@ class PredictionMetricsTest(TestCase):
         before_open = prediction(baselineDate=july(2), createdAt=utc(3, 12), horizon=1)
         self.assertEqual(evaluate_prediction(before_open, asset, None).endAt, utc(3, 17))
 
+    def test_publication_at_open_moves_simulated_entry_to_next_session(self):
+        published = utc(3, 13).replace(minute=30)
+        window = prediction_window("equity", published, 1)
+        self.assertEqual((window.firstDate, window.firstOpenAt, window.endAt), (july(5), utc(5, 13).replace(minute=30), utc(5)))
+        invalid = prediction(createdAt=published, baselineDate=july(3), horizon=1, window=window)
+        self.assertEqual(pending_prediction_status(invalid, "equity", utc(8), lambda _: None), "unscorable")
+
+        crypto = prediction_window("crypto", utc(6, 0), 1)
+        self.assertEqual((crypto.firstDate, crypto.firstOpenAt, crypto.endAt), (july(7), utc(7, 0), utc(8, 0)))
+
+    def test_maximum_horizon_crosses_exchange_calendar_year_boundary(self):
+        published = datetime(2026, 11, 24, 13, tzinfo=UTC)
+        window = prediction_window("equity", published, 60)
+        self.assertEqual(window.firstOpenAt, datetime(2026, 11, 24, 14, 30, tzinfo=UTC))
+        self.assertEqual(window.endAt, datetime(2027, 2, 22, 21, tzinfo=UTC))
+
     def test_crypto_utc_weekend_windows_and_benchmark_alignment(self):
         forecast = prediction(
             instrumentId=BTC, benchmarkId=ETH, createdAt=utc(6, 0), baselineDate=july(5), source="coinbase",
@@ -182,6 +200,16 @@ class BacktestTest(TestCase):
         gap = backtest_direction(overview(A, before + [bar(9, 220), bar(10, 300)]), 2, 2)
         self.assertEqual(gap.sampleCount, 0)
         self.assertIsNone(gap.hitRate)
+
+    def test_mixed_archive_and_retrospective_samples_have_separate_statistics(self):
+        first = [bar(1, 100), bar(2, 105), bar(3, 110), bar(5, 120)]
+        latest = overview(A, [*first, bar(8, 90), bar(9, 99), bar(10, 95)])
+        result = backtest_direction(latest, 1, 2, archives=[(utc(5, 21), overview(A, first))])
+        self.assertEqual([(row.signalDate, row.retrospective) for row in result.samples], [(july(3), True), (july(5), False)])
+        self.assertEqual((result.pointInTime.sampleCount, result.pointInTime.hitRate, result.pointInTime.meanDirectionalReturnRatio),
+                         (1, 1, 0.10))
+        self.assertEqual((result.retrospective.sampleCount, result.retrospective.hitRate, result.retrospective.meanDirectionalReturnRatio),
+                         (1, 0, -0.25))
 
 
 class PortfolioAnalysisTest(TestCase):

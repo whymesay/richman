@@ -565,7 +565,7 @@ class ResearchEngine:
             theses=reviews, calendar=batch.calendar[:40], limitations=limits, reading=reading,
             dailyStatusLabel=daily_status_label,
         )
-        evaluations = await run_in_threadpool(self._evaluate, pending, snapshots)
+        evaluations = await run_in_threadpool(self._evaluate, pending, snapshots, created_at)
         notifications = []
         if matching_signals and monitor and monitor.notify and self.notification_channels:
             channels = [(channel, str(notifier[0].service_name)) for channel, notifier in self.notification_channels.items()]
@@ -577,12 +577,13 @@ class ResearchEngine:
                                 observation=observation, notifications=notifications)
         return report
 
-    def _evaluate(self, pending, snapshots) -> list[PredictionEvaluation]:
+    def _evaluate(self, pending: list[Prediction], snapshots: dict[str, Overview], now: datetime) -> list[PredictionEvaluation]:
         evaluations = []
         for prediction in pending:
             overview = snapshots.get(prediction.instrumentId)
             if overview is not None:
-                evaluation = evaluate_prediction(prediction, overview, snapshots.get(prediction.benchmarkId))
+                evaluation = evaluate_prediction(prediction, overview, snapshots.get(prediction.benchmarkId), now=now,
+                                                 quotes=self.store.prediction_quotes)
                 if evaluation is not None:
                     evaluations.append(evaluation)
         return evaluations

@@ -2296,6 +2296,12 @@
             },
             "type": "array",
             "title": "Samples"
+          },
+          "pointInTime": {
+            "$ref": "#/components/schemas/ReplayMetrics"
+          },
+          "retrospective": {
+            "$ref": "#/components/schemas/ReplayMetrics"
           }
         },
         "additionalProperties": false,
@@ -2311,7 +2317,9 @@
           "hitRate",
           "meanDirectionalReturnRatio",
           "meanMaxAdverseExcursionRatio",
-          "samples"
+          "samples",
+          "pointInTime",
+          "retrospective"
         ],
         "title": "BacktestResult"
       },
@@ -6226,6 +6234,35 @@
             "maxItems": 10,
             "title": "Invalidationconditions"
           },
+          "feeBpsPerSide": {
+            "type": "number",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Feebpsperside",
+            "default": 0
+          },
+          "executionRule": {
+            "type": "string",
+            "enum": [
+              "next_open",
+              "first_quote",
+              "specified_close"
+            ],
+            "title": "Executionrule",
+            "default": "next_open"
+          },
+          "executionCloseDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionclosedate"
+          },
           "id": {
             "type": "string",
             "maxLength": 240,
@@ -6266,6 +6303,28 @@
               }
             ],
             "title": "Benchmarkid"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PredictionWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "executionCloseAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executioncloseat"
           }
         },
         "additionalProperties": false,
@@ -6584,6 +6643,35 @@
             "type": "array",
             "maxItems": 10,
             "title": "Invalidationconditions"
+          },
+          "feeBpsPerSide": {
+            "type": "number",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Feebpsperside",
+            "default": 0
+          },
+          "executionRule": {
+            "type": "string",
+            "enum": [
+              "next_open",
+              "first_quote",
+              "specified_close"
+            ],
+            "title": "Executionrule",
+            "default": "next_open"
+          },
+          "executionCloseDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionclosedate"
           }
         },
         "additionalProperties": false,
@@ -6639,7 +6727,14 @@
             "title": "Returnratio"
           },
           "maxAdverseExcursionRatio": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Maxadverseexcursionratio"
           },
           "hit": {
@@ -6683,6 +6778,33 @@
           "brierScore": {
             "type": "number",
             "title": "Brierscore"
+          },
+          "simulation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PredictionSimulation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "simulationUnavailableReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "quote_missing",
+                  "open_missing",
+                  "open_invalid",
+                  "close_unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Simulationunavailablereason"
           }
         },
         "additionalProperties": false,
@@ -6917,10 +7039,14 @@
             "type": "string",
             "enum": [
               "pending",
+              "missing_history",
+              "source_changed",
+              "baseline_revised",
+              "unscorable",
+              "awaiting_evaluation",
               "evaluated"
             ],
-            "title": "Status",
-            "readOnly": true
+            "title": "Status"
           }
         },
         "type": "object",
@@ -6930,6 +7056,58 @@
           "status"
         ],
         "title": "PredictionRecord"
+      },
+      "PredictionSimulation": {
+        "properties": {
+          "entryPrice": {
+            "type": "number",
+            "title": "Entryprice"
+          },
+          "grossReturnRatio": {
+            "type": "number",
+            "title": "Grossreturnratio"
+          },
+          "feeRatio": {
+            "type": "number",
+            "title": "Feeratio"
+          },
+          "netReturnRatio": {
+            "type": "number",
+            "title": "Netreturnratio"
+          },
+          "entryAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entryat"
+          },
+          "entryEvidenceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entryevidenceid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entryPrice",
+          "grossReturnRatio",
+          "feeRatio",
+          "netReturnRatio"
+        ],
+        "title": "PredictionSimulation"
       },
       "PredictionStats": {
         "properties": {
@@ -7027,6 +7205,39 @@
         ],
         "title": "PredictionStats"
       },
+      "PredictionWindow": {
+        "properties": {
+          "firstDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Firstdate"
+          },
+          "firstOpenAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Firstopenat"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Enddate"
+          },
+          "endAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Endat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "firstDate",
+          "firstOpenAt",
+          "endDate",
+          "endAt"
+        ],
+        "title": "PredictionWindow"
+      },
       "Reading": {
         "properties": {
           "headline": {
@@ -7122,6 +7333,44 @@
           "asOf"
         ],
         "title": "Relationship"
+      },
+      "ReplayMetrics": {
+        "properties": {
+          "sampleCount": {
+            "type": "integer",
+            "title": "Samplecount"
+          },
+          "hitRate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hitrate"
+          },
+          "meanDirectionalReturnRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meandirectionalreturnratio"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sampleCount",
+          "hitRate",
+          "meanDirectionalReturnRatio"
+        ],
+        "title": "ReplayMetrics"
       },
       "ReportClaimRef": {
         "properties": {

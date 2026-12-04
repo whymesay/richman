@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -741,6 +741,22 @@ class ResearchStore:
             db.execute("INSERT OR IGNORE INTO monitor_rule VALUES (?, ?, ?, ?, ?)",
                        (monitor.id, monitor.enabled, _iso(monitor.nextRunAt), monitor.revision,
                         monitor.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS)))
+
+    def prediction_quotes(self, prediction: Prediction, expires: datetime) -> Generator[MarketMark]:
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT mark.value, report.created FROM research_report AS report
+                CROSS JOIN json_each(report.data, '$.marks') AS mark
+                WHERE report.period = 'intraday' AND report.created > ? AND report.created < ?
+                  AND json_extract(mark.value, '$.id') = ? AND json_extract(mark.value, '$.source') = ?
+                  AND json_extract(mark.value, '$.quality') = 'delayed'
+                ORDER BY report.created, report.rowid
+            """, (_iso(prediction.createdAt), _iso(expires), f"{prediction.instrumentId}:intraday", prediction.source))
+            for data, created in rows:
+                mark = MarketMark.model_validate_json(data)
+                if mark.asOf is not None and prediction.createdAt < mark.asOf <= datetime.fromisoformat(created):
+                    yield mark
+
 
     def add_prediction(self, prediction: Prediction) -> None:
         with self.connect() as db:

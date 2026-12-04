@@ -20,7 +20,8 @@ DEFAULT_MAX_TOKENS = 1400
 _CHINESE_NUMBER = "〇零一二两三四五六七八九十百千万亿半"
 _NUMERIC_UNIT = re.compile(
     rf"百分之\s*[\d{_CHINESE_NUMBER}]|(?:[\d{_CHINESE_NUMBER}]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred))"
-    r"\s*(?:%|(?:个\s*)?(?:百分点|基点)|个\s*点|成|(?:per\s*cent(?:age points?)?|basis points?|bps?)\b)", re.I,
+    r"\s*(?:%|(?:个\s*)?(?:百分点|基点)|个\s*点|成|pp(?![a-z\d_])|"
+    r"(?:per\s*cent(?:age points?)?|basis points?|bps?)\b)", re.I,
 )
 _RATIO_METRIC = re.compile(r"毛利率|净利润?率|利润率|收益率|回报率|概率|\b(?:margin|returns?|probability)\b", re.I)
 _RATIO_NUMBER = re.compile(rf"\d+(?:\.\d+)?|(?:为|达|升至|降至|提高|下降)\s*[{_CHINESE_NUMBER}]+")

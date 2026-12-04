@@ -136,9 +136,13 @@ class ResearchRecoveryTest(IsolatedAsyncioTestCase):
         self.assertAlmostEqual(report.changes[0].delta, 15)
 
     async def test_probability_outages_retry_and_recovery_uses_last_qualified_book(self):
+        def clock():
+            return self.now
+
         class Source(DemoPolymarket):
+            name = "polymarket"
             failure = None
-            midpoint = Decimal("0.50")
+            prices = Decimal("0.48"), Decimal("0.52")
             end = CLOSE + timedelta(hours=12)
 
             async def markets(self, condition_id=None):
@@ -152,10 +156,16 @@ class ResearchRecoveryTest(IsolatedAsyncioTestCase):
                     raise UpstreamUnavailable
                 if self.failure == "timeout":
                     raise TimeoutError
-                return Book(self.midpoint - Decimal("0.02"), self.midpoint + Decimal("0.02"))
+                return Book(*self.prices, clock(), Decimal(10), Decimal(10))
 
         source = Source()
-        markets = PredictionMarkets(source, now=lambda: self.now, elapsed=lambda: self.now.timestamp())
+        markets = PredictionMarkets(source, now=clock, elapsed=lambda: clock().timestamp())
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_RESEARCH_NOTIFICATION_URLS": "json://127.0.0.1/research"}))
+        self.enterContext(patch.object(logging.getLogger("apprise"), "disabled"))
+        acknowledgment = Response()
+        acknowledgment.status_code = 200
+        acknowledgment._content = b"{}"
+        sent = self.enterContext(patch("requests.sessions.Session.send", autospec=True, return_value=acknowledgment))
         engine = self.make_engine()
         monitor = engine.store.save_monitor(MonitorDraft(name="四小时盘口观察", trigger="probability", conditionId=DEMO_OPEN,
                                                          intervalMinutes=240, notify=True), self.now)
@@ -182,25 +192,46 @@ class ResearchRecoveryTest(IsolatedAsyncioTestCase):
             engine = self.make_engine()
 
         source.failure = None
-        source.midpoint = Decimal("0.65")
+        source.prices = Decimal("0.56"), Decimal("0.60")
         await engine._run_due_monitors(markets)
         report = engine.store.latest(task_id=monitor.id)
+        self.assertIsNotNone(report)
         signal, = (item for item in report.signals if item.kind == "probability")
         self.assertEqual(signal.evidenceIds[1], baseline.evidenceId)
-        self.assertEqual(report.changes[0].delta, 15)
+        change, = report.changes
+        self.assertEqual((change.previousValue, change.delta, change.unit), (50, 8, "pp"))
         completed = engine.store.runs()[0]
         self.assertEqual((completed.status, completed.retryAttempt), ("completed", 3))
         state = engine.store.monitor(monitor.id)
         self.assertEqual((state.lastSuccessAt, state.lastError, state.nextRetryAt), (self.now, None, None))
+        delivery, = completed.deliveries
+        self.assertEqual((delivery.signalId, delivery.status), (signal.id, "pending"))
+        await engine.deliver_notifications()
+        await engine.deliver_notifications()
+        sent.assert_called_once()
+        body = json.loads(sent.call_args.args[1].body)["message"]
+        self.assertIn("+8.00 个百分点", body)
+        self.assertIn(f"/history/{report.id}", body)
+        delivery, = engine.store.runs()[0].deliveries
+        self.assertEqual((delivery.status, delivery.attempts), ("sent", 1))
 
         self.now = CLOSE + timedelta(hours=8)
-        source.midpoint = Decimal("0.68")
+        source.failure = "metadata"
+        await engine._run_due_monitors(markets)
+        waiting = engine.store.monitor(monitor.id)
+        self.assertEqual(waiting.nextRetryAt, self.now + timedelta(minutes=5))
+        self.now = waiting.nextRetryAt
+        source.failure = None
+        source.prices = Decimal("0.6399"), Decimal("0.6800")
         await engine._run_due_monitors(markets)
         below = engine.store.runs()[0]
         state = engine.store.monitor(monitor.id)
-        self.assertEqual((below.status, below.reason, below.deliveries), ("skipped", "probability_below_threshold", []))
+        self.assertEqual((below.status, below.reason, below.retryAttempt, below.deliveries),
+                         ("skipped", "probability_below_threshold", 1, []))
         self.assertEqual((state.lastError, state.nextRetryAt), (None, None))
-        self.assertEqual(engine.store.probability_observation(monitor.id, mark_id).value, 68)
+        self.assertAlmostEqual(engine.store.probability_observation(monitor.id, mark_id).value, 65.995)
+        await engine.deliver_notifications()
+        sent.assert_called_once()
 
         self.now = source.end
         await engine._run_due_monitors(markets)

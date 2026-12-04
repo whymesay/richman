@@ -409,10 +409,12 @@ class ResearchTerminalTest(TestCase):
             payload = json.loads(json.loads(request.content)["messages"][1]["content"])
             requests.append(payload)
             margin, = payload["numericFacts"]
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"reading": {
-                "headline": "财报核对", "summary": [{"factRef": margin["ref"], "evidenceIds": margin["refs"]}],
-                "risks": [], "nextChecks": [],
-            }})}}]})
+            summary = [{"text": text, "evidenceIds": margin["refs"]} for text in (
+                "Yes 盘口中点上升了 99 pp。", "Yes 盘口中点上升了 99 个百分点。", "Yes 盘口中点有 99ＰＰ的涨幅。",
+            )]
+            summary.append({"factRef": margin["ref"], "evidenceIds": margin["refs"]})
+            reading = {"headline": "财报核对", "summary": summary, "risks": [], "nextChecks": []}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"reading": reading})}}]})
 
         with TestClient(app) as client:
             client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
@@ -461,6 +463,10 @@ class ResearchTerminalTest(TestCase):
                         finding, = result["tools"]
                         self.assertEqual((finding["title"], finding["earningsWindows"]), ("XNAS:MU · 净利率", []))
                         ref, = finding["evidenceIds"]
+                        self.assertEqual(result["method"], "local_model")
+                        claim, = result["reading"]["summary"]
+                        self.assertEqual(claim["evidenceIds"], [ref])
+                        self.assertEqual((claim["numericFact"]["metric"], claim["numericFact"]["value"]), ("net_margin", expected))
                         calculation = items[ref]
                         self.assertEqual(calculation["value"], expected)
                         filings = [items[operand]["filing"] for operand in calculation["calculation"]["inputEvidenceIds"]]

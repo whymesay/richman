@@ -1,22 +1,24 @@
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Collection, Generator, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from json import dumps
 from pathlib import Path
 from threading import Lock
-from typing import TypeVar
+from typing import Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel
 
-from .models import Overview
-from .research_analysis import EVENT_WINDOW, macro_evidence
+from .models import Instrument, Overview
+from .research_analysis import EVENT_WINDOW, assets_for, event_evidence_versions, filing_archive, macro_evidence, news_available_at, with_event_analysis
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
-    EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, ReportSummary,
-    ResearchPeriod, ResearchReport, RunRecord, StoredFinancialEvent, Thesis, ThesisDraft, ThesisEdit,
+    EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
+    ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis, StoredFinancialEvent,
+    StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
 from .research_sources import SourceBatch
 
@@ -26,11 +28,23 @@ CREATE TABLE IF NOT EXISTS research_run (
     id TEXT PRIMARY KEY, task_id TEXT, started TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS active_research ON research_run(status, started);
+CREATE INDEX IF NOT EXISTS research_run_started ON research_run(started);
+CREATE INDEX IF NOT EXISTS research_run_task ON research_run(task_id) WHERE task_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS research_report (
     id TEXT PRIMARY KEY REFERENCES research_run(id), period TEXT NOT NULL, created TEXT NOT NULL,
     data TEXT NOT NULL, sources TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS report_created ON research_report(created DESC);
+CREATE INDEX IF NOT EXISTS report_period_created ON research_report(period, created);
+CREATE TABLE IF NOT EXISTS workspace_answer (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS research_delivery (
+    signal_id TEXT NOT NULL, channel_id TEXT NOT NULL, report_id TEXT NOT NULL REFERENCES research_report(id),
+    channel TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt TEXT, claim_until TEXT, sent_at TEXT,
+    PRIMARY KEY(signal_id, channel_id)
+);
+CREATE INDEX IF NOT EXISTS research_delivery_due ON research_delivery(next_attempt) WHERE next_attempt IS NOT NULL;
+CREATE INDEX IF NOT EXISTS research_delivery_report ON research_delivery(report_id);
 CREATE TABLE IF NOT EXISTS market_snapshot (
     id TEXT PRIMARY KEY, data TEXT NOT NULL
 );
@@ -43,7 +57,8 @@ CREATE INDEX IF NOT EXISTS instrument_snapshots ON report_snapshot(instrument_id
 CREATE TABLE IF NOT EXISTS research_evidence (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS macro_vintage (
     series TEXT NOT NULL, period TEXT NOT NULL, observed TEXT NOT NULL, value REAL NOT NULL,
-    evidence_id TEXT REFERENCES research_evidence(id), PRIMARY KEY(series, period, observed)
+    evidence_id TEXT REFERENCES research_evidence(id), vendor TEXT NOT NULL DEFAULT 'fred', vintage TEXT,
+    PRIMARY KEY(series, period, observed)
 );
 CREATE INDEX IF NOT EXISTS macro_replay ON macro_vintage(series, observed DESC, period DESC) WHERE evidence_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS prediction_observation (
@@ -51,6 +66,10 @@ CREATE TABLE IF NOT EXISTS prediction_observation (
 );
 CREATE TABLE IF NOT EXISTS financial_event (id TEXT PRIMARY KEY, published TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS event_published ON financial_event(published DESC);
+CREATE TABLE IF NOT EXISTS financial_event_analysis (
+    event_id TEXT NOT NULL REFERENCES financial_event(id), revision INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(event_id, revision)
+);
 CREATE TABLE IF NOT EXISTS research_thesis (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS thesis_revision (
     thesis_id TEXT NOT NULL REFERENCES research_thesis(id), revision INTEGER NOT NULL, data TEXT NOT NULL,
@@ -60,13 +79,77 @@ CREATE TABLE IF NOT EXISTS monitor_rule (
     id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, next_run TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS monitor_due ON monitor_rule(enabled, next_run);
+CREATE TABLE IF NOT EXISTS monitor_recovery (
+    monitor_id TEXT PRIMARY KEY REFERENCES monitor_rule(id), revision INTEGER NOT NULL,
+    retry_count INTEGER NOT NULL, next_retry TEXT, last_error TEXT, last_success TEXT
+);
 CREATE TABLE IF NOT EXISTS prediction (
     id TEXT PRIMARY KEY, created TEXT NOT NULL, data TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS prediction_evaluation (id TEXT PRIMARY KEY REFERENCES prediction(id), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS portfolio_position (instrument_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS research_watchlist (instrument_id TEXT PRIMARY KEY NOT NULL);
 """
 Model = TypeVar("Model", bound=BaseModel)
+RETRY_DELAY = timedelta(minutes=5)
+MAX_MONITOR_RETRIES = 3
+RUN_TIMEOUT = timedelta(minutes=20)
+DELIVERY_LEASE = timedelta(minutes=1)
+MONITOR_RECOVERY_FIELDS = {"retryCount", "nextRetryAt", "lastError", "lastSuccessAt"}
+MONITOR_SELECT = """
+    SELECT json_set(m.data, '$.retryCount', coalesce(r.retry_count, 0), '$.nextRetryAt', r.next_retry,
+                    '$.lastError', r.last_error, '$.lastSuccessAt', r.last_success)
+    FROM monitor_rule AS m LEFT JOIN monitor_recovery AS r ON r.monitor_id = m.id AND r.revision = m.revision
+"""
+
+
+@dataclass(frozen=True)
+class ArchiveFilters:
+    start: date | None = None
+    end: date | None = None
+    instrument: str | None = None
+    thesis: str | None = None
+    task: str | None = None
+    cursor: tuple[str, str] | None = None
+    newer: bool = False
+
+
+@dataclass
+class ArchivePage[Item]:
+    items: list[Item]
+    previous: tuple[str, str] | None
+    next: tuple[str, str] | None
+
+
+def _archive_page(
+    db: sqlite3.Connection, select: str, timestamp: Literal["created", "published"], limit: int,
+    filters: ArchiveFilters, conditions: list[str], params: list[str],
+) -> ArchivePage[tuple]:
+    column = f"entry.{timestamp}"
+    if filters.start is not None:
+        conditions.append(f"{column} >= ?")
+        params.append(filters.start.isoformat())
+    if filters.end is not None and filters.end < date.max:
+        conditions.append(f"{column} < ?")
+        params.append((filters.end + timedelta(days=1)).isoformat())
+    if filters.cursor is not None:
+        at, entry_id = filters.cursor
+        comparison, id_comparison = (">", "<") if filters.newer else ("<", ">")
+        conditions.append(f"{column} {comparison}= ? AND ({column} {comparison} ? OR entry.id {id_comparison} ?)")
+        params.extend((at, at, entry_id))
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
+    order = f"{column} ASC, entry.id DESC" if filters.newer else f"{column} DESC, entry.id ASC"
+    rows = db.execute(f"{select} {where} ORDER BY {order} LIMIT ?", (*params, limit + 1)).fetchall()
+    has_more = len(rows) > limit
+    if has_more:
+        rows.pop()
+    if not rows:
+        return ArchivePage(rows, None, None)
+    if filters.newer:
+        rows.reverse()
+    has_previous, has_next = ((has_more, True) if filters.newer else (filters.cursor is not None, has_more))
+    return ArchivePage(rows, (rows[0][1], rows[0][0]) if has_previous else None,
+                       (rows[-1][1], rows[-1][0]) if has_next else None)
 
 
 def _iso(value: datetime) -> str:
@@ -81,31 +164,102 @@ def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
     return [model.model_validate_json(row[0]) for row in cursor]
 
 
+def _latest_report_row(
+    db: sqlite3.Connection, period: ResearchPeriod | None, column: Literal["id", "data"],
+    before: datetime | None = None,
+) -> sqlite3.Row | None:
+    cutoff = _iso(before) if before else None
+    return db.execute(f"""
+        SELECT {column} FROM research_report WHERE (? IS NULL OR period = ?) AND (? IS NULL OR created < ?)
+        ORDER BY created DESC, rowid DESC LIMIT 1
+    """, (period, period, cutoff, cutoff)).fetchone()
+
+
+def _archive_evidence(db: sqlite3.Connection, items: list[EvidenceItem]) -> None:
+    db.executemany("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)",
+                   ((item.id, item.model_dump_json()) for item in items))
+
+
 def _archive_macro(db: sqlite3.Connection, batch: SourceBatch, at: datetime) -> None:
     observed = _iso(at)
-    statuses = {status.source: status.status for status in batch.statuses}
     for series in batch.macro:
-        if statuses.get(f"fred:{series.id}", "fresh") != "fresh":
+        status = batch.macro_status(series.id)
+        if status and status.status != "fresh":
             continue
-        # 每个观察期内的 observed 唯一。SQLite 取 MAX 所在行的 value。
-        known = {period: value for period, value, _ in db.execute("""
-            SELECT period, value, MAX(observed) FROM macro_vintage WHERE series = ? GROUP BY period
-        """, (series.id,))}
+        source = status.source if status else f"fred:{series.id}"
+        vendor = source.split(":", 1)[0]
+        # 每个观察期内的 observed 唯一。SQLite 取 MAX 所在行的值和版本。
+        known = {period: (value, vintage, last_seen) for period, value, vintage, last_seen in db.execute("""
+            SELECT period, value, vintage, MAX(observed) FROM macro_vintage
+            WHERE series = ? AND vendor = ? GROUP BY period
+        """, (series.id, vendor))}
+        seen_periods = {period for period, in db.execute("SELECT DISTINCT period FROM macro_vintage WHERE series = ?", (series.id,))}
         for point in series.observations:
-            period = point.date.isoformat()
-            if known.get(period) == point.value:
-                continue
+            period, vintage = point.date.isoformat(), point.vintageDate.isoformat()
+            previous = known.get(period)
+            if previous is not None:
+                old_value, old_vintage, last_seen = previous
+                if old_vintage and vintage < old_vintage:
+                    continue
+                if old_value == point.value:
+                    if vendor != "fred" and (old_vintage is None or vintage > old_vintage):
+                        db.execute("UPDATE macro_vintage SET vintage = ? WHERE series = ? AND period = ? AND observed = ?",
+                                   (vintage, series.id, period, last_seen))
+                    continue
             evidence_id = None
-            if known:
-                item = macro_evidence(series, point, at)
+            if previous is not None or (known and period not in seen_periods):
+                item = macro_evidence(series, point, at, source)
                 evidence_id = item.id
                 db.execute("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)", (item.id, item.model_dump_json()))
-            db.execute("INSERT OR IGNORE INTO macro_vintage VALUES (?, ?, ?, ?, ?)",
-                       (series.id, period, observed, point.value, evidence_id))
+            db.execute("""
+                INSERT OR IGNORE INTO macro_vintage(series, period, observed, value, evidence_id, vendor, vintage)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (series.id, period, observed, point.value, evidence_id, vendor, vintage))
 
 
 class ResearchConflict(Exception):
     pass
+
+
+def _save_monitor_recovery(db: sqlite3.Connection, monitor: Monitor) -> None:
+    db.execute("""
+        INSERT INTO monitor_recovery VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(monitor_id) DO UPDATE SET
+        revision = excluded.revision, retry_count = excluded.retry_count, next_retry = excluded.next_retry,
+        last_error = excluded.last_error, last_success = excluded.last_success
+    """, (monitor.id, monitor.revision, monitor.retryCount, _iso(monitor.nextRetryAt) if monitor.nextRetryAt else None,
+          monitor.lastError, _iso(monitor.lastSuccessAt) if monitor.lastSuccessAt else None))
+
+
+def _complete_run(db: sqlite3.Connection, run: StoredRun, now: datetime, status: str, reason: str | None,
+                  success_at: datetime | None = None) -> None:
+    done = run.model_copy(update={"status": status, "completedAt": now, "reason": reason})
+    cursor = db.execute("UPDATE research_run SET status = ?, data = ? WHERE id = ? AND status = 'running'",
+                        (done.status, done.model_dump_json(), done.id))
+    if cursor.rowcount != 1:
+        raise ResearchConflict("run_expired")
+    if run.monitorRevision is None or (not run.scheduled and success_at is None):
+        return
+    monitor = _row(db.execute(MONITOR_SELECT + "WHERE m.id = ? AND m.revision = ?",
+                              (run.taskId, run.monitorRevision)).fetchone(), Monitor)
+    if monitor is None:
+        return
+    if run.scheduled:
+        failed = status == "failed"
+        retry_at = now + RETRY_DELAY
+        monitor.retryCount = run.retryAttempt if failed else 0
+        monitor.nextRetryAt = (retry_at if failed and run.retryAttempt < MAX_MONITOR_RETRIES
+                               and retry_at < monitor.nextRunAt else None)
+        monitor.lastError = reason if failed else None
+    if success_at is not None:
+        monitor.lastSuccessAt = success_at
+    _save_monitor_recovery(db, monitor)
+
+
+def _expire_runs(db: sqlite3.Connection, now: datetime) -> None:
+    expired = _rows(db.execute("SELECT data FROM research_run WHERE status = 'running' AND started <= ?",
+                               (_iso(now - RUN_TIMEOUT),)), StoredRun)
+    for run in expired:
+        _complete_run(db, run, now, "failed", "run_interrupted")
 
 
 class ResearchStore:
@@ -150,6 +304,10 @@ class ResearchStore:
                 db.executescript(SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    macro_columns = {row[1] for row in db.execute("PRAGMA table_info(macro_vintage)")}
+                    if "vendor" not in macro_columns:
+                        db.execute("ALTER TABLE macro_vintage ADD COLUMN vendor TEXT NOT NULL DEFAULT 'fred'")
+                        db.execute("ALTER TABLE macro_vintage ADD COLUMN vintage TEXT")
                     if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                         reports = db.execute("""
                             SELECT sources, created FROM research_report WHERE json_array_length(sources, '$.macro') > 0
@@ -174,56 +332,90 @@ class ResearchStore:
         finally:
             db.close()
 
-    def claim(self, period: ResearchPeriod, now: datetime, task: Monitor | None, next_at: datetime | None) -> RunRecord:
-        run = RunRecord(id=uuid4().hex, period=period, taskId=task.id if task else None, startedAt=now)
+    def watched_instruments(self) -> list[str]:
+        with self.connect() as db:
+            return [instrument_id for (instrument_id,) in db.execute("SELECT instrument_id FROM research_watchlist ORDER BY rowid")]
+
+    def follow_instrument(self, instrument_id: str) -> None:
+        with self.connect() as db:
+            db.execute("INSERT INTO research_watchlist VALUES (?) ON CONFLICT(instrument_id) DO NOTHING", (instrument_id,))
+
+    def claim(self, period: ResearchPeriod, now: datetime, task: Monitor | None, next_at: datetime | None) -> StoredRun:
+        attempt = 0
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            active = db.execute("SELECT data FROM research_run WHERE status = 'running'")
-            for old in _rows(active, RunRecord):
-                if old.startedAt > now - timedelta(minutes=20):
-                    raise ResearchConflict("research_running")
-                failed = old.model_copy(update={"status": "failed", "completedAt": now, "reason": "run_interrupted"})
-                db.execute("UPDATE research_run SET status = ?, data = ? WHERE id = ?", (failed.status, failed.model_dump_json(), old.id))
+            _expire_runs(db, now)
+            if db.execute("SELECT 1 FROM research_run WHERE status = 'running' LIMIT 1").fetchone():
+                raise ResearchConflict("research_running")
             if task and next_at is not None:
-                updated = task.model_copy(update={"lastRunAt": now, "nextRunAt": next_at})
-                cursor = db.execute("""
-                    UPDATE monitor_rule SET next_run = ?, data = ?
-                    WHERE id = ? AND revision = ? AND next_run = ? AND enabled = 1
-                """, (_iso(next_at), updated.model_dump_json(), task.id, task.revision, _iso(task.nextRunAt)))
-                if cursor.rowcount != 1:
+                current = _row(db.execute(MONITOR_SELECT + "WHERE m.id = ? AND m.revision = ? AND m.enabled = 1",
+                                          (task.id, task.revision)).fetchone(), Monitor)
+                if current is None or (current.nextRunAt, current.nextRetryAt) != (task.nextRunAt, task.nextRetryAt):
                     raise ResearchConflict("monitor_changed")
+                if current.nextRunAt <= now:
+                    current.nextRunAt = next_at
+                elif current.nextRetryAt is not None and current.nextRetryAt <= now:
+                    attempt = current.retryCount + 1
+                else:
+                    raise ResearchConflict("monitor_changed")
+                current.lastRunAt = now
+                current.retryCount = attempt
+                current.nextRetryAt = None
+                db.execute("UPDATE monitor_rule SET next_run = ?, data = ? WHERE id = ?",
+                           (_iso(current.nextRunAt), current.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS), current.id))
+                _save_monitor_recovery(db, current)
+            run = StoredRun(id=uuid4().hex, period=period, taskId=task.id if task else None, startedAt=now,
+                            monitorRevision=task.revision if task else None, scheduled=next_at is not None, retryAttempt=attempt)
             db.execute("INSERT INTO research_run VALUES (?, ?, ?, ?, ?)",
                        (run.id, run.taskId, _iso(now), run.status, run.model_dump_json()))
         return run
 
     def finish(
-        self, run: RunRecord, now: datetime, *, report: ResearchReport | None = None,
+        self, run: StoredRun, now: datetime, *, report: ResearchReport | None = None,
         snapshots: dict[str, Overview] | None = None, batch: SourceBatch | None = None,
-        events: list[FinancialEvent] | None = None, evaluations: list[PredictionEvaluation] | None = None,
+        events: list[StoredFinancialEvent] | None = None, event_analyses: dict[str, StoredEventAnalysis] | None = None,
+        evaluations: list[PredictionEvaluation] | None = None,
+        observation: tuple[str, MarketMark, EvidenceItem] | None = None,
+        notifications: list[tuple[str, str, str, str]] | None = None,
         status: str = "completed", reason: str | None = None,
     ) -> None:
-        done = run.model_copy(update={"status": status, "completedAt": now, "reason": reason})
         with self.connect() as db:
-            cursor = db.execute("UPDATE research_run SET status = ?, data = ? WHERE id = ? AND status = 'running'",
-                                (done.status, done.model_dump_json(), done.id))
-            if cursor.rowcount != 1:
-                raise ResearchConflict("run_expired")
+            _complete_run(db, run, now, status, reason, report.createdAt if report else None)
+            if observation:
+                series, mark, item = observation
+                if mark.quality == "midpoint":
+                    db.execute("""
+                        INSERT INTO prediction_observation VALUES (?, ?, ?) ON CONFLICT(series, mark_id) DO UPDATE SET
+                        data = excluded.data
+                    """, (series, mark.id, mark.model_dump_json()))
+                    _archive_evidence(db, [item])
             if report is not None and batch is not None:
                 db.execute("INSERT INTO research_report VALUES (?, ?, ?, ?, ?)",
                            (report.id, report.period, _iso(report.createdAt), report.model_dump_json(), batch.model_dump_json()))
+                if notifications:
+                    available = _iso(now)
+                    db.executemany("""
+                        INSERT INTO research_delivery (signal_id, channel_id, channel, body, report_id, next_attempt)
+                        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(signal_id, channel_id) DO NOTHING
+                    """, ((signal, channel_id, channel, body, report.id, available)
+                          for signal, channel_id, channel, body in notifications))
                 for instrument, snapshot in (snapshots or {}).items():
                     # 对外快照 ID 忽略获取时间，以便行情引用保持稳定。归档按完整观测区分版本。
                     serialized = snapshot.model_dump_json()
                     archive_id = sha256(serialized.encode()).hexdigest()
                     db.execute("INSERT OR IGNORE INTO market_snapshot VALUES (?, ?)", (archive_id, serialized))
                     db.execute("INSERT INTO report_snapshot VALUES (?, ?, ?, ?)", (report.id, instrument, archive_id, _iso(now)))
-                db.executemany("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)",
-                               [(item.id, item.model_dump_json()) for item in report.evidence])
+                _archive_evidence(db, report.evidence)
                 _archive_macro(db, batch, report.createdAt)
                 db.executemany("""
                     INSERT INTO financial_event VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                     published = excluded.published, data = excluded.data
-                """, [(event.id, _iso(event.publishedAt), event.model_dump_json()) for event in (events or [])])
+                """, [(event.id, _iso(event.publishedAt), event.model_dump_json(exclude={"analysis"}))
+                      for event in (events or [])])
+                if event_analyses:
+                    db.executemany("INSERT INTO financial_event_analysis VALUES (?, ?, ?)",
+                                   [(event_id, analysis.revision, analysis.model_dump_json())
+                                    for event_id, analysis in event_analyses.items()])
             db.executemany("INSERT OR IGNORE INTO prediction_evaluation VALUES (?, ?)",
                            [(evaluation.predictionId, evaluation.model_dump_json()) for evaluation in (evaluations or [])])
 
@@ -231,50 +423,118 @@ class ResearchStore:
         with self.connect() as db:
             return _row(db.execute("SELECT data FROM research_report WHERE id = ?", (report_id,)).fetchone(), ResearchReport)
 
-    def latest(self, period: ResearchPeriod | None = None, task_id: str | None = None) -> ResearchReport | None:
+    def save_workspace_answer(self, answer: WorkspaceResult) -> None:
+        with self.connect() as db:
+            db.execute("INSERT INTO workspace_answer VALUES (?, ?)", (answer.id, answer.model_dump_json()))
+
+    def workspace_answer(self, answer_id: str) -> WorkspaceResult | None:
+        with self.connect() as db:
+            return _row(db.execute("SELECT data FROM workspace_answer WHERE id = ?", (answer_id,)).fetchone(), WorkspaceResult)
+
+    def latest(
+        self, period: ResearchPeriod | None = None, task_id: str | None = None, *, before: datetime | None = None,
+    ) -> ResearchReport | None:
         with self.connect() as db:
             if task_id is not None:
+                cutoff = _iso(before) if before else None
                 return _row(db.execute("""
                     SELECT r.data FROM research_report r JOIN research_run u ON u.id = r.id
-                    WHERE u.task_id = ? ORDER BY r.created DESC LIMIT 1
-                """, (task_id,)).fetchone(), ResearchReport)
-            return _row(db.execute("""
-                SELECT data FROM research_report WHERE (? IS NULL OR period = ?) ORDER BY created DESC LIMIT 1
-            """, (period, period)).fetchone(), ResearchReport)
+                    WHERE u.task_id = ? AND (? IS NULL OR r.created < ?) ORDER BY r.created DESC LIMIT 1
+                """, (task_id, cutoff, cutoff)).fetchone(), ResearchReport)
+            return _row(_latest_report_row(db, period, "data", before), ResearchReport)
 
-    def observe_probability(self, series: str, mark: MarketMark, evidence: EvidenceItem) -> MarketMark | None:
+    def latest_report_id(self, period: ResearchPeriod | None = None) -> str | None:
         with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            previous = _row(db.execute("SELECT data FROM prediction_observation WHERE series = ? AND mark_id = ?",
-                                       (series, mark.id)).fetchone(), MarketMark)
-            if mark.quality == "midpoint" and (previous is None or (mark.asOf and previous.asOf and mark.asOf > previous.asOf)):
-                db.execute("INSERT OR REPLACE INTO prediction_observation VALUES (?, ?, ?)",
-                           (series, mark.id, mark.model_dump_json()))
-                db.execute("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)", (evidence.id, evidence.model_dump_json()))
-            return previous
+            row = _latest_report_row(db, period, "id")
+            return row[0] if row else None
 
-    def macro_updates(self, series: str) -> list[tuple[str, str, datetime]]:
+    def probability_observation(self, series: str, mark_id: str) -> MarketMark | None:
+        with self.connect() as db:
+            return _row(db.execute("SELECT data FROM prediction_observation WHERE series = ? AND mark_id = ?",
+                                   (series, mark_id)).fetchone(), MarketMark)
+
+    def claim_delivery(self, now: datetime, channels: tuple[str, ...]) -> tuple[str, str, str, str] | None:
+        due = _iso(now)
+        until = _iso(now + DELIVERY_LEASE)
+        placeholders = ",".join("?" for _ in channels)
+        with self.connect() as db:
+            row = db.execute(f"""
+                UPDATE research_delivery SET claim_until = ?, attempts = attempts + 1 WHERE rowid = (
+                    SELECT rowid FROM research_delivery WHERE next_attempt <= ? AND (claim_until IS NULL OR claim_until <= ?)
+                    AND channel_id IN ({placeholders}) ORDER BY next_attempt, rowid LIMIT 1
+                ) RETURNING signal_id, channel_id, body
+            """, (until, due, due, *channels)).fetchone()
+            return (*row, until) if row else None
+
+    def finish_delivery(self, signal: str, channel: str, lease: str, now: datetime, sent: bool) -> None:
+        status, next_at, sent_at = ("sent", None, _iso(now)) if sent else ("retry", _iso(now + RETRY_DELAY), None)
+        with self.connect() as db:
+            db.execute("""
+                UPDATE research_delivery SET status = ?, next_attempt = ?, sent_at = ?, claim_until = NULL
+                WHERE signal_id = ? AND channel_id = ? AND claim_until = ?
+            """, (status, next_at, sent_at, signal, channel, lease))
+
+    def macro_updates(self, series: str, *, before: datetime | None = None) -> list[tuple[str, str, datetime]]:
+        cutoff = _iso(before) if before else None
         with self.connect() as db:
             rows = db.execute("""
                 SELECT json_extract(e.data, '$.title'), v.period, v.value, json_extract(e.data, '$.unit'), v.evidence_id, v.observed
                 FROM macro_vintage v JOIN research_evidence e ON e.id = v.evidence_id
-                WHERE v.series = ? AND v.evidence_id IS NOT NULL ORDER BY v.observed DESC, v.period DESC LIMIT 400
-            """, (series,))
+                WHERE v.series = ? AND v.evidence_id IS NOT NULL AND (? IS NULL OR v.observed < ?)
+                ORDER BY v.observed DESC, v.period DESC LIMIT 400
+            """, (series, cutoff, cutoff))
             return [(f"{title} · {period} · {value:g} {unit}", evidence_id, datetime.fromisoformat(observed))
                     for title, period, value, unit, evidence_id, observed in rows]
 
     def history(self, limit: int) -> list[ReportSummary]:
+        return self.search_history(limit).items
+
+    def search_history(self, limit: int, filters: ArchiveFilters = ArchiveFilters()) -> ArchivePage[ReportSummary]:
+        conditions, params = [], []
+        if filters.instrument:
+            conditions.append("""
+                (EXISTS (SELECT 1 FROM report_snapshot WHERE report_id = entry.id AND instrument_id = ?)
+                 OR EXISTS (SELECT 1 FROM json_each(entry.data, '$.evidence') AS evidence
+                            CROSS JOIN json_each(evidence.value, '$.instruments') AS instrument WHERE instrument.value = ?))
+            """)
+            params.extend((filters.instrument, filters.instrument))
+        if filters.thesis:
+            conditions.append("""
+                EXISTS (SELECT 1 FROM json_each(entry.data, '$.theses') AS review
+                        WHERE json_extract(review.value, '$.thesisId') = ?)
+            """)
+            params.append(filters.thesis)
+        if filters.task:
+            conditions.append("entry.id IN (SELECT id FROM research_run WHERE task_id = ?)")
+            params.append(filters.task)
         with self.connect() as db:
-            query = list(db.execute("""
-                SELECT id, period, created, json_extract(data, '$.reading.headline'),
-                       json_extract(data, '$.method'), json_extract(data, '$.taskId')
-                FROM research_report ORDER BY created DESC LIMIT ?
-            """, (limit,)))
-        return [ReportSummary(id=row[0], period=row[1], createdAt=row[2], headline=row[3], method=row[4], taskId=row[5]) for row in query]
+            page = _archive_page(db, """
+                SELECT entry.id, entry.created, entry.period, json_extract(entry.data, '$.reading.headline'),
+                       json_extract(entry.data, '$.method'), json_extract(entry.data, '$.taskId')
+                FROM research_report AS entry
+            """, "created", limit, filters, conditions, params)
+        reports = [ReportSummary(id=entry_id, createdAt=created, period=period, headline=headline, method=method, taskId=task)
+                   for entry_id, created, period, headline, method, task in page.items]
+        return ArchivePage(reports, page.previous, page.next)
 
     def runs(self, limit: int = 30) -> list[RunRecord]:
         with self.connect() as db:
-            return _rows(db.execute("SELECT data FROM research_run ORDER BY started DESC LIMIT ?", (limit,)), RunRecord)
+            db.execute("BEGIN")
+            runs = _rows(db.execute("SELECT data FROM research_run ORDER BY started DESC, rowid DESC LIMIT ?", (limit,)), RunRecord)
+            if not runs:
+                return runs
+            by_id = {run.id: run for run in runs}
+            placeholders = ",".join("?" for _ in by_id)
+            rows = db.execute(f"""
+                SELECT report_id, signal_id, channel_id, channel, status, attempts, next_attempt, sent_at
+                FROM research_delivery WHERE report_id IN ({placeholders}) ORDER BY rowid
+            """, tuple(by_id))
+            for report_id, signal, channel_id, channel, status, attempts, next_at, sent_at in rows:
+                by_id[report_id].deliveries.append(NotificationDelivery(
+                    signalId=signal, channelId=channel_id, channel=channel, status=status, attempts=attempts,
+                    nextAttemptAt=next_at, sentAt=sent_at,
+                ))
+            return runs
 
     def source_batch(self, report_id: str | None = None) -> SourceBatch:
         with self.connect() as db:
@@ -291,32 +551,66 @@ class ResearchStore:
             """, (report_id,))
             return {snapshot.instrument.id: snapshot for snapshot in _rows(query, Overview)}
 
-    def snapshot(self, instrument_id: str) -> Overview | None:
+    def snapshot(self, instrument_id: str, *, before: datetime | None = None) -> Overview | None:
+        cutoff = _iso(before) if before else None
         with self.connect() as db:
             return _row(db.execute("""
                 SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
-                WHERE instrument_id = ? ORDER BY observed DESC LIMIT 1
-            """, (instrument_id,)).fetchone(), Overview)
+                WHERE instrument_id = ? AND (? IS NULL OR r.observed < ?) ORDER BY observed DESC LIMIT 1
+            """, (instrument_id, cutoff, cutoff)).fetchone(), Overview)
 
-    def price_replay(self, snapshot: Overview, horizon: int, lookback: int) -> BacktestResult:
+    def price_replay(self, snapshot: Overview, horizon: int, lookback: int, *, before: datetime | None = None) -> BacktestResult:
+        cutoff = _iso(before) if before else None
         with self.connect() as db:
             rows = db.execute("""
                 SELECT MIN(r.observed), s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
                 WHERE r.instrument_id = ? AND json_extract(s.data, '$.marketMeta.source') = ?
+                AND (? IS NULL OR r.observed < ?)
                 GROUP BY r.snapshot_id ORDER BY MIN(r.observed), r.snapshot_id
-            """, (snapshot.instrument.id, snapshot.marketMeta.source))
+            """, (snapshot.instrument.id, snapshot.marketMeta.source, cutoff, cutoff))
             archives = ((datetime.fromisoformat(observed), Overview.model_validate_json(data)) for observed, data in rows)
             return backtest_direction(snapshot, horizon, lookback, archives=archives)
 
-    def evidence(self, ids: list[str]) -> list[EvidenceItem]:
+    def save_evidence(self, items: list[EvidenceItem]) -> None:
+        with self.connect() as db:
+            _archive_evidence(db, items)
+
+    def evidence(self, ids: list[str], *, report_id: str | None = None) -> list[EvidenceItem]:
         if not ids:
             return []
         placeholders = ",".join("?" for _ in ids)
         with self.connect() as db:
+            if report_id is not None:
+                return _rows(db.execute(f"""
+                    SELECT item.value FROM research_report AS report, json_each(report.data, '$.evidence') AS item
+                    WHERE report.id = ? AND json_extract(item.value, '$.id') IN ({placeholders})
+                """, (report_id, *ids)), EvidenceItem)
             return _rows(db.execute(f"SELECT data FROM research_evidence WHERE id IN ({placeholders})", ids), EvidenceItem)
 
+    def workspace_evidence_before(self, before: datetime) -> list[EvidenceItem]:
+        with self.connect() as db:
+            return _rows(db.execute("""
+                SELECT data FROM (
+                    SELECT member.value AS data, row_number() OVER (
+                        PARTITION BY json_extract(member.value, '$.id') ORDER BY report.created DESC, report.rowid DESC
+                    ) AS version
+                    FROM research_report AS report CROSS JOIN json_each(report.data, '$.evidence') AS member
+                    WHERE report.created < ?
+                ) WHERE version = 1
+            """, (_iso(before),)), EvidenceItem)
+
+    def official_news(self, instrument: str) -> list[EvidenceItem]:
+        with self.connect() as db:
+            return _rows(db.execute("""
+                SELECT data FROM research_evidence
+                WHERE json_extract(data, '$.kind') = 'news' AND json_extract(data, '$.nature') = 'official'
+                  AND json_extract(data, '$.source') != 'demo'
+                  AND (coalesce(json_array_length(data, '$.instruments'), 0) = 0
+                       OR EXISTS (SELECT 1 FROM json_each(data, '$.instruments') WHERE value = ?))
+            """, (instrument,)), EvidenceItem)
+
     def event_candidates(self, news: list[EvidenceItem], archived: list[EvidenceItem]) -> list[StoredFinancialEvent]:
-        published = [item.publishedAt for item in news if item.publishedAt is not None]
+        published = [at for item in news if (at := news_available_at(item)) is not None]
         if not published:
             return []
         start, end = _iso(min(published) - EVENT_WINDOW), _iso(max(published) + EVENT_WINDOW)
@@ -324,22 +618,129 @@ class ResearchStore:
             candidates = _rows(db.execute("""
                 SELECT data FROM financial_event WHERE published BETWEEN ? AND ? ORDER BY published DESC, id
             """, (start, end)), StoredFinancialEvent)
-            if archived:
-                nearby_ids = {item.id for event in candidates for item in event.evidence}
-                missing_ids = [item.id for item in archived if item.id not in nearby_ids]
-                if missing_ids:
-                    candidates.extend(_rows(db.execute("""
-                        SELECT event.data FROM financial_event AS event
-                        WHERE (event.published < ? OR event.published > ?) AND EXISTS (
-                            SELECT 1 FROM json_each(event.data, '$.evidence') AS member
-                            WHERE json_extract(member.value, '$.id') IN (SELECT value FROM json_each(?))
-                        ) ORDER BY event.published DESC, event.id
-                    """, (start, end, dumps(missing_ids))), StoredFinancialEvent))
+            nearby_ids = {item.id for event in candidates for item in event.evidence}
+            missing_ids = [item.id for item in archived if item.id not in nearby_ids]
+            nearby_filings = {archive for event in candidates for item in event.evidence if (archive := filing_archive(item))}
+            missing_filings = {archive for item in news if (archive := filing_archive(item))} - nearby_filings
+            if missing_ids or missing_filings:
+                candidates.extend(_rows(db.execute("""
+                    SELECT event.data FROM financial_event AS event
+                    WHERE (event.published < ? OR event.published > ?) AND EXISTS (
+                        SELECT 1 FROM json_each(event.data, '$.evidence') AS member
+                        WHERE json_extract(member.value, '$.id') IN (SELECT value FROM json_each(?)) OR EXISTS (
+                            SELECT 1 FROM json_each(?) AS filing
+                            WHERE instr(json_extract(member.value, '$.url'), filing.value) = 1
+                        )
+                    ) ORDER BY event.published DESC, event.id
+                """, (start, end, dumps(missing_ids), dumps(sorted(missing_filings)))), StoredFinancialEvent))
             return candidates
 
-    def events(self, limit: int = 100) -> list[FinancialEvent]:
+    def event_analyses(self, event_ids: list[str]) -> dict[str, StoredEventAnalysis]:
+        if not event_ids:
+            return {}
         with self.connect() as db:
-            return _rows(db.execute("SELECT data FROM financial_event ORDER BY published DESC, id LIMIT ?", (limit,)), FinancialEvent)
+            return self._event_analyses(db, event_ids)
+
+    def _event_analyses(self, db: sqlite3.Connection, event_ids: list[str]) -> dict[str, StoredEventAnalysis]:
+        if self.read_only and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'financial_event_analysis'"
+        ).fetchone() is None:
+            return {}
+        rows = db.execute("""
+            SELECT event.id, analysis.data FROM financial_event AS event
+            JOIN financial_event_analysis AS analysis ON analysis.event_id = event.id AND analysis.revision = (
+                SELECT MAX(revision) FROM financial_event_analysis WHERE event_id = event.id
+            ) WHERE event.id IN (SELECT value FROM json_each(?))
+        """, (dumps(event_ids),))
+        return {event_id: StoredEventAnalysis.model_validate_json(data) for event_id, data in rows}
+
+    def event(self, event_id: str) -> FinancialEvent | None:
+        with self.connect() as db:
+            db.execute("BEGIN")
+            event = _row(db.execute("SELECT data FROM financial_event WHERE id = ?", (event_id,)).fetchone(), FinancialEvent)
+            if event is None:
+                return None
+            analysis = self._event_analyses(db, [event_id]).get(event_id)
+        return with_event_analysis(event, analysis, event_evidence_versions(event.evidence)) if analysis else event
+
+    def events(self, limit: int = 100) -> list[FinancialEvent]:
+        return self.search_events(limit).items
+
+    def search_events(
+        self, limit: int, filters: ArchiveFilters = ArchiveFilters(), *, q: str = "", nature: Nature | None = None,
+        instruments: Collection[str] = (), thesis_ids: Collection[str] = (),
+    ) -> ArchivePage[FinancialEvent]:
+        conditions, params = [], []
+        if filters.instrument:
+            conditions.append("EXISTS (SELECT 1 FROM json_each(entry.data, '$.instruments') WHERE value = ?)")
+            params.append(filters.instrument)
+        if filters.thesis:
+            conditions.append("EXISTS (SELECT 1 FROM json_each(entry.data, '$.thesisIds') WHERE value = ?)")
+            params.append(filters.thesis)
+        if instruments or thesis_ids:
+            conditions.append("""
+                (EXISTS (SELECT 1 FROM json_each(entry.data, '$.instruments') WHERE value IN (SELECT value FROM json_each(?)))
+                 OR EXISTS (SELECT 1 FROM json_each(entry.data, '$.thesisIds') WHERE value IN (SELECT value FROM json_each(?))))
+            """)
+            params.extend((dumps(sorted(instruments)), dumps(sorted(thesis_ids))))
+        if filters.task:
+            conditions.append("""
+                entry.id IN (SELECT json_extract(event.value, '$.id') FROM research_run AS run
+                             JOIN research_report AS report ON report.id = run.id
+                             CROSS JOIN json_each(report.data, '$.events') AS event WHERE run.task_id = ?)
+            """)
+            params.append(filters.task)
+        if nature:
+            conditions.append("json_extract(entry.data, '$.nature') = ?")
+            params.append(nature)
+        search = q.strip().casefold()
+        if search:
+            conditions.append("""
+                instr(casefold(json_extract(entry.data, '$.title') || ' ' ||
+                      coalesce((SELECT group_concat(value, ' ') FROM json_each(entry.data, '$.topics')), '') || ' ' ||
+                      coalesce((SELECT group_concat(value, ' ') FROM json_each(entry.data, '$.instruments')), '')), ?) > 0
+            """)
+            params.append(search)
+        with self.connect() as db:
+            if search:
+                db.create_function("casefold", 1, str.casefold, deterministic=True)
+            db.execute("BEGIN")
+            page = _archive_page(db, "SELECT entry.id, entry.published, entry.data FROM financial_event AS entry",
+                                 "published", limit, filters, conditions, params)
+            events = [FinancialEvent.model_validate_json(data) for _, _, data in page.items]
+            analyses = self._event_analyses(db, [event.id for event in events]) if events else {}
+        events = [with_event_analysis(event, analysis, event_evidence_versions(event.evidence))
+                  if (analysis := analyses.get(event.id)) else event for event in events]
+        return ArchivePage(events, page.previous, page.next)
+
+    def replay_evidence(
+        self, instrument: Instrument, demo: bool, q: str, start: date | None, end: date | None,
+    ) -> list[tuple[str, str, datetime]]:
+        names = {instrument.id: instrument.name}
+        selected: dict[str, tuple[datetime, str, str]] = {}
+        search = q.strip().casefold()
+        with self.connect() as db:
+            db.create_function("casefold", 1, str.casefold, deterministic=True)
+            db.create_function("mentions_asset", 1, lambda title: bool(assets_for(title, names)), deterministic=True)
+            rows = db.execute("""
+                SELECT event.id, member.value FROM financial_event AS event CROSS JOIN json_each(event.data, '$.evidence') AS member
+                WHERE (json_extract(member.value, '$.source') = 'demo') = ?
+                  AND (EXISTS (SELECT 1 FROM json_each(member.value, '$.instruments') WHERE value = ?)
+                       OR (coalesce(json_array_length(member.value, '$.instruments'), 0) = 0
+                           AND mentions_asset(json_extract(member.value, '$.title'))))
+                  AND (? = '' OR instr(casefold(json_extract(member.value, '$.title')), ?) > 0
+                       OR EXISTS (SELECT 1 FROM json_each(event.data, '$.topics') WHERE instr(casefold(value), ?) > 0))
+            """, (demo, instrument.id, search, search, search))
+            for event_id, data in rows:
+                item = EvidenceItem.model_validate_json(data)
+                published = news_available_at(item)
+                if published is None or item.observedAt is None:
+                    continue
+                candidate = (max(published, item.observedAt), item.id, item.title)
+                if event_id not in selected or candidate < selected[event_id]:
+                    selected[event_id] = candidate
+        return [(title, evidence_id, at) for at, evidence_id, title in selected.values()
+                if (start is None or start <= at.date()) and (end is None or at.date() <= end)]
 
     def theses(self) -> list[Thesis]:
         with self.connect() as db:
@@ -353,7 +754,10 @@ class ResearchStore:
         with self.connect() as db:
             return _rows(db.execute("SELECT data FROM thesis_revision WHERE thesis_id = ? ORDER BY revision DESC", (thesis_id,)), Thesis)
 
-    def save_thesis(self, draft: ThesisDraft | ThesisEdit, now: datetime, thesis_id: str | None = None) -> Thesis:
+    def save_thesis(
+        self, draft: ThesisDraft | ThesisEdit, now: datetime, thesis_id: str | None = None,
+        *, decision: SavedCounterEvidenceDecision | None = None,
+    ) -> Thesis:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             current = _row(db.execute("SELECT data FROM research_thesis WHERE id = ?", (thesis_id,)).fetchone(), Thesis)
@@ -361,9 +765,12 @@ class ResearchStore:
                 raise KeyError(thesis_id)
             if isinstance(draft, ThesisEdit) and (current is None or draft.revision != current.revision):
                 raise ResearchConflict("thesis_changed")
-            thesis = Thesis(**draft.model_dump(exclude={"revision"}), id=thesis_id or uuid4().hex,
+            decisions = current.counterEvidenceDecisions if current else []
+            if decision is not None:
+                decisions = [decision, *(item for item in decisions if item.source != decision.source)]
+            thesis = Thesis(**draft.model_dump(exclude={"revision", "counterEvidenceDecision"}), id=thesis_id or uuid4().hex,
                             revision=current.revision + 1 if current else 1,
-                            createdAt=current.createdAt if current else now, updatedAt=now)
+                            createdAt=current.createdAt if current else now, updatedAt=now, counterEvidenceDecisions=decisions)
             data = thesis.model_dump_json()
             db.execute("""
                 INSERT INTO research_thesis VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET
@@ -375,36 +782,62 @@ class ResearchStore:
     def monitors(self, due: datetime | None = None) -> list[Monitor]:
         with self.connect() as db:
             if due is not None:
-                return _rows(db.execute("""
-                    SELECT data FROM monitor_rule WHERE enabled = 1 AND next_run <= ? ORDER BY next_run LIMIT 4
-                """, (_iso(due),)), Monitor)
-            return _rows(db.execute("SELECT data FROM monitor_rule ORDER BY rowid"), Monitor)
+                db.execute("BEGIN IMMEDIATE")
+                _expire_runs(db, due)
+                now = _iso(due)
+                return _rows(db.execute(MONITOR_SELECT + """
+                    WHERE m.enabled = 1 AND (m.next_run <= ? OR r.next_retry <= ?)
+                    ORDER BY min(m.next_run, coalesce(r.next_retry, m.next_run)), m.rowid LIMIT 4
+                """, (now, now)), Monitor)
+            return _rows(db.execute(MONITOR_SELECT + "ORDER BY m.rowid"), Monitor)
 
     def monitor(self, monitor_id: str) -> Monitor | None:
         with self.connect() as db:
-            return _row(db.execute("SELECT data FROM monitor_rule WHERE id = ?", (monitor_id,)).fetchone(), Monitor)
+            return _row(db.execute(MONITOR_SELECT + "WHERE m.id = ?", (monitor_id,)).fetchone(), Monitor)
 
     def save_monitor(self, draft: MonitorDraft | MonitorEdit, next_at: datetime, monitor_id: str | None = None) -> Monitor:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            current = _row(db.execute("SELECT data FROM monitor_rule WHERE id = ?", (monitor_id,)).fetchone(), Monitor)
+            current = _row(db.execute(MONITOR_SELECT + "WHERE m.id = ?", (monitor_id,)).fetchone(), Monitor)
             if monitor_id is not None and current is None:
                 raise KeyError(monitor_id)
             if isinstance(draft, MonitorEdit) and (current is None or draft.revision != current.revision):
                 raise ResearchConflict("monitor_changed")
-            monitor = Monitor(**draft.model_dump(exclude={"revision"}), id=monitor_id or uuid4().hex,
+            fields = draft.model_dump(exclude={"revision"})
+            if current is not None and "sourceClaim" not in draft.model_fields_set:
+                fields["sourceClaim"] = current.sourceClaim
+            monitor = Monitor(**fields, id=monitor_id or uuid4().hex,
                               revision=current.revision + 1 if current else 1, nextRunAt=next_at,
-                              lastRunAt=current.lastRunAt if current else None)
+                              lastRunAt=current.lastRunAt if current else None, lastSuccessAt=current.lastSuccessAt if current else None)
             db.execute("""
                 INSERT INTO monitor_rule VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                 enabled = excluded.enabled, next_run = excluded.next_run, revision = excluded.revision, data = excluded.data
-            """, (monitor.id, monitor.enabled, _iso(next_at), monitor.revision, monitor.model_dump_json()))
+            """, (monitor.id, monitor.enabled, _iso(next_at), monitor.revision,
+                  monitor.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS)))
+            _save_monitor_recovery(db, monitor)
         return monitor
 
     def seed_monitor(self, monitor: Monitor) -> None:
         with self.connect() as db:
             db.execute("INSERT OR IGNORE INTO monitor_rule VALUES (?, ?, ?, ?, ?)",
-                       (monitor.id, monitor.enabled, _iso(monitor.nextRunAt), monitor.revision, monitor.model_dump_json()))
+                       (monitor.id, monitor.enabled, _iso(monitor.nextRunAt), monitor.revision,
+                        monitor.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS)))
+
+    def prediction_quotes(self, prediction: Prediction, expires: datetime) -> Generator[MarketMark]:
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT mark.value, report.created FROM research_report AS report
+                CROSS JOIN json_each(report.data, '$.marks') AS mark
+                WHERE report.period = 'intraday' AND report.created > ? AND report.created < ?
+                  AND json_extract(mark.value, '$.id') = ? AND json_extract(mark.value, '$.source') = ?
+                  AND json_extract(mark.value, '$.quality') = 'delayed'
+                ORDER BY report.created, report.rowid
+            """, (_iso(prediction.createdAt), _iso(expires), f"{prediction.instrumentId}:intraday", prediction.source))
+            for data, created in rows:
+                mark = MarketMark.model_validate_json(data)
+                if mark.asOf is not None and prediction.createdAt < mark.asOf <= datetime.fromisoformat(created):
+                    yield mark
+
 
     def add_prediction(self, prediction: Prediction) -> None:
         with self.connect() as db:
@@ -416,6 +849,16 @@ class ResearchStore:
             predictions = _rows(db.execute("SELECT data FROM prediction ORDER BY created DESC"), Prediction)
             evaluations = _rows(db.execute("SELECT data FROM prediction_evaluation"), PredictionEvaluation)
             return predictions, {item.predictionId: item for item in evaluations}
+
+    def prediction(self, prediction_id: str) -> tuple[Prediction, PredictionEvaluation | None] | None:
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT p.data, e.data FROM prediction p LEFT JOIN prediction_evaluation e ON p.id = e.id WHERE p.id = ?
+            """, (prediction_id,)).fetchone()
+        if row is None:
+            return None
+        evaluation = PredictionEvaluation.model_validate_json(row[1]) if row[1] is not None else None
+        return Prediction.model_validate_json(row[0]), evaluation
 
     def pending(self) -> list[Prediction]:
         with self.connect() as db:

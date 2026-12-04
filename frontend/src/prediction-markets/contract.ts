@@ -37,7 +37,7 @@ interface OutcomePayout {
 }
 
 interface SettlementResult {
-  payouts: [OutcomePayout, OutcomePayout];
+  payouts: [OutcomePayout, OutcomePayout] | null;
   winningOutcome: string | null;
   resolvedAt: string | null;
 }

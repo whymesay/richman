@@ -1,6 +1,7 @@
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
@@ -9,11 +10,12 @@ from math import fsum, isclose
 from statistics import correlation, fmean
 from typing import Annotated, Literal
 
-from exchange_calendars import ExchangeCalendar, get_calendar
 from pydantic import BaseModel, ConfigDict, Field, validate_call
 
 from .demo import DEMO_SOURCE
+from .market import EQUITY_BAR_DELAY, NEW_YORK, current_price_session, equity_calendar
 from .models import DailyBar, Overview, UtcDatetime
+from .research_models import EarningsWindow, MarketMark, ReportClaimRef
 
 
 _MIN_PRICE, _MAX_PRICE = 1e-12, 1e12
@@ -32,6 +34,11 @@ _Direction = Literal["bullish", "bearish"]
 _AssetClass = Literal["equity", "crypto"]
 _Interval = tuple[datetime, datetime]
 _ScenarioId = Literal["technologyDown", "technologyUp", "ratesUp", "ratesDown"]
+PredictionStatus = Literal[
+    "pending", "missing_history", "source_changed", "baseline_revised", "unscorable", "awaiting_evaluation", "evaluated",
+]
+ExecutionRule = Literal["next_open", "first_quote", "specified_close"]
+SimulationUnavailableReason = Literal["quote_missing", "open_missing", "open_invalid", "close_unavailable"]
 
 
 class _MetricsModel(BaseModel):
@@ -47,7 +54,20 @@ class PredictionDraft(_MetricsModel):
     signalType: _Text = "manual"
     modelVersion: _Text = "manual"
     evidenceIds: list[_Text] = Field(default_factory=list, max_length=20)
+    evidenceReportId: _Text | None = None
+    sourceClaim: ReportClaimRef | None = None
+    judgment: Annotated[str, Field(min_length=1, max_length=450)] | None = None
     invalidationConditions: list[_Text] = Field(default_factory=list, max_length=10)
+    feeBpsPerSide: Annotated[float, Field(strict=True, ge=0, le=10_000)] = 0
+    executionRule: ExecutionRule = "next_open"
+    executionCloseDate: date | None = None
+
+
+class PredictionWindow(_MetricsModel):
+    firstDate: date
+    firstOpenAt: UtcDatetime
+    endDate: date
+    endAt: UtcDatetime
 
 
 class Prediction(PredictionDraft):
@@ -57,6 +77,8 @@ class Prediction(PredictionDraft):
     baselineClose: _Price
     source: _Text
     benchmarkId: _Text | None = None
+    window: PredictionWindow | None = None
+    executionCloseAt: UtcDatetime | None = None
 
 
 class _PriceOutcome(_MetricsModel):
@@ -68,8 +90,17 @@ class _PriceOutcome(_MetricsModel):
     endAt: UtcDatetime
     endClose: float
     returnRatio: float
-    maxAdverseExcursionRatio: float
+    maxAdverseExcursionRatio: float | None
     hit: bool
+
+
+class PredictionSimulation(_MetricsModel):
+    entryPrice: float
+    grossReturnRatio: float
+    feeRatio: float
+    netReturnRatio: float
+    entryAt: UtcDatetime | None = None
+    entryEvidenceId: str | None = None
 
 
 class PredictionEvaluation(_PriceOutcome):
@@ -79,6 +110,8 @@ class PredictionEvaluation(_PriceOutcome):
     benchmarkReturnRatio: float | None = None
     relativeReturnRatio: float | None = None
     brierScore: float
+    simulation: PredictionSimulation | None = None
+    simulationUnavailableReason: SimulationUnavailableReason | None = None
 
 
 class CalibrationBucket(_MetricsModel):
@@ -108,6 +141,13 @@ class PredictionStats(PredictionMetrics):
 class BacktestSample(_PriceOutcome):
     signalDate: date
     retrospective: bool
+    maxAdverseExcursionRatio: float
+
+
+class ReplayMetrics(_MetricsModel):
+    sampleCount: int
+    hitRate: float | None
+    meanDirectionalReturnRatio: float | None
 
 
 class BacktestResult(_MetricsModel):
@@ -122,6 +162,8 @@ class BacktestResult(_MetricsModel):
     meanDirectionalReturnRatio: float | None
     meanMaxAdverseExcursionRatio: float | None
     samples: list[BacktestSample]
+    pointInTime: ReplayMetrics
+    retrospective: ReplayMetrics
 
 
 class EventStudySample(_MetricsModel):
@@ -133,13 +175,25 @@ class EventStudySample(_MetricsModel):
     returnRatio: float
 
 
+class EventStudyExclusion(_MetricsModel):
+    title: str
+    evidenceId: str
+    availableAt: UtcDatetime
+    entryDate: date | None
+    endDate: date | None
+    reason: Literal["missing_sessions", "calendar_unavailable"]
+    missingSessions: list[date]
+
+
 class EventStudy(_MetricsModel):
     instrumentId: str
     source: str
     horizon: int
+    candidateCount: int
     sampleCount: int
     meanReturnRatio: float | None
     samples: list[EventStudySample]
+    exclusions: list[EventStudyExclusion]
     limitations: list[str]
 
 
@@ -251,11 +305,6 @@ class _Observation:
     previous_date: date | None
 
 
-@lru_cache(maxsize=16)
-def _equity_calendar(year: int) -> ExchangeCalendar:
-    return get_calendar("XNYS", start=f"{year - 1:04}-12-01", end=f"{year + 1:04}-02-01")
-
-
 @lru_cache(maxsize=4096)
 def _session(asset_class: _AssetClass, day: date) -> tuple[datetime, datetime, date | None] | None:
     if asset_class == "crypto":
@@ -265,7 +314,7 @@ def _session(asset_class: _AssetClass, day: date) -> tuple[datetime, datetime, d
         return start, start + _DAY, day - _DAY if day > date.min else None
 
     try:
-        calendar = _equity_calendar(day.year)
+        calendar = equity_calendar(day.year)
         label = day.isoformat()
         if calendar.is_session(label):
             previous = calendar.previous_session(label).date() if day > calendar.first_session.date() else None
@@ -275,7 +324,12 @@ def _session(asset_class: _AssetClass, day: date) -> tuple[datetime, datetime, d
     return None
 
 
-def _observations(overview: Overview) -> list[_Observation]:
+def prediction_close_at(asset_class: _AssetClass, day: date) -> datetime | None:
+    session = _session(asset_class, day)
+    return session[1] if session else None
+
+
+def _observations(overview: Overview, *, close_only: bool = False) -> list[_Observation]:
     meta = overview.marketMeta
     if meta.through is None or meta.status not in ("fresh", "stale"):
         return []
@@ -287,9 +341,9 @@ def _observations(overview: Overview) -> list[_Observation]:
     # 重复日、异常价格和未完成的日线均视为缺失。
     observations = []
     for day, bar in sorted(by_day.items()):
-        if bar is None or not (
-            _MIN_PRICE <= bar.low <= bar.open <= bar.high <= _MAX_PRICE and bar.low <= bar.close <= bar.high
-        ):
+        if bar is None or not _MIN_PRICE <= bar.low <= bar.close <= bar.high <= _MAX_PRICE:
+            continue
+        if not close_only and not bar.low <= bar.open <= bar.high:
             continue
         session = _session(overview.instrument.assetClass, day)
         if session is None:
@@ -298,6 +352,12 @@ def _observations(overview: Overview) -> list[_Observation]:
         if closes <= cutoff:
             observations.append(_Observation(bar, opens, closes, previous))
     return observations
+
+
+def session_returns(overview: Overview) -> dict[date, float]:
+    return {current.bar.sessionDate: _return_ratio(previous.bar.close, current.bar.close)
+            for previous, current in pairwise(_observations(overview, close_only=True))
+            if current.previous_date == previous.bar.sessionDate}
 
 
 def _contiguous(window: list[_Observation]) -> bool:
@@ -319,41 +379,168 @@ def _currency(overview: Overview) -> str:
     return (quote or instrument.currency).strip().upper()
 
 
-def _outcome(direction: _Direction, window: list[_Observation]) -> _PriceOutcome:
-    entry, end = window[0], window[-1]
+def _outcome(
+    direction: _Direction, entry: _Observation, end: _Observation, future: list[_Observation] | None,
+) -> _PriceOutcome:
     entry_close = entry.bar.close
-    future = window[1:]
     realized = _return_ratio(entry_close, end.bar.close)
-    if direction == "bullish":
-        adverse = -_return_ratio(entry_close, min(row.bar.low for row in future))
-        hit = realized > 0
-    else:
-        adverse = _return_ratio(entry_close, max(row.bar.high for row in future))
-        hit = realized < 0
+    adverse = None
+    if future is not None:
+        if direction == "bullish":
+            adverse = max(0.0, -_return_ratio(entry_close, min(row.bar.low for row in future)))
+        else:
+            adverse = max(0.0, _return_ratio(entry_close, max(row.bar.high for row in future)))
     return _PriceOutcome(
         direction=direction, entryDate=entry.bar.sessionDate, entryAt=entry.close_at, entryClose=entry_close,
         endDate=end.bar.sessionDate, endAt=end.close_at, endClose=end.bar.close, returnRatio=realized,
-        maxAdverseExcursionRatio=max(0.0, adverse), hit=hit,
+        maxAdverseExcursionRatio=adverse, hit=realized > 0 if direction == "bullish" else realized < 0,
     )
 
 
-def evaluate_prediction(
-    prediction: Prediction, overview: Overview, benchmark: Overview | None,
-) -> PredictionEvaluation | None:
-    """校验发布时已经收盘的原始基线，并用连续的完整日线评估。"""
-    if overview.instrument.id != prediction.instrumentId or overview.marketMeta.source != prediction.source:
-        return None
-    history = _observations(overview)
-    baseline = next((row for row in history if row.bar.sessionDate == prediction.baselineDate), None)
-    if baseline is None or baseline.close_at > prediction.createdAt or baseline.bar.close != prediction.baselineClose:
-        return None
+def prediction_window(asset_class: _AssetClass, published: datetime, horizon: int, *, legacy: bool = False) -> PredictionWindow:
+    if asset_class == "crypto":
+        at = published.astimezone(UTC)
+        first = at.date()
+        if not legacy or at.time() != time.min:
+            first += _DAY
+        end = first + timedelta(days=horizon - 1)
+        return PredictionWindow(firstDate=first, firstOpenAt=datetime.combine(first, time.min, UTC),
+                                endDate=end, endAt=datetime.combine(end + _DAY, time.min, UTC))
 
-    # 以发布时最后一个已开盘的交易日收盘入场，排除其盘中波动与任何更早变化。
-    entry_index = max(index for index, row in enumerate(history) if row.open_at < prediction.createdAt)
-    window = history[entry_index:entry_index + prediction.horizon + 1]
-    if len(window) != prediction.horizon + 1 or not _contiguous(window):
+    day = published.astimezone(NEW_YORK).date()
+    calendar = equity_calendar(day.year)
+    first_session = calendar.date_to_session(day, direction="next")
+    opens = calendar.session_open(first_session).to_pydatetime()
+    if opens < published or (opens == published and not legacy):
+        first_session = calendar.next_session(first_session)
+        opens = calendar.session_open(first_session).to_pydatetime()
+    offset = horizon - 1
+    anchor = first_session
+    sessions_remaining = len(calendar.sessions) - calendar.sessions.get_loc(first_session)
+    if offset >= sessions_remaining:
+        anchor = calendar.last_session
+        offset -= sessions_remaining - 1
+        calendar = equity_calendar(anchor.year)
+    end_session = calendar.session_offset(anchor, offset)
+    return PredictionWindow(firstDate=first_session.date(), firstOpenAt=opens, endDate=end_session.date(),
+                            endAt=calendar.session_close(end_session).to_pydatetime())
+
+
+def prediction_baseline(overview: Overview, now: datetime) -> DailyBar | None:
+    meta = overview.marketMeta
+    if not overview.bars or meta.status != "fresh" or meta.through is None or meta.through > now:
         return None
-    outcome = _outcome(prediction.direction, window)
+    history = _observations(overview, close_only=True)
+    if history and history[-1].bar.sessionDate == overview.bars[-1].sessionDate:
+        return history[-1].bar
+    return None
+
+
+def _evaluation_due(window: PredictionWindow, asset_class: _AssetClass) -> datetime:
+    return window.endAt + EQUITY_BAR_DELAY if asset_class == "equity" else window.endAt
+
+
+@dataclass(frozen=True)
+class _PredictionInputs:
+    baseline: _Observation
+    end: _Observation
+    future: list[_Observation] | None
+    sessions: dict[date, _Observation]
+
+
+def _prediction_inputs(
+    prediction: Prediction, asset_class: _AssetClass, window: PredictionWindow, overview: Overview | None,
+) -> _PredictionInputs | PredictionStatus:
+    baseline_session = _session(asset_class, prediction.baselineDate)
+    if baseline_session is None or baseline_session[1] > prediction.createdAt:
+        return "unscorable"
+    if overview is None or not overview.bars or overview.marketMeta.status not in ("fresh", "stale"):
+        return "missing_history"
+    if overview.instrument.id != prediction.instrumentId:
+        return "unscorable"
+    if overview.marketMeta.source != prediction.source:
+        return "source_changed"
+
+    legacy = prediction.window is None
+    sessions = {row.bar.sessionDate: row for row in _observations(overview, close_only=not legacy)}
+    baseline = sessions.get(prediction.baselineDate)
+    if baseline is None:
+        return "missing_history"
+    if baseline.bar.close != prediction.baselineClose:
+        return "baseline_revised"
+    end = sessions.get(window.endDate)
+    if end is None:
+        return "missing_history"
+    future = [row for day, row in sessions.items() if window.firstDate <= day <= window.endDate]
+    complete = len(future) == prediction.horizon and _contiguous(future)
+    if legacy:
+        previous = future[0].previous_date if complete else None
+        if previous is None or (baseline := sessions.get(previous)) is None:
+            return "missing_history"
+    return _PredictionInputs(baseline, end, future if complete else None, sessions)
+
+
+def pending_prediction_status(
+    prediction: Prediction, asset_class: _AssetClass | None, now: datetime, snapshot: Callable[[str], Overview | None],
+) -> PredictionStatus:
+    if asset_class is None:
+        return "unscorable"
+    window = prediction.window or prediction_window(asset_class, prediction.createdAt, prediction.horizon, legacy=True)
+    if now < _evaluation_due(window, asset_class):
+        return "pending"
+    inputs = _prediction_inputs(prediction, asset_class, window, snapshot(prediction.instrumentId))
+    return inputs if isinstance(inputs, str) else "awaiting_evaluation"
+
+
+def _simulate(
+    prediction: Prediction, window: PredictionWindow, inputs: _PredictionInputs,
+    quotes: Callable[[Prediction, datetime], Generator[MarketMark]] | None,
+) -> tuple[PredictionSimulation | None, SimulationUnavailableReason | None]:
+    evidence_id = None
+    if prediction.executionRule == "first_quote":
+        if quotes is None:
+            return None, "quote_missing"
+        with closing(quotes(prediction, window.endAt)) as candidates:
+            mark = next((quote for quote in candidates if _MIN_PRICE <= quote.value <= _MAX_PRICE), None)
+        if mark is None:
+            return None, "quote_missing"
+        entry, at, evidence_id = mark.value, mark.asOf, mark.evidenceId
+    elif prediction.executionRule == "specified_close":
+        day = prediction.executionCloseDate
+        row = inputs.sessions.get(day) if day is not None else None
+        if row is None or row.close_at != prediction.executionCloseAt:
+            return None, "close_unavailable"
+        entry, at = row.bar.close, row.close_at
+    else:
+        row = inputs.sessions.get(window.firstDate)
+        if row is None:
+            return None, "open_missing"
+        entry, at = row.bar.open, row.open_at
+        if not row.bar.low <= entry <= row.bar.high:
+            return None, "open_invalid"
+
+    exit_price = inputs.end.bar.close
+    gross = _return_ratio(entry, exit_price) * (1 if prediction.direction == "bullish" else -1)
+    fee = (1 + exit_price / entry) * prediction.feeBpsPerSide / 10_000
+    return PredictionSimulation(entryPrice=entry, entryAt=at, entryEvidenceId=evidence_id,
+                                grossReturnRatio=gross, feeRatio=fee, netReturnRatio=gross - fee), None
+
+
+def evaluate_prediction(
+    prediction: Prediction, overview: Overview, benchmark: Overview | None, *, now: datetime | None = None,
+    quotes: Callable[[Prediction, datetime], Generator[MarketMark]] | None = None,
+) -> PredictionEvaluation | None:
+    asset_class = overview.instrument.assetClass
+    window = prediction.window or prediction_window(asset_class, prediction.createdAt, prediction.horizon, legacy=True)
+    if now is not None and now < _evaluation_due(window, asset_class):
+        return None
+    inputs = _prediction_inputs(prediction, asset_class, window, overview)
+    if isinstance(inputs, str):
+        return None
+    outcome = _outcome(prediction.direction, inputs.baseline, inputs.end, inputs.future)
+    simulation = reason = None
+    if prediction.window is not None:
+        simulation, reason = _simulate(prediction, window, inputs, quotes)
 
     benchmark_return = None
     currency = _currency(overview)
@@ -362,7 +549,7 @@ def evaluate_prediction(
         and (benchmark.marketMeta.source == DEMO_SOURCE) == (prediction.source == DEMO_SOURCE)
         and currency and currency == _currency(benchmark)
     ):
-        closes = {row.close_at: row.bar.close for row in _observations(benchmark)}
+        closes = {row.close_at: row.bar.close for row in _observations(benchmark, close_only=prediction.window is not None)}
         if outcome.entryAt in closes and outcome.endAt in closes:
             benchmark_return = _return_ratio(closes[outcome.entryAt], closes[outcome.endAt])
     return PredictionEvaluation(
@@ -370,6 +557,7 @@ def evaluate_prediction(
         benchmarkReturnRatio=benchmark_return,
         relativeReturnRatio=None if benchmark_return is None else outcome.returnRatio - benchmark_return,
         brierScore=(prediction.probability - outcome.hit) ** 2,
+        simulation=simulation, simulationUnavailableReason=reason,
     )
 
 
@@ -384,7 +572,7 @@ def _prediction_metrics(samples: list[tuple[Prediction, PredictionEvaluation | N
     return PredictionMetrics(
         sampleCount=len(samples), evaluatedCount=len(evaluated), benchmarkCount=len(relative_returns),
         hitRate=_mean(row.hit for _, row in evaluated), meanRelativeReturnRatio=_mean(relative_returns),
-        meanMaxAdverseExcursionRatio=_mean(row.maxAdverseExcursionRatio for _, row in evaluated),
+        meanMaxAdverseExcursionRatio=_mean(row.maxAdverseExcursionRatio for _, row in evaluated if row.maxAdverseExcursionRatio is not None),
         brierScore=_mean(row.brierScore for _, row in evaluated),
         calibration=[
             CalibrationBucket(
@@ -425,6 +613,12 @@ def _signal_direction(window: list[_Observation]) -> _Direction | None:
     return None
 
 
+def _replay_metrics(samples: list[BacktestSample]) -> ReplayMetrics:
+    return ReplayMetrics(sampleCount=len(samples), hitRate=_mean(row.hit for row in samples),
+                         meanDirectionalReturnRatio=_mean(row.returnRatio if row.direction == "bullish" else -row.returnRatio
+                                                          for row in samples))
+
+
 @validate_call
 def backtest_direction(
     overview: Overview, horizon: _Horizon, lookback: _Lookback, *, archives: Iterable[tuple[datetime, Overview]] = (),
@@ -460,19 +654,20 @@ def backtest_direction(
                 break
 
     samples = []
-    retrospective_count = 0
+    point_in_time, reconstructed = [], []
     for day, entry in entries.items():
         direction, retrospective = decisions.get(day, (None, False))
         if direction is None:
             continue
         window = history[entry:entry + horizon + 1]
         if _contiguous(window):
-            outcome = _outcome(direction, window)
-            samples.append(BacktestSample(**outcome.model_dump(), signalDate=day, retrospective=retrospective))
-            retrospective_count += retrospective
+            outcome = _outcome(direction, window[0], window[-1], window[1:])
+            sample = BacktestSample(**outcome.model_dump(), signalDate=day, retrospective=retrospective)
+            samples.append(sample)
+            (reconstructed if retrospective else point_in_time).append(sample)
     signal_basis = "信号使用下一交易日收盘前首次归档的完整日线。"
-    if retrospective_count:
-        signal_basis += f" 有 {retrospective_count} 个回溯样本缺少时点归档，使用首次归档或当前可用日线。"
+    if reconstructed:
+        signal_basis += f" 有 {len(reconstructed)} 个回溯样本缺少时点归档，使用首次归档或当前可用日线。"
     return BacktestResult(
         instrumentId=overview.instrument.id, source=overview.marketMeta.source, horizon=horizon, lookback=lookback,
         rule=f"连续 {lookback} 个收盘涨幅为正则看涨，为负则看跌。下一交易日收盘入场，第 {horizon} 个后续交易日收盘离场。",
@@ -482,38 +677,82 @@ def backtest_direction(
             "持有窗口可能重叠。方向收益为看涨的标的收益或看跌的标的收益取反，未计费用、股息和实际成交约束。",
             "这些样本是历史规则信号，独立于已发布预测的统计。",
         ],
-        sampleCount=len(samples), hitRate=_mean(row.hit for row in samples),
-        meanDirectionalReturnRatio=_mean(row.returnRatio if row.direction == "bullish" else -row.returnRatio for row in samples),
+        **_replay_metrics(samples).model_dump(), pointInTime=_replay_metrics(point_in_time), retrospective=_replay_metrics(reconstructed),
         meanMaxAdverseExcursionRatio=_mean(row.maxAdverseExcursionRatio for row in samples), samples=samples,
     )
 
 
+def _study_sessions(asset_class: _AssetClass, available: datetime, count: int) -> list[date]:
+    window = prediction_window(asset_class, available, count, legacy=True)
+    if asset_class == "crypto":
+        return [window.firstDate + timedelta(days=offset) for offset in range(count)]
+    calendar = equity_calendar(window.firstDate.year)
+    first = calendar.date_to_session(window.firstDate)
+    days = calendar.sessions_in_range(first, min(window.endDate, calendar.last_session.date()))
+    dates = [day.date() for day in days]
+    if dates[-1] < window.endDate:
+        following = equity_calendar(window.endDate.year)
+        dates.extend(day.date() for day in following.sessions_in_range(dates[-1] + _DAY, window.endDate))
+    return dates
+
+
 def event_study(
-    overview: Overview, horizon: _Horizon, events: list[tuple[str, str, datetime]], *, macro: bool = False,
+    overview: Overview, horizon: _Horizon, events: Iterable[tuple[str, str, datetime]], *, macro: bool = False,
 ) -> EventStudy:
-    history = _observations(overview)
-    samples = []
+    closes = {row.bar.sessionDate: row.bar.close for row in _observations(overview)}
+    samples, exclusions = [], []
     for title, evidence_id, available in events:
-        # 使用实际获知时间之后的第一个完整交易日，保留事件入库延迟。
-        start = next((index for index, row in enumerate(history) if row.open_at >= available), None)
-        if start is None or available < history[0].open_at:
+        try:
+            dates = _study_sessions(overview.instrument.assetClass, available, horizon + 1)
+        except (ValueError, OverflowError):
+            exclusions.append(EventStudyExclusion(title=title, evidenceId=evidence_id, availableAt=available,
+                                                  entryDate=None, endDate=None, reason="calendar_unavailable", missingSessions=[]))
             continue
-        window = history[start:start + horizon + 1]
-        if len(window) != horizon + 1 or not _contiguous(window):
+        entry, end = dates[0], dates[-1]
+        missing = [day for day in dates if day not in closes]
+        if missing:
+            exclusions.append(EventStudyExclusion(title=title, evidenceId=evidence_id, availableAt=available,
+                                                  entryDate=entry, endDate=end, reason="missing_sessions", missingSessions=missing))
             continue
-        samples.append(EventStudySample(title=title, evidenceId=evidence_id, availableAt=available,
-                                        entryDate=window[0].bar.sessionDate, endDate=window[-1].bar.sessionDate,
-                                        returnRatio=_return_ratio(window[0].bar.close, window[-1].bar.close)))
+        samples.append(EventStudySample(title=title, evidenceId=evidence_id, availableAt=available, entryDate=entry,
+                                        endDate=end, returnRatio=_return_ratio(closes[entry], closes[end])))
     return EventStudy(instrumentId=overview.instrument.id, source=overview.marketMeta.source, horizon=horizon,
-                      sampleCount=len(samples), meanReturnRatio=_mean(sample.returnRatio for sample in samples),
-                      samples=sorted(samples, key=lambda item: item.availableAt, reverse=True), limitations=[
-                          "宏观样本使用本地报告首次捕获的 ALFRED 观测更新，再从首个完整交易日收盘开始观察。"
+                      candidateCount=len(samples) + len(exclusions), sampleCount=len(samples),
+                      meanReturnRatio=_mean(sample.returnRatio for sample in samples),
+                      samples=sorted(samples, key=lambda item: item.availableAt, reverse=True),
+                      exclusions=sorted(exclusions, key=lambda item: item.availableAt, reverse=True), limitations=[
+                          "宏观样本使用本地报告首次捕获的宏观观测更新，再从首个完整交易日收盘开始观察。"
                           if macro else "新闻样本使用原始发布时间和本地实际采集时间中的较晚者，再从首个完整交易日收盘开始观察。",
                           "使用可获得且连续的历史日线。事件窗口可能重叠，缺少完整样本时不报告平均值。",
                       ])
 
 
-def _position_analysis(position: PortfolioPosition, overview: Overview | None, history: list[_Observation]) -> PositionAnalysis:
+def earnings_windows(
+    snapshot: Overview | None, releases: Iterable[tuple[str, datetime]], horizon: int, *, now: datetime,
+) -> list[EarningsWindow]:
+    closes = {}
+    if snapshot is not None and snapshot.marketMeta.source != DEMO_SOURCE:
+        closes = {row.bar.sessionDate: row.bar.close for row in _observations(snapshot) if row.close_at <= now}
+
+    windows = []
+    for evidence_id, released in releases:
+        try:
+            dates = _study_sessions("equity", released, horizon)
+            calendar = equity_calendar(dates[0].year)
+            dates.insert(0, calendar.previous_session(dates[0]).date())
+        except (ValueError, OverflowError):
+            continue
+        missing = [day for day in dates if day not in closes]
+        baseline, end = closes.get(dates[0]), closes.get(dates[-1])
+        windows.append(EarningsWindow(evidenceId=evidence_id, sessionDates=dates, baselineClose=baseline,
+                                     endClose=end, missingSessions=missing,
+                                     returnRatio=None if missing else _return_ratio(closes[dates[0]], closes[dates[-1]])))
+    return windows
+
+
+def _position_analysis(
+    position: PortfolioPosition, overview: Overview | None, history: list[_Observation], now: datetime,
+) -> PositionAnalysis:
     row = PositionAnalysis(**position.model_dump())
     if overview is None:
         row.missingReason = "overview_missing"
@@ -531,10 +770,10 @@ def _position_analysis(position: PortfolioPosition, overview: Overview | None, h
 
     latest = history[-1]
     meta = overview.marketMeta
-    fresh = meta.status == "fresh" and latest.close_at == meta.through
-    row.status = "fresh" if fresh else "stale"
-    if row.source == DEMO_SOURCE:
-        row.status = "demo"
+    demo = row.source == DEMO_SOURCE
+    fresh = (meta.status == "fresh" and latest.close_at == meta.through
+             and (demo or latest.bar.sessionDate == current_price_session(overview.instrument.assetClass, now)))
+    row.status = "demo" if demo else "fresh" if fresh else "stale"
     row.priceDate = latest.bar.sessionDate
     row.priceAt = latest.close_at
     row.close = latest.bar.close
@@ -640,6 +879,7 @@ def _currency_analysis(
 
 def analyze_portfolio(
     positions: list[PortfolioPosition], overviews: dict[str, Overview], benchmark: Overview | None = None,
+    *, now: datetime,
 ) -> PortfolioAnalysis:
     """按报价币种汇总真实行情下的持仓，收益、权重和冲击均使用小数比率。"""
     scenarios = [
@@ -660,7 +900,7 @@ def analyze_portfolio(
         if (overview := overviews.get(instrument_id)) is not None and overview.instrument.id == instrument_id
     }
     rows = [
-        _position_analysis(position, overviews.get(position.instrumentId), histories.get(position.instrumentId, []))
+        _position_analysis(position, overviews.get(position.instrumentId), histories.get(position.instrumentId, []), now)
         for position in positions
     ]
     by_currency = defaultdict(list)
@@ -698,7 +938,7 @@ def analyze_portfolio(
         leveragedPositionCount=sum(row.leverage > 1 for row in rows),
         benchmarkId=benchmark_id, correlations=correlations, scenarioDefinitions=scenarios,
         limitations=[
-            "按报价币种分别汇总真实行情和合成样例。陈旧价格按最后收盘列示。",
+            "按报价币种分别汇总真实行情和合成样例。美股开盘后，上一交易日收盘价在当前估值中标为已过期。",
             "单日贡献以同币种、同收盘区间且有完整日线的持仓期初市值为分母，按期内数量不变计算。",
             "相关性使用相同起止时刻的本币日收益，至少需要三个重合区间和两组非常数序列。",
             "压力情景使用预设价格冲击。持仓的杠杆参数只放大或缩小情景冲击，实际账户杠杆需另行测算。",

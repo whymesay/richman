@@ -35,6 +35,24 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 `docker compose down` 停止服务。行情缓存、通知去重库和 SQLite WAL 研究库保存在 `massive-cache` 命名卷中，普通停止和重建容器会保留这些数据。Compose 默认仅监听宿主机回环地址。研究 API 可修改本机的主题、任务、预测和持仓，部署在受信任的单用户环境。
 
+## 数据供应商和回退顺序
+
+在 `.env` 或后端进程环境中填写逗号分隔的供应商名并重启服务。每条链从左到右尝试，找到可用结果后停止。服务会跳过缺少凭据或不覆盖当前标的的供应商，也会在请求失败或无有效结果时尝试下一家。留空继续沿用原有配置和离线样例默认值。配置一条真实来源链后，上游全部失败时将显示不可用或返回已有的部分数据。
+
+| 配置变量 | 可选供应商 | 示例 |
+| --- | --- | --- |
+| `RICHMAN_EQUITY_VENDORS` | `yfinance`、`alpha_vantage`、`alpaca`、`massive` | `yfinance,alpha_vantage` |
+| `RICHMAN_CRYPTO_VENDORS` | `yfinance`、`alpha_vantage`、`massive`、`coinbase`、`binance`、`okx` | `yfinance,alpha_vantage,coinbase,binance,okx` |
+| `RICHMAN_NEWS_VENDORS` | `yfinance`、`alpha_vantage`、`aihot`、`massive` | `yfinance,alpha_vantage` |
+| `RICHMAN_FILINGS_VENDORS` | `sec_edgar`、`gdelt_cloud` | `sec_edgar,gdelt_cloud` |
+| `RICHMAN_MACRO_VENDORS` | `fred`、`gdelt_cloud` | `fred,gdelt_cloud` |
+| `RICHMAN_PREDICTION_VENDORS` | `polymarket`、`skewtape` | `polymarket,skewtape` |
+
+- Yahoo Finance 通过 `yfinance` 读取日线和标的新闻，无需 API Key。Alpha Vantage 使用 `ALPHA_VANTAGE_API_KEY`，完整拆股调整美股日线需要有权访问 `TIME_SERIES_DAILY_ADJUSTED` 完整历史的套餐。两家都覆盖 USD 加密交易对。USDT 日线可选 Binance 或 OKX。
+- 行情和新闻各自回退。日线优先使用覆盖最近已收盘日期的 301 根连续历史，指标按选中的整段日线计算。新闻优先使用含过去七天内有效文章的来源。配置的研究 RSS 和 SEC 公告继续独立进入研究事件。
+- GDELT Cloud 使用 `GDELT_CLOUD_API_KEY`，需开通相应宏观或 SEC 财报模块。宏观观测和历史版本按序列回退，宏观回放在同一来源内识别修订。已配置的 FRED 和 ICS 独立提供发布日期。财报按标的回退。GDELT 公告只有申报日期时，从纽约时间次日零点起纳入研究。GDELT 财报事实缺少会计期间起始日时，工作台可引用数值和原文，净利率计算需要具备可核对的完整会计期间。
+- Skewtape 使用 `SKEWTAPE_API_KEY`，按原 Polymarket 条件 ID 回退。规则和结算状态按供应商提供的字段显示。成交报价需要 Builder 或以上权限，逐结果在最近一笔成交之前最多 24 小时内查找。缺失报价或兑付比例时保留可用详情。只有备用元数据时，结果标签采用上游的 `1` 和 `2`。Yes／No 监控使用 Polymarket 的实时盘口中点。
+
 ## 研究终端配置
 
 研究任务以美股交易所日历计算盘前、盘后和每周时点，支持按间隔巡检、信号和 Polymarket 盘口中点变化触发。配置 Alpaca 且有可用数据时，盘中报告显示常规交易时段的延迟 SIP 分钟收盘价和相对前一交易日收盘的涨跌幅。任务执行结果、报告、证据和主题修订可以在终端回查。系统默认用本地规则生成报告。
@@ -43,21 +61,50 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | --- | --- |
 | `RICHMAN_RESEARCH_DB` | 研究 SQLite 文件。直接启动默认为 `~/.cache/richman/research.sqlite3`，Compose 默认为 `/var/cache/richman/research.sqlite3`。在 Compose 中自定义时使用命名卷内的路径。 |
 | `RICHMAN_RESEARCH_AUTO` | 默认 `1`，设为 `0` 时由用户手动发起研究。 |
-| `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的标的 ID。默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。主题、持仓、待评估预测和任务也可纳入标的。 |
+| `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的基础关注列表。留空时默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。设置页新增的关注项由 SQLite 保存。主题、持仓、待评估预测和任务也可纳入标的。 |
 | `RICHMAN_RESEARCH_POLYMARKET_CONDITION` | 实时模式下研究报告使用的完整二元市场条件 ID。个别监控任务可指定市场和 Yes／No 结果。 |
-| `RICHMAN_RESEARCH_NOTIFICATION_URLS` | 以空白分隔的研究通知 Apprise 地址。通知提示用户打开本地机会雷达。 |
+| `RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS` | 按完整条件 ID 索引的 JSON 对象。每项填写 `instruments`（已注册的标的 ID）、`reason`、`status`（`confirmed` 或 `candidate`），可选填 `topic`。只有已确认且未到市场截止时间的配置给信号关联标的。未配置的市场仍可按条件 ID 监控概率。 |
+| `RICHMAN_RESEARCH_NOTIFICATION_URLS` | 以空白分隔的研究通知 Apprise 地址，每个地址独立记录投递结果。 |
+| `RICHMAN_RESEARCH_APP_URL` | 通知中研究报告的访问地址，默认 `http://localhost:5173`，Compose 沿用 `RICHMAN_PORT`。在其他设备阅读通知时，设置为接收者能访问的 Richman 地址。 |
 | `RICHMAN_RESEARCH_DERIVATIVES` | 设为 `binance` 后读取 BTC、ETH 的 USDⓈ-M 永续标记价格、资金费率和未平仓量。 |
 | `FRED_API_KEY` | 启用 CPI、失业率、10 年期国债收益率、广义美元指数和发布日历。宏观页可按日期查询 ALFRED 历史版本。 |
 | `RICHMAN_SEC_USER_AGENT`、`RICHMAN_SEC_CIKS` | 启用 SEC EDGAR。用带联系邮箱的 User-Agent。CIK 为标的 ID 到 SEC CIK 的 JSON 对象，例如 `{"XNAS:MU":"723125"}`。省略映射时使用 AAPL 和 MU。 |
 | `RICHMAN_RESEARCH_RSS` | JSON 数组，每项包含 `name`、`url`、`nature`，可带 `instruments`。`nature` 取 `official`、`report` 或 `rumor`，用于标记官方 IR、媒体和传闻来源。 |
 | `RICHMAN_RESEARCH_CALENDARS` | JSON 数组，每项包含官方 ICS 的 `name`、`url` 和可选的 `instruments`。带标的的条目进入相关持仓的风险日历。 |
-| `RICHMAN_LOCAL_MODEL_URL`、`RICHMAN_LOCAL_MODEL` | 可选的本地 OpenAI 兼容服务和模型名。地址含 `/v1`，例如 `http://127.0.0.1:11434/v1`，Docker Desktop 可用 `http://host.docker.internal:11434/v1`。模型需支持 JSON 输出。 |
+| `RICHMAN_LOCAL_MODEL_URL`、`RICHMAN_LOCAL_MODEL` | 一起设置 OpenAI 兼容服务的 API 基础地址和模型名，例如 `http://127.0.0.1:11434/v1`。Docker Desktop 可用 `http://host.docker.internal:11434/v1`。模型需支持 Chat Completions JSON 输出。 |
+| `RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS` | 额外受信任的主机名或 IP，以逗号分隔，填写主机部分。使用 `http://ollama:11434/v1`、`http://10.10.10.20:11434/v1` 或 `https://models.internal/llm/v1` 时，将对应的 `ollama`、`10.10.10.20` 或 `models.internal` 加入列表。 |
+| `RICHMAN_LOCAL_MODEL_API_KEY` | 可选，作为 Bearer 凭据发送给所配模型服务。网关使用 HTTPS 时校验服务端证书。 |
+| `RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS`、`RICHMAN_LOCAL_MODEL_MAX_TOKENS` | 可选。请求总超时（正数秒，默认 25）和生成上限（正整数 token，默认 1400）。 |
 
-研究模型只调用回环地址或 Docker 的宿主机别名，按本轮证据引用生成解读。外部材料以不可信数据传递，模型没有执行工具或凭据。`OPENAI_API_KEY` 仅控制单标的云端解读，其合成证据限制见下文。启用实际来源前应核对用途许可、本机存储和模型访问权限。
+在「系统设置 → 关注标的」中按代码、名称或完整 ID 搜索注册目录。目录包括 AMD、MRVL、ARM 和 ALAB。添加时用当前行情源核对最新完整日线，成功后从下一轮研究起生效，重启后仍可用。设置页会列出基础关注列表中的未注册 ID。配置有误时，已注册的关注项仍可采集。
+
+例如，BTC 价格条件可配置 `{"instruments":["CRYPTO:BTC-USD"],"topic":"加密货币","reason":"以 Coinbase BTC-USD 的指定时点价格结算","status":"confirmed"}`，用该市场的完整条件 ID 作键。利率决议可填写利率主题和选定的标的，公司监管审批可填写相关公司及行业。报价证据保存配置依据、确认状态、市场截止时间及判定规则。
+
+跟踪美光存储供需时，在「投资主题」选择 `XNAS:MU`，添加如「美光 GAAP 毛利率同比上升」的假设，并记录下次要核对的 DRAM／NAND 售价、出货量和成本。启用 SEC 后，研究报告从最近一份美光 10-Q／10-K 归档收入、GAAP 毛利率、期末库存和购置固定资产支出。从主题假设的引用可打开披露值、报表对照期间及 SEC 原文位置。业绩 8-K 的 Exhibit 99.1 提供管理层指引区间、点估计及公告所列对照财季。美光官网有同季电话会讲稿时，归档同时摘录管理层列出的原因并链接相应页码。
+
+可在 `RICHMAN_RESEARCH_RSS` 配置 `[{"name":"Micron IR","url":"https://investors.micron.com/rss/pressrelease.aspx","nature":"official","instruments":["XNAS:MU"]}]`。订阅中已有的正文或摘要会作为摘录保存。美光 IR 订阅只有标题时，会从美光官网补采最近相关公告，保留涉及产能、产品、客户和供需的段落。媒体与传闻摘录保留订阅出处及所声明的转述来源，读者可据此交叉核对。材料修订生成新的证据引用，历史报告仍显示当时归档的版本。
+
+自动任务失败后每 5 分钟重试，最多重试 3 次，且每次重试都安排在下一次例行运行前。任务页分别显示最近成功、计划重试和通知状态。通知包含标的、信号变化与关注理由、相关主题以及原报告链接。公告和主题通知根据报告中的证据列出已披露的本期值、对照值及假设的支持或挑战线索。失败渠道每 5 分钟按首发正文补发，服务重启后从 SQLite 接续。通知接收端已收到但本地未能确认时，重试可能产生重复消息。
+
+研究模型向配置的服务发送本轮证据。连接仅接受 HTTP(S)，默认信任回环和 Docker 宿主机别名。额外主机由部署者显式信任，模型凭据单独配置。`OPENAI_API_KEY` 仅控制单标的云端解读，其合成证据限制见下文。启用实际来源前应核对用途许可、本机存储和模型访问权限。
+
+重启服务后，可在「系统设置」中用合成样例测试连接、结构化输出和引用。无模型配置或模型请求失败时，本轮报告使用本地规则，首页显示该报告的解读方式和回退原因。
+
+工作台将每次问答和当时的证据、计算输入一同保存在研究 SQLite。提交后可保留地址栏里的问答链接，服务重启后仍可打开。点开引用可在抽屉核对当时的材料并返回原回答。
+
+问「MU 最近四次财报发布后三个交易日的表现」时，工作台使用已归档的公司业绩公告或 SEC 8-K 业绩披露。它从公告后的首个完整交易日数起，将前一交易日收盘和第 3 个交易日收盘比较。每个财季只取最早披露，缺少财季标签的 8-K 可按报告日或相邻披露时间归并。可用 `2025-04-01 至 2025-10-31` 指定区间，按美东首发日期筛选，含首尾两日，再取最近 N 期。日线有缺口的期次仍显示原公告和缺失日期，平均收益只纳入窗口完整的期次。连续同向价格问题使用价格回放规则。归档问答保留研究计划、工具结果和实际样本数。
 
 投资主题报告按新公告复核假设及失效条件，并引用对应标题和原文。指定标的的主题逐条核对证据的来源映射，缺少映射时从该条标题识别标的。内置规则按公告中的事实表述匹配同文或明确表示数量翻倍的同义表述。配置本地模型后，可核对更多同义的官方公告。报告给出待核对的线索，主题判断和修订由用户保存。
 
-预测与回测页按信号类型和模型版本统计到期评估。价格回放用下一交易日收盘前首次归档的行情计算信号，缺少时点归档的回溯样本逐条标记，收益按当前可用的完整日线计算。新闻回放使用原始发布时间和本机采集时间中的较晚者。宏观回放使用本机报告首次捕获的 ALFRED 新值和历史观测修订。分析 CPI 预期差还需要独立的历史一致预期数据。回放范围由实际可用的完整日线和归档材料决定。持仓可手动维护，也可导入含 `instrumentId,quantity` 的 UTF-8 CSV，可选列为 `entryPrice,sector,leverage,thesisId`。同一标的会更新，整份文件通过验证后一次写入。
+新建方向预测以发布时可用的最近完整日线收盘为目标基准，从发布后的第一个常规开盘起数，第 N 个交易日收盘到期。盘前发布时当日可为第 1 日。加密资产按 UTC 日线计算。以冻结基准和到期收盘计算目标收益及方向评分，价格持平计为未命中。路径缺日线时，最大不利波动留空。
+
+模拟可选下个开盘、首个可用报价或指定收盘。首个可用报价来自到期前归档的同源盘中报告，报价时点须晚于发布。指定收盘使用标的交易日历，须晚于发布且不晚于到期收盘。模拟在到期收盘退出，按入场和退出名义金额各扣所填基点，收益以入场名义金额为分母，费用默认为 0。入场缺失或无效时，仍保存方向、目标收益和 Brier Score，并显示无法成交的原因。
+
+美股评估等待到期收盘和 20 分钟日线延迟。到期后显示行情缺失、来源变化、基准修订或无法评分等状态。已评估结果及原研究引用从归档读取。升级前的预测沿用旧收盘口径，新字段在读取时补默认值，SQLite 无需迁移。旧版程序回滚时使用升级前数据库副本，以免尝试读取新版预测字段。
+
+预测与回测页按信号类型和模型版本统计到期评估。价格回放用下一交易日收盘前首次归档的行情计算信号。时点归档和缺少时点归档的回溯样本分别列出样本量、命中率和平均方向收益，收益按当前可用的完整日线计算。新闻回放使用原始发布时间和本机采集时间中的较晚者。宏观回放使用本机报告首次捕获的宏观新值和历史观测修订。分析 CPI 预期差还需要独立的历史一致预期数据。回放范围由实际可用的完整日线和归档材料决定。持仓可手动维护，也可导入含 `instrumentId,quantity` 的 UTF-8 CSV，可选列为 `entryPrice,sector,leverage,thesisId`。同一标的会更新，整份文件通过验证后一次写入。
+
+在「预测与回测 → 历史回放」选择「CPI 公告事件研究」。内置的 BLS 公告索引覆盖 2023 年 11 月至 2026 年 10 月参考月。2025 年 10 月和 11 月因停摆缺少可比的单月初值。每次运行通过 Kibot 免费访客接口获取 SOXX 和 QQQ 的拆股与现金分红复权日线，无需账号或 API Key。两只标的均有完整窗口的公告才参与统计，收益以公告前一交易日收盘为基准。数据源管理会显示本次服务启动以来最近一次运行的来源状态。行情供本机个人研究使用。[BLS 公告档案](https://www.bls.gov/bls/news-release/cpi.htm) · [Kibot 免费访客接口](https://www.kibot.com/api/api-access.html) · [Kibot 使用许可](https://www.kibot.com/license.html)
 
 ### 只读 MCP
 
@@ -79,8 +126,12 @@ docker compose exec -T backend python -m backend.research_mcp
 python3.13 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
 env -u APCA_API_KEY_ID -u APCA_API_SECRET_KEY -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
+  -u RICHMAN_EQUITY_VENDORS -u RICHMAN_CRYPTO_VENDORS -u RICHMAN_NEWS_VENDORS \
+  -u RICHMAN_FILINGS_VENDORS -u RICHMAN_MACRO_VENDORS -u RICHMAN_PREDICTION_VENDORS \
   -u RICHMAN_AIHOT_URL -u FRED_API_KEY -u RICHMAN_SEC_USER_AGENT -u RICHMAN_RESEARCH_RSS \
-  -u RICHMAN_RESEARCH_CALENDARS -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL \
+  -u RICHMAN_RESEARCH_CALENDARS -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL -u RICHMAN_LOCAL_MODEL \
+  -u RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS -u RICHMAN_LOCAL_MODEL_API_KEY \
+  -u RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS -u RICHMAN_LOCAL_MODEL_MAX_TOKENS \
   -u OPENAI_API_KEY -u RICHMAN_BRIEF_NOTIFICATION_URLS -u RICHMAN_RESEARCH_NOTIFICATION_URLS \
   RICHMAN_POLYMARKET_MODE=demo RICHMAN_RESEARCH_AUTO=1 RICHMAN_RESEARCH_DB="$PWD/.venv/research-demo.sqlite3" \
   .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
@@ -137,6 +188,8 @@ RICHMAN_BRIEF_NOTIFICATION_URLS='tgram://BOT_TOKEN/CHAT_ID feishu://WEBHOOK_TOKE
 
 美股概览使用拆股调整的日线计算量价指标。为 252 根日线补齐 SMA50 需要覆盖最近 301 个可用交易日。交易所实际收盘满 20 分钟后才纳入当日，提前收市按实际收盘时间计算。
 
+下表顺序适用于 `RICHMAN_EQUITY_VENDORS` 留空时的配置。
+
 | 日线顺序 | 来源 | 配置和覆盖 |
 | --- | --- | --- |
 | 首选 | [Alpaca Basic](https://docs.alpaca.markets/docs/market-data-faq#historical-data) | 免费的历史 SIP 日线覆盖全美交易所，查询截止时点须早于最近 15 分钟。设置 `APCA_API_KEY_ID` 和 `APCA_API_SECRET_KEY`。 |
@@ -179,7 +232,7 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 
 使用 `GET /api/v1/instruments` 查找 `assetClass=crypto`，再通过概览接口读取 `CRYPTO:BTC-USD`、`CRYPTO:ETH-USD`、`CRYPTO:BTC-USDT` 或 `CRYPTO:ETH-USDT`。页面从 `instrument.quote` 读取报价币种，从 `marketMeta.venue` 读取交易场所。日线按 UTC 划日，包含已收盘的周末，`marketMeta.through` 为最后一根日线结束的 UTC 零点。当前交易对提供日 K、指标和解读，新闻面板显示接入状态。
 
-在目标运行地核对访问和用途许可后，将获准的源写入服务端环境变量 `RICHMAN_CRYPTO_SOURCES`，用逗号分隔，再直接启动后端服务。每种报价币没有启用真实源时使用自造样例。
+在目标运行地核对访问和用途许可后，可用 `RICHMAN_CRYPTO_VENDORS` 配置尝试顺序。留空时，继续使用 `RICHMAN_CRYPTO_SOURCES` 启用下表现货源，并按表中的既定顺序回退。此时没有启用真实源的报价币使用自造样例。
 
 | 配置值 | 报价币 | 场所和凭据 |
 | --- | --- | --- |
@@ -201,7 +254,7 @@ export RICHMAN_AIHOT_URL=http://127.0.0.1:3000
 export RICHMAN_AIHOT_QUERIES='{"XNAS:AAPL":"Apple","CRYPTO:BTC-USD":"Bitcoin"}'
 ```
 
-映射中的标的以 AIHOT 为新闻源。每次请求读取最近七天按原始发布时间排序的首批最多 100 条搜索结果，经 richman 去重后展示最多 20 条。概览中的 `newsMeta.source` 为 `aihot`，新闻包含标题、发布方、发布时间和原文链接。AIHOT 响应异常时，新闻显示暂不可用，行情仍来自该标的的行情源。
+`RICHMAN_NEWS_VENDORS` 留空时，映射中的标的使用 AIHOT 新闻。也可将 `aihot` 写入有序新闻链。每次请求读取最近七天按原始发布时间排序的首批最多 100 条搜索结果，去重后展示最多 20 条。使用 AIHOT 时，`newsMeta.source` 为 `aihot`，新闻包含标题、发布方、发布时间和原文链接。
 
 复验时可用一条标题含 `Apple`、`pubDate` 在七天内的 RSS 新闻。使用本机 RSS 服务时，在 AIHOT 的 `PRIVATE_FEED_HOSTS` 加入该服务的主机名。采集并处理后，先确认 AIHOT 公开接口能搜到条目，再确认 richman 概览中的新闻和证据引用。
 
@@ -238,6 +291,8 @@ Webhook 接收 JSON，包含事件链接、子市场条件 ID、每边成交均�
 
 ```sh
 env -u APCA_API_KEY_ID -u APCA_API_SECRET_KEY -u MASSIVE_API_KEY -u RICHMAN_CRYPTO_SOURCES \
+  -u RICHMAN_EQUITY_VENDORS -u RICHMAN_CRYPTO_VENDORS -u RICHMAN_NEWS_VENDORS -u RICHMAN_PREDICTION_VENDORS \
+  -u RICHMAN_AIHOT_URL -u RICHMAN_AIHOT_QUERIES \
   RICHMAN_POLYMARKET_MODE=demo .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
@@ -271,5 +326,9 @@ rm "$aapl_sample"
 ```
 
 在市场总览生成一份周报，从证据链接打开来源，再到「研究历史」检查报告可回查。从「情报中心」筛选 MU，建立主题并保存一次修订。在「自动研究任务」输入「每 4 小时跟踪 MU 供需变化」生成配置并保存。可用上一节的 CSV 列录入样例持仓，在「预测与回测」记录方向预测并运行价格规则回放。禁用真实来源时结果标记为「本地样例」。
+
+「研究历史」按报告生成日期筛选，「情报中心」按事件发布时间筛选。两处都可组合选择标的、投资主题和研究任务。起止日期按 UTC 计算，包含当天。报告按归档中的行情快照、证据和主题评审匹配。情报的任务筛选返回曾收录在该任务报告中的事件。列表可翻到更早的记录，旧报告内的证据仍打开当时的归档版本。
+
+`GET /api/v1/research/history` 与 `GET /api/v1/research/events` 接受 `start`、`end`、`instrument`、`thesis`、`task` 和 `limit`。翻页时保留筛选条件，将 `Next-Cursor` 或 `Previous-Cursor` 响应头的值作为 `cursor` 传入。响应体仍为数组。
 
 从「美股」和「加密货币」分别切换 AAPL、IBM 和 BTC／ETH 的 USD、USDT 交易对，核对日 K、均线和报价单位。美股详情随交易日更新成交量、均量、相对成交量、RSI 和 ATR。在 AAPL 生成解读，从引用跳至对应日 K、指标或本机样例新闻原文。Polymarket 的交易中和已结算市场可用上文两个样例 ID 复验。

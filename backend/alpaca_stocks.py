@@ -11,7 +11,7 @@ from urllib3.util import Retry
 
 from .market import (
     HISTORY_SESSIONS, NEW_YORK, US_EQUITY_INSTRUMENTS, IntradayPrice, MarketData, MarketDataProvider,
-    last_completed_equity_session,
+    delayed_equity_window, last_completed_equity_session,
 )
 from .massive_stocks import MassiveUsEquityProvider
 from .models import DailyBar, Instrument, SourceMeta
@@ -41,6 +41,12 @@ class AlpacaUsEquityProvider:
         self._retry_after: dict[str, float] = {}
         self._paused_until = float("-inf")
         self._lock = Lock()
+
+    @classmethod
+    def from_env(cls, fallback: MassiveUsEquityProvider | None = None) -> 'AlpacaUsEquityProvider | None':
+        key = getenv("APCA_API_KEY_ID", "").strip()
+        secret = getenv("APCA_API_SECRET_KEY", "").strip()
+        return cls(key, secret, fallback) if key and secret else None
 
     def instruments(self) -> tuple[Instrument, ...]:
         return US_EQUITY_INSTRUMENTS
@@ -122,15 +128,10 @@ class AlpacaUsEquityProvider:
         """读取最近几根常规交易时段的 SIP 分钟线，预留一分钟的上游延迟余量。"""
         symbol = self._instruments[instrument_id].symbol
         now = self._clock().astimezone(UTC)
-        day = now.astimezone(NEW_YORK).date().isoformat()
-        if not self._calendar.is_session(day):
+        window = delayed_equity_window(self._calendar, now)
+        if window is None:
             return None
-        opens = self._calendar.session_open(day).to_pydatetime()
-        closes = self._calendar.session_close(day).to_pydatetime()
-        end = min(closes, (now - timedelta(minutes=16)).replace(second=0, microsecond=0))
-        start = max(opens, end - timedelta(minutes=5))
-        if start >= end or now >= closes + timedelta(minutes=20):
-            return None
+        start, end = window
 
         with self._lock:
             if now.timestamp() < self._paused_until:
@@ -155,7 +156,7 @@ class AlpacaUsEquityProvider:
             except (HTTPError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
                 return None
 
-    def snapshot(self, instrument_id: str) -> MarketData:
+    def snapshot(self, instrument_id: str, *, include_news: bool = True) -> MarketData:
         symbol = self._instruments[instrument_id].symbol
         with self._lock:
             now = self._clock().astimezone(UTC)
@@ -168,7 +169,8 @@ class AlpacaUsEquityProvider:
             news_meta = SourceMeta(source="none", fetchedAt=None, through=None, status="unavailable")
         else:
             coverage = _coverage(bars)
-            fallback = self._fallback.snapshot(instrument_id, include_bars=coverage != (expected, HISTORY_SESSIONS))
+            fallback = self._fallback.snapshot(instrument_id, include_bars=coverage != (expected, HISTORY_SESSIONS),
+                                               include_news=include_news)
             if _coverage(fallback.bars) > coverage:
                 return fallback
             news, news_meta = fallback.news, fallback.news_meta
@@ -190,6 +192,4 @@ class AlpacaUsEquityProvider:
 
 def us_equity_provider_from_env() -> MarketDataProvider | None:
     fallback = MassiveUsEquityProvider.from_env()
-    key = getenv("APCA_API_KEY_ID", "").strip()
-    secret = getenv("APCA_API_SECRET_KEY", "").strip()
-    return AlpacaUsEquityProvider(key, secret, fallback) if key and secret else fallback
+    return AlpacaUsEquityProvider.from_env(fallback) or fallback

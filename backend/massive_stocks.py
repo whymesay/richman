@@ -183,7 +183,7 @@ class MassiveUsEquityProvider:
             self._retry_after[key] = self._ticks() + REQUEST_WINDOW
         return updated
 
-    def snapshot(self, instrument_id: str, *, include_bars: bool = True) -> MarketData:
+    def snapshot(self, instrument_id: str, *, include_bars: bool = True, include_news: bool = True) -> MarketData:
         symbol = self._instruments[instrument_id].symbol
         with self._lock, self._cache.connect() as db:
             now = self._clock().astimezone(UTC)
@@ -192,7 +192,7 @@ class MassiveUsEquityProvider:
             def news_current(feed: CachedFeed[News]) -> bool:
                 return now - feed.fetched_at < NEWS_TTL
 
-            market = None
+            market = news = None
             provider_indicators: ProviderIndicators = {}
             try:
                 if expected is not None:
@@ -200,9 +200,10 @@ class MassiveUsEquityProvider:
                         db, (instrument_id, "bars"), DailyBar, now,
                         lambda feed: self._bars_current(feed, expected), lambda: self._load_bars(symbol, expected),
                     )
-                news = self._refresh(
-                    db, (instrument_id, "news"), News, now, news_current, lambda: self._load_news(symbol, now),
-                )
+                if include_news:
+                    news = self._refresh(
+                        db, (instrument_id, "news"), News, now, news_current, lambda: self._load_news(symbol, now),
+                    )
                 if expected is not None and market and market.rows:
                     provider_indicators = self._price_indicators(db, instrument_id, symbol, market, expected, now)
             except MassiveAccessDenied:

@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Link, useLoaderData, useLocation, useNavigationType, useSearchParams } from 'react-router';
+import type { FormEvent } from 'react';
+import { Link, useLoaderData, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router';
 import { marketDetailPath } from './contract';
 import type { loadMarketList } from './api';
 import { FixtureBadge, MarketTime, StatusBadge, tradingLabels } from './display';
+import { searchInputId } from './navigation';
 
 const filters = [
   { value: 'all', label: '全部' },
@@ -11,6 +13,8 @@ const filters = [
 ] as const;
 type MarketFilter = (typeof filters)[number]['value'];
 type ListFilters = { query: string; status: MarketFilter };
+const conditionIdPattern = /^0x[0-9a-f]{64}$/i;
+const conditionLinkId = 'market-open-condition';
 
 function readFilters(params: URLSearchParams): ListFilters {
   return {
@@ -29,13 +33,19 @@ function filterParams({ query, status }: ListFilters) {
 export function MarketListPage() {
   const markets = useLoaderData<typeof loadMarketList>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const navigationType = useNavigationType();
   const { key: locationKey } = useLocation();
   const [activeFilters, setActiveFilters] = useState(() => readFilters(searchParams));
   const latestFilters = useRef(activeFilters);
+  const searchInput = useRef<HTMLInputElement>(null);
   const { query, status } = activeFilters;
-  const listSearch = filterParams(activeFilters).toString();
+  const urlFilters = readFilters(searchParams);
+  const listSearch = urlFilters.query === query && urlFilters.status === status
+    ? searchParams.toString() : filterParams(activeFilters).toString();
   const normalizedQuery = query.trim().toLowerCase();
+  const conditionId = conditionIdPattern.test(normalizedQuery) ? normalizedQuery : null;
+  const conditionPath = conditionId ? marketDetailPath(conditionId) : null;
   const isFixture = markets.some((market) => market.source === 'demo');
 
   useLayoutEffect(() => {
@@ -49,15 +59,30 @@ export function MarketListPage() {
   const visibleMarkets = markets.filter((market) => {
     const matchesStatus = status === 'all' || market.tradingStatus === status;
     const searchText = `${market.question} ${market.eventTitle ?? ''}`.toLowerCase();
-    return matchesStatus && searchText.includes(normalizedQuery);
+    return matchesStatus && (searchText.includes(normalizedQuery) || market.conditionId === conditionId);
   });
+  const hasFilters = query !== '' || status !== 'all';
 
   function updateFilters(changes: Partial<ListFilters>) {
     // 导航提交前也要让下一个输入事件读到最新的整组筛选值。
     const next = { ...latestFilters.current, ...changes };
     latestFilters.current = next;
     setActiveFilters(next);
-    setSearchParams(filterParams(next), { replace: true });
+    setSearchParams(filterParams(next), { replace: true, preventScrollReset: true });
+  }
+
+  function detailState(listFocusId: string) {
+    return { listSearch, listFocusId };
+  }
+
+  function submitSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (conditionPath) void navigate(conditionPath, { state: detailState(searchInputId) });
+  }
+
+  function clearFilters() {
+    updateFilters({ query: '', status: 'all' });
+    searchInput.current?.focus();
   }
 
   return (
@@ -70,17 +95,19 @@ export function MarketListPage() {
       </header>
 
       <div className="list-toolbar">
-        <div className="market-search">
+        <form className="market-search" onSubmit={submitSearch}>
           <span aria-hidden="true" className="search-icon" />
-          <label className="sr-only" htmlFor="market-search">搜索市场或事件</label>
+          <label className="sr-only" htmlFor={searchInputId}>搜索市场、事件或条件 ID</label>
           <input
-            id="market-search"
+            id={searchInputId}
+            ref={searchInput}
             type="search"
-            placeholder="搜索市场或事件"
+            placeholder="搜索市场、事件或条件 ID"
+            aria-describedby="market-search-scope"
             value={query}
             onChange={(event) => updateFilters({ query: event.currentTarget.value })}
           />
-        </div>
+        </form>
         <div className="filters" role="group" aria-label="交易状态筛选">
           {filters.map((filter) => (
             <button
@@ -95,6 +122,14 @@ export function MarketListPage() {
         </div>
       </div>
 
+      <p id="market-search-scope" className="market-search-scope">
+        {isFixture ? '搜索本地样例。输入完整条件 ID 可打开详情。' : '实时列表只载入部分尚未关闭的二元市场。已关闭或未列出的市场可用完整条件 ID 直达。'}
+      </p>
+      {conditionPath && (
+        <Link id={conditionLinkId} className="secondary-button market-id-link" to={conditionPath} state={detailState(conditionLinkId)}>
+          按条件 ID 打开详情 <span aria-hidden="true">→</span>
+        </Link>
+      )}
       <div className="market-count" role="status">{visibleMarkets.length} 个市场</div>
       {visibleMarkets.length > 0 ? (
         <div className="market-table-wrap">
@@ -114,39 +149,38 @@ export function MarketListPage() {
               </tr>
             </thead>
             <tbody role="rowgroup">
-              {visibleMarkets.map((market) => (
-                <tr role="row" key={market.conditionId}>
-                  <td role="cell" className="market-cell-title">
-                    <Link
-                      className="market-link"
-                      to={marketDetailPath(market.conditionId)}
-                      state={{ listSearch }}
-                    >
-                      {market.question}<span className="market-arrow" aria-hidden="true">→</span>
-                    </Link>
-                    {market.eventTitle && <div className="market-context">{market.eventTitle}</div>}
-                  </td>
-                  <td role="cell" className="market-cell-outcomes">
-                    <span className="market-field-label" aria-hidden="true">结果选项</span>
-                    <div className="market-values">
-                      {market.outcomeLabels.map((label) => <span key={label}>{label}</span>)}
-                    </div>
-                  </td>
-                  <td role="cell" className="market-cell-status"><StatusBadge status={market.tradingStatus} /></td>
-                  <td role="cell" className="market-cell-date">
-                    <span className="market-field-label" aria-hidden="true">市场结束时间</span>
-                    <MarketTime value={market.marketEndUtc} />
-                  </td>
-                </tr>
-              ))}
+              {visibleMarkets.map((market) => {
+                const linkId = `market-link-${market.conditionId}`;
+                return (
+                  <tr role="row" key={market.conditionId}>
+                    <td role="cell" className="market-cell-title">
+                      <Link id={linkId} className="market-link" to={marketDetailPath(market.conditionId)} state={detailState(linkId)}>
+                        {market.question}<span className="market-arrow" aria-hidden="true">→</span>
+                      </Link>
+                      {market.eventTitle && <div className="market-context">{market.eventTitle}</div>}
+                    </td>
+                    <td role="cell" className="market-cell-outcomes">
+                      <span className="market-field-label" aria-hidden="true">结果选项</span>
+                      <div className="market-values">
+                        {market.outcomeLabels.map((label) => <span key={label}>{label}</span>)}
+                      </div>
+                    </td>
+                    <td role="cell" className="market-cell-status"><StatusBadge status={market.tradingStatus} /></td>
+                    <td role="cell" className="market-cell-date">
+                      <span className="market-field-label" aria-hidden="true">市场结束时间</span>
+                      <MarketTime value={market.marketEndUtc} />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       ) : (
         <section className="empty-state">
-          <h2>{markets.length ? '没有符合条件的市场' : '暂无二元市场'}</h2>
-          {markets.length > 0 && (
-            <button className="secondary-button" type="button" onClick={() => updateFilters({ query: '', status: 'all' })}>
+          <h2>{hasFilters ? '当前列表没有匹配项' : '暂无二元市场'}</h2>
+          {hasFilters && (
+            <button className="secondary-button" type="button" onClick={clearFilters}>
               清除筛选
             </button>
           )}

@@ -1,78 +1,103 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Form, Link, useLoaderData, useNavigate, useSearchParams } from 'react-router';
-import { safeSourceUrl } from '../shared/display';
-import type { Instrument } from '../stocks/contract';
-import type { loadEvents, loadMacro, loadMonitors, loadSettings, loadTheses } from './api';
-import { readResearch, writeResearch } from './api';
+import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
+import { UtcTime, safeSourceUrl } from '../shared/display';
+import type { Instrument, SourceMeta } from '../stocks/contract';
+import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
+import { readResearch, readTasks, writeResearch } from './api';
 import type {
-  Evidence, Hypothesis, MacroSeries, Monitor, MonitorDraft, Period, Report, Stance, Thesis, ThesisDraft, ThesisStatus, Trigger, WorkspaceResult,
+  CounterEvidenceDecision, Evidence, FinancialEvent, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period,
+  Report, Settings, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
-import { fredProvider, getFredStatus, macroSeries, macroStatusLabel } from './macroSources';
+import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel } from './macroSources';
+import { citedInstruments, claimPath, dispositionLabel, eventDraftPath, reportPath, thesisPath } from './researchActions';
+import type { EvidenceLinkFor } from './ui';
 import {
-  CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, Feedback, InstrumentOptions, LocalTime, MethodLabel, PageHeading,
-  Panel, SourcesTable, ThesisReviewDetails, formatNumber, natureLabel, periodLabel, thesisLabel, triggerLabel, useResearchAction,
+  ArchiveForm, ArchivePager, ArchivedClaim, CalendarList, Claims, CounterEvidenceActions, DataTable, Empty, EventList, EvidenceLinks,
+  EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel, NewResearchNotice, PageHeading, Panel, SourcesTable,
+  ThesisReviewDetails, formatNumber, modelDiagnosticLabel, natureLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel,
+  useResearchAction,
 } from './ui';
+import { useVisibleResearch } from './useVisibleResearch';
 
 const splitLines = (value: string) => value.split(/[\n,，]/).map((line) => line.trim()).filter(Boolean);
 const statusOptions = Object.entries(thesisLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>);
 const emptyHypothesis: Hypothesis = { text: '', status: 'watch', indicators: [], invalidation: [], nextCheck: null };
+const emptyThesis: ThesisDraft = { title: '', description: null, keywords: [], instruments: [], hypotheses: [emptyHypothesis],
+  status: 'watch', evidence: [], updateNote: null };
+const stanceLabel: Record<Stance, string> = { support: '支持证据', oppose: '反对证据', unclassified: '待核对' };
 const emptyMonitor: MonitorDraft = { name: '', prompt: null, trigger: 'interval', period: 'intraday', intervalMinutes: 240, instruments: [],
   conditionId: null, probabilityOutcome: 'Yes', thresholdPp: 8, thesisId: null, notify: false, enabled: true };
+const runReason: Record<string, string> = {
+  probability_unavailable: '暂无可用报价', probability_below_threshold: '等待可比报价或达到阈值',
+  no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败',
+};
+const deliveryLabel = { pending: '待发送', sent: '已送达', retry: '待重试' };
 
 export function IntelligencePage() {
-  const { events, instruments } = useLoaderData<typeof loadEvents>();
+  const { items: events, instruments, theses, monitors, previousCursor, nextCursor } = useLoaderData<typeof loadEvents>();
   const [query] = useSearchParams();
   return <><PageHeading title="情报中心" />
-    <Form className="research-form research-filters" key={query.toString()}>
-      <label className="research-field"><span>搜索事件</span><input name="q" type="search" defaultValue={query.get('q') ?? ''} maxLength={120} placeholder="标题、行业或标的" /></label>
+    <ArchiveForm instruments={instruments} theses={theses} monitors={monitors}>
+      <label className="research-field research-event-search"><span>搜索事件</span><input name="q" type="search" defaultValue={query.get('q') ?? ''} maxLength={120} placeholder="标题、行业或标的" /></label>
       <label className="research-field"><span>信息性质</span><select name="nature" defaultValue={query.get('nature') ?? ''}>
         <option value="">不限</option>{Object.entries(natureLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
       </select></label>
-      <label className="research-field"><span>标的</span><select name="instrument" defaultValue={query.get('instrument') ?? ''}>
-        <option value="">全部标的</option><InstrumentOptions items={instruments} />
-      </select></label>
-      {query.has('thesis') && <input type="hidden" name="thesis" value={query.get('thesis') ?? ''} />}
-      <button type="submit" className="research-primary">筛选</button><Link className="text-link" to="/intelligence">清除</Link>
-    </Form>
-    <Panel title="归并事件" action={<span className="research-muted">{events.length} 条</span>}><EventList events={events} detailed /></Panel>
+    </ArchiveForm>
+    <Panel title="归并事件" action={<span className="research-muted">本页 {events.length} 条</span>}>
+      <EventList events={events} detailed thesisActions />
+      <ArchivePager previousCursor={previousCursor} nextCursor={nextCursor} />
+    </Panel>
   </>;
 }
 
-function ThesisEditor({ thesis, instruments, evidence }: { thesis?: Thesis; instruments: Instrument[]; evidence: Evidence[] }) {
-  const [hypotheses, setHypotheses] = useState(thesis?.hypotheses.length ?? 1);
-  const [fixedEvidence, setFixedEvidence] = useState(thesis?.evidence ?? []);
+function thesisEvidenceKey(item: ThesisEvidence) {
+  return JSON.stringify([item.evidenceId, item.reportId ?? null]);
+}
+
+function ThesisEditor({ thesis, initial, instruments, evidence, latest, decision, cancelTo }: {
+  thesis?: Thesis; initial: ThesisDraft; instruments: Instrument[]; evidence: Evidence[]; latest: Report | null;
+  decision?: CounterEvidenceDecision; cancelTo?: string;
+}) {
+  const [hypotheses, setHypotheses] = useState(initial.hypotheses.length);
+  const [fixedEvidence, setFixedEvidence] = useState(initial.evidence);
   const task = useResearchAction();
   const navigate = useNavigate();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const value = (name: string) => String(data.get(name) ?? '').trim();
+    const terms = (name: string, original: string[]) => value(name) === original.join('，') ? original : splitLines(value(name));
+    const candidate = value('candidate');
+    const candidateReportId = latest?.evidence.some((item) => item.id === candidate) ? latest.id : undefined;
     const draft: ThesisDraft = {
-      title: value('title'), description: value('description') || null, keywords: splitLines(value('keywords')),
+      title: value('title'), description: value('description') || null, keywords: terms('keywords', initial.keywords),
       instruments: data.getAll('instruments').map(String), status: value('status') as ThesisStatus,
-      hypotheses: Array.from({ length: hypotheses }, (_, index) => ({
-        text: value(`hypothesis-${index}`), status: value(`status-${index}`) as ThesisStatus,
-        indicators: splitLines(value(`indicators-${index}`)), invalidation: splitLines(value(`invalidation-${index}`)),
-        nextCheck: value(`next-${index}`) || null,
-      })),
-      evidence: [...fixedEvidence, ...(value('candidate') ? [{ evidenceId: value('candidate'), stance: value('stance') as Stance, note: value('note') || null }] : [])],
+      hypotheses: Array.from({ length: hypotheses }, (_, index) => {
+        const original = initial.hypotheses[index] ?? emptyHypothesis;
+        return { text: value(`hypothesis-${index}`), status: value(`status-${index}`) as ThesisStatus,
+          indicators: terms(`indicators-${index}`, original.indicators), invalidation: terms(`invalidation-${index}`, original.invalidation),
+          nextCheck: value(`next-${index}`) || null };
+      }),
+      evidence: candidate ? [...fixedEvidence, { evidenceId: candidate, reportId: candidateReportId,
+        stance: value('stance') as Stance, note: value('note') || null }] : fixedEvidence,
       updateNote: value('updateNote') || null,
     };
     void task.execute(async () => {
-      const result = thesis ? await writeResearch<Thesis>(`/theses/${thesis.id}`, { ...draft, revision: thesis.revision }, 'PUT') : await writeResearch<Thesis>('/theses', draft);
-      if (!thesis) await navigate(`/thesis?id=${result.id}`);
+      const result = thesis ? await writeResearch<Thesis>(`/theses/${encodeURIComponent(thesis.id)}`,
+        { ...draft, revision: thesis.revision, counterEvidenceDecision: decision }, 'PUT') : await writeResearch<Thesis>('/theses', draft);
+      if (!thesis || cancelTo) await navigate(thesisPath(result.id), { replace: !!cancelTo });
       else await task.refresh();
     }, '主题与研究版本已保存。');
   }
   return <form className="research-form" onSubmit={submit}>
-    <div className="research-fields"><label className="research-field"><span>主题名称</span><input name="title" required maxLength={240} defaultValue={thesis?.title} placeholder="例如：存储芯片周期" /></label>
-      <label className="research-field"><span>研究状态</span><select name="status" defaultValue={thesis?.status ?? 'watch'}>{statusOptions}</select></label></div>
-    <label className="research-field"><span>研究说明</span><textarea name="description" maxLength={240} defaultValue={thesis?.description ?? ''} /></label>
-    <div className="research-fields"><label className="research-field"><span>匹配关键词（逗号分隔）</span><input name="keywords" defaultValue={thesis?.keywords.join('，')} placeholder="HBM，DRAM，库存" /></label>
-      <label className="research-field"><span>关联标的（可多选）</span><select name="instruments" multiple size={5} defaultValue={thesis?.instruments ?? []}><InstrumentOptions items={instruments} /></select></label></div>
+    <div className="research-fields"><label className="research-field"><span>主题名称</span><input name="title" required maxLength={240} defaultValue={initial.title} placeholder="例如：存储芯片周期" /></label>
+      <label className="research-field"><span>研究状态</span><select name="status" defaultValue={initial.status}>{statusOptions}</select></label></div>
+    <label className="research-field"><span>研究说明</span><textarea name="description" maxLength={240} defaultValue={initial.description ?? ''} /></label>
+    <div className="research-fields"><label className="research-field"><span>匹配关键词（逗号分隔）</span><input name="keywords" defaultValue={initial.keywords.join('，')} placeholder="HBM，DRAM，库存" /></label>
+      <label className="research-field"><span>关联标的（可多选）</span><select name="instruments" multiple size={5} defaultValue={initial.instruments}><InstrumentOptions items={instruments} /></select></label></div>
     {Array.from({ length: hypotheses }, (_, index) => {
-      const hypothesis = thesis?.hypotheses[index] ?? emptyHypothesis;
+      const hypothesis = initial.hypotheses[index] ?? emptyHypothesis;
       return <fieldset className="research-fieldset" key={index}><legend>假设 {index + 1}</legend>
         <div className="research-fields"><label className="research-field"><span>核心假设</span><input name={`hypothesis-${index}`} defaultValue={hypothesis.text} required maxLength={240} /></label>
           <label className="research-field"><span>验证状态</span><select name={`status-${index}`} defaultValue={hypothesis.status}>{statusOptions}</select></label>
@@ -85,10 +110,11 @@ function ThesisEditor({ thesis, instruments, evidence }: { thesis?: Thesis; inst
       <button className="secondary-button" type="button" disabled={hypotheses >= 12} onClick={() => setHypotheses((count) => count + 1)}>添加假设</button>
       {hypotheses > 1 && <button className="secondary-button" type="button" onClick={() => setHypotheses((count) => count - 1)}>移除最后一项</button>}
     </div>
-    {fixedEvidence.length > 0 && <fieldset className="research-fieldset"><legend>已有支持证据与反证</legend>
-      <ul className="research-list">{fixedEvidence.map((item) => <li className="research-list-item research-row-title" key={item.evidenceId}>
-        <span>{{ support: '支持证据', oppose: '反对证据', unclassified: '待核对' }[item.stance]} {item.note ?? ''}<EvidenceLinks ids={[item.evidenceId]} /></span>
-        <button className="secondary-button" type="button" onClick={() => setFixedEvidence((items) => items.filter((entry) => entry.evidenceId !== item.evidenceId))}>移除引用</button>
+    {fixedEvidence.length > 0 && <fieldset className="research-fieldset"><legend>关联证据</legend>
+      <ul className="research-list">{fixedEvidence.map((item) => <li className="research-list-item research-row-title" key={thesisEvidenceKey(item)}>
+        <span>{stanceLabel[item.stance]} {evidence.find((entry) => entry.id === item.evidenceId)?.title ?? ''} {item.note ?? ''}
+          <EvidenceLinks ids={[item.evidenceId]} evidence={evidence} reportId={item.reportId ?? undefined} /></span>
+        <button className="secondary-button" type="button" onClick={() => setFixedEvidence((items) => items.filter((entry) => entry !== item))}>移除引用</button>
       </li>)}</ul>
     </fieldset>}
     {evidence.length > 0 && <fieldset className="research-fieldset"><legend>添加证据</legend>
@@ -97,37 +123,108 @@ function ThesisEditor({ thesis, instruments, evidence }: { thesis?: Thesis; inst
         <label className="research-field"><span>证据立场</span><select name="stance"><option value="unclassified">待核对</option><option value="support">支持</option><option value="oppose">反对</option></select></label></div>
       <label className="research-field"><span>核对备注</span><input name="note" maxLength={240} /></label>
     </fieldset>}
-    <label className="research-field"><span>本次修订说明</span><input name="updateNote" maxLength={240} defaultValue={thesis?.updateNote ?? ''} /></label>
-    <div><button className="research-primary" type="submit" disabled={task.busy}>{task.busy ? '正在保存…' : '保存主题'}</button></div>
+    <label className="research-field"><span>本次修订说明</span><input name="updateNote" maxLength={240} defaultValue={initial.updateNote ?? ''} /></label>
+    <div className="research-actions"><button className="research-primary" type="submit" disabled={task.busy}>
+      {task.busy ? '正在保存…' : cancelTo ? '确认保存主题修订' : '保存主题'}</button>
+      {cancelTo && !task.busy && <Link className="text-link" to={cancelTo} replace>取消草稿</Link>}
+    </div>
     <Feedback {...task} />
   </form>;
 }
 
+function eventThesisDraft(event: FinancialEvent, reportId: string | undefined, current?: Thesis): ThesisDraft {
+  const title = event.title.trim().slice(0, 240);
+  const freshAnalysis = event.analysis && !event.analysisPending;
+  const initial: ThesisDraft = current ?? { ...emptyThesis, title,
+    description: freshAnalysis ? event.reasoning.trim().slice(0, 240) || null : null,
+    keywords: event.topics.slice(0, 16), hypotheses: [{ ...emptyHypothesis,
+      text: freshAnalysis ? event.expectation.trim().slice(0, 240) || title : title,
+      nextCheck: event.nextCheck.trim().slice(0, 240) || null }] };
+  const references = new Map(initial.evidence.map((item) => [thesisEvidenceKey(item), item]));
+  for (const { id: evidenceId } of event.evidence) {
+    const item: ThesisEvidence = { evidenceId, reportId, stance: 'unclassified', note: null };
+    const key = thesisEvidenceKey(item);
+    if (!references.has(key)) references.set(key, item);
+  }
+  return { ...initial, evidence: [...references.values()],
+    instruments: [...new Set([...initial.instruments, ...event.instruments])], updateNote: `加入情报「${title}」`.slice(0, 240) };
+}
+
+function counterThesisDraft(thesis: Thesis, source: NonNullable<Awaited<ReturnType<typeof loadTheses>>['counterDraft']>): ThesisDraft | null {
+  const { decision, match, hypothesis, label, report } = source;
+  const { hypothesisIndex } = decision.source;
+  const current = thesis.hypotheses[hypothesisIndex];
+  if (current?.text !== hypothesis.text || !current.invalidation.includes(match.text)) return null;
+  const initial = { ...thesis, updateNote: `${label}「${match.text}」`.slice(0, 240) };
+  if (decision.disposition !== 'confirmed') return initial;
+  const references = new Map(thesis.evidence.map((item) => [thesisEvidenceKey(item), item]));
+  for (const evidenceId of match.evidenceIds) {
+    const item: ThesisEvidence = { evidenceId, reportId: report.id, stance: 'oppose', note: null };
+    references.set(thesisEvidenceKey(item), item);
+  }
+  return { ...initial, hypotheses: thesis.hypotheses.map((item, index) => index === hypothesisIndex && item.status !== 'invalidated'
+    ? { ...item, status: 'challenged' } : item), evidence: [...references.values()] };
+}
+
+function CounterEvidenceHistory({ thesis }: { thesis: Thesis }) {
+  return <Panel title="反证处置记录"><ul className="research-list">{thesis.counterEvidenceDecisions.map(({ source, disposition, match, hypothesisText }) => (
+    <li className="research-list-item" key={`${source.reportId}-${source.hypothesisIndex}-${source.matchIndex}`}>
+      <div className="research-row-title"><strong>{dispositionLabel[disposition]}</strong>
+        <Link className="text-link" to={`${reportPath(source.reportId)}#thesis-${thesis.id}`}>查看原报告</Link></div>
+      <p>{hypothesisText} · {match.text}<EvidenceLinks ids={match.evidenceIds} reportId={source.reportId} /></p>
+      {disposition === 'deferred' && <CounterEvidenceActions thesisId={thesis.id} source={source} dispositions={['confirmed', 'dismissed']} />}
+    </li>
+  ))}</ul></Panel>;
+}
+
 export function ThesisPage() {
-  const { theses, instruments, latest, selected, revisions, events } = useLoaderData<typeof loadTheses>();
+  const { theses, instruments, latest, selected, revisions, events, eventDraft, counterDraft } = useLoaderData<typeof loadTheses>();
   const [query] = useSearchParams();
   const isNew = query.has('new');
   const review = latest?.theses.find((item) => item.thesisId === selected?.id);
-  const evidence = [...new Map([...events.flatMap((event) => event.evidence), ...(latest?.evidence ?? [])].map((item) => [item.id, item])).values()];
+  const sourceEvidence = eventDraft?.event.evidence ?? counterDraft?.report.evidence ?? [];
+  const evidence = [...new Map([...events.flatMap((event) => event.evidence), ...(latest?.evidence ?? []), ...sourceEvidence]
+    .map((item) => [item.id, item])).values()];
+  const initial = counterDraft && selected ? counterThesisDraft(selected, counterDraft)
+    : eventDraft ? eventThesisDraft(eventDraft.event, eventDraft.reportId, selected) : selected ?? emptyThesis;
+  const eventPath = eventDraft?.reportId ? `${reportPath(eventDraft.reportId)}#event-${eventDraft.event.id}` : '/intelligence';
+  const cancelTo = counterDraft && selected ? thesisPath(selected.id) : eventDraft ? eventPath : undefined;
+  const title = counterDraft ? `反证处置草稿 · ${counterDraft.label}` : eventDraft ? '情报入题草稿' : selected?.title ?? '新建主题';
   return <><PageHeading title="投资主题"><Link className="research-primary" to="/thesis?new=1">新建主题</Link></PageHeading>
     <div className="research-grid research-grid-sidebar">
-      <Panel title="跟踪列表">{theses.length ? <ul className="research-list">{theses.map((thesis) => <li className="research-list-item" key={thesis.id}>
-        <div className="research-row-title"><Link className="text-link" to={`/thesis?id=${thesis.id}`} aria-current={selected?.id === thesis.id ? 'page' : undefined}>{thesis.title}</Link>
-          <span className="research-tag">{thesisLabel[thesis.status]}</span></div>
-      </li>)}</ul> : <p className="research-muted">尚未添加主题。</p>}</Panel>
+      <Panel title={eventDraft ? '选择加入的主题' : '跟踪列表'}>
+        {eventDraft && <Link className="text-link" to={eventDraftPath(eventDraft.event.id, eventDraft.reportId)}>从这条情报新建主题</Link>}
+        {theses.length ? <ul className="research-list">{theses.map((thesis) => <li className="research-list-item" key={thesis.id}>
+          <div className="research-row-title"><Link className="text-link" aria-current={selected?.id === thesis.id ? 'page' : undefined}
+            to={eventDraft ? eventDraftPath(eventDraft.event.id, eventDraft.reportId, thesis.id) : thesisPath(thesis.id)}>{thesis.title}</Link>
+            <span className="research-tag">{thesisLabel[thesis.status]}</span></div>
+        </li>)}</ul> : <p className="research-muted">尚未添加主题。</p>}</Panel>
       <div className="research-stack">
-        {selected && <Panel title="研究进展">
-          {review ? <ThesisReviewDetails review={review} evidence={evidence} /> : <p>生成下一轮研究后，将匹配本主题相关的新材料。</p>}
-          <Link className="text-link" to={`/intelligence?thesis=${selected.id}`}>打开主题情报</Link>
+        {(eventDraft || counterDraft || selected || isNew) && <Panel title={title}>
+          {eventDraft && <div className="research-origin"><p>{eventDraft.event.title}
+            <EvidenceLinks ids={eventDraft.event.evidence.map((item) => item.id)} evidence={eventDraft.event.evidence} reportId={eventDraft.reportId} /></p>
+            <Link className="text-link" to={eventPath}>{eventDraft.reportId ? '查看原报告中的情报' : '查看情报中心'}</Link></div>}
+          {counterDraft && <div className="research-origin"><p>{counterDraft.hypothesis.text}</p>
+            <p>失效条件「{counterDraft.match.text}」<EvidenceLinks ids={counterDraft.match.evidenceIds} evidence={sourceEvidence} reportId={counterDraft.report.id} /></p>
+            <Link className="text-link" to={`${reportPath(counterDraft.report.id)}#thesis-${selected?.id}`}>查看原报告</Link></div>}
+          {initial ? <ThesisEditor key={JSON.stringify([selected?.revision, query.toString()])} thesis={selected} initial={initial} instruments={instruments}
+            evidence={evidence} latest={latest} decision={counterDraft?.decision} cancelTo={cancelTo} /> : <>
+            <p role="status">原假设或失效条件已更新，请核对当前修订。</p>
+            <Link className="text-link" to={cancelTo ?? '/thesis'} replace>返回当前主题</Link>
+          </>}
         </Panel>}
-        {selected || isNew ? <Panel title={selected?.title ?? '新建主题'}><ThesisEditor key={selected ? `${selected.id}-${selected.revision}` : 'new'} thesis={selected} instruments={instruments} evidence={evidence} /></Panel>
-          : <Empty title="选择主题或建立新研究" />}
+        {selected && <Panel title="研究进展">
+          {review ? <ThesisReviewDetails review={review} evidence={latest?.evidence ?? []} reportId={latest?.id} /> : <p>生成下一轮研究后，将匹配本主题相关的新材料。</p>}
+          <Link className="text-link" to={`/intelligence?thesis=${encodeURIComponent(selected.id)}`}>打开主题情报</Link>
+        </Panel>}
+        {!selected && !isNew && !eventDraft && <Empty title="选择主题或建立新研究" />}
+        {!!selected?.counterEvidenceDecisions?.length && <CounterEvidenceHistory thesis={selected} />}
         {revisions.length > 0 && <Panel title="修订时间线"><ol className="research-list">{revisions.map((version) => <li className="research-list-item" key={version.revision}>
           <details className="research-details"><summary>版本 {version.revision} · <LocalTime value={version.updatedAt} /> · {thesisLabel[version.status]}</summary>
             <p>{version.updateNote ?? version.description}</p>
-            <ul className="research-claims">{version.hypotheses.map((hypothesis) => <li key={hypothesis.text}>{hypothesis.text} · {thesisLabel[hypothesis.status]}
+            <ul className="research-claims">{version.hypotheses.map((hypothesis, index) => <li key={index}>{hypothesis.text} · {thesisLabel[hypothesis.status]}
               {hypothesis.nextCheck && ` · ${hypothesis.nextCheck}`}</li>)}</ul>
-            <EvidenceLinks ids={version.evidence.map((item) => item.evidenceId)} evidence={evidence} />
+            {version.evidence.map((item) => <EvidenceLinks key={thesisEvidenceKey(item)} ids={[item.evidenceId]} evidence={evidence} reportId={item.reportId ?? undefined} />)}
           </details>
         </li>)}</ol></Panel>}
       </div>
@@ -135,25 +232,29 @@ export function ThesisPage() {
   </>;
 }
 
-function MonitorEditor({ draft, instruments, theses, onSaved }: { draft: MonitorDraft | Monitor; instruments: Instrument[]; theses: Thesis[]; onSaved: () => void }) {
+function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
+  draft: MonitorDraft | Monitor; instruments: Instrument[]; theses: Thesis[];
+  onSaved: () => void | Promise<void>; onCancel: () => void;
+}) {
   const task = useResearchAction();
   const [trigger, setTrigger] = useState(draft.trigger);
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const request: MonitorDraft = {
-      name: String(data.get('name')), prompt: draft.prompt, trigger, period: String(data.get('period')) as Period,
+      name: String(data.get('name')), prompt: String(data.get('taskPrompt') ?? '').trim() || null,
+      trigger, period: String(data.get('period')) as Period,
       intervalMinutes: Number(data.get('intervalMinutes') ?? draft.intervalMinutes), instruments: data.getAll('instruments').map(String),
       conditionId: String(data.get('conditionId') ?? '').trim() || null, probabilityOutcome: data.get('probabilityOutcome') === 'No' ? 'No' : 'Yes',
       thresholdPp: Number(data.get('thresholdPp') ?? 8), thesisId: String(data.get('thesisId') ?? '') || null,
-      enabled: data.has('enabled'), notify: data.has('notify'),
+      enabled: data.has('enabled'), notify: data.has('notify'), sourceClaim: draft.sourceClaim,
     };
     void task.execute(async () => {
       if ('id' in draft) await writeResearch(`/monitors/${draft.id}`, { ...request, revision: draft.revision }, 'PUT');
       else await writeResearch('/monitors', request);
-      onSaved();
+      await onSaved();
       await task.refresh();
-    }, '自动研究任务已保存。');
+    });
   }
   return <form className="research-form" onSubmit={save}>
     <div className="research-fields">
@@ -166,6 +267,7 @@ function MonitorEditor({ draft, instruments, theses, onSaved }: { draft: Monitor
       <label className="research-field"><span>关联主题</span><select name="thesisId" defaultValue={draft.thesisId ?? ''}><option value="">未关联</option>
         {theses.map((thesis) => <option key={thesis.id} value={thesis.id}>{thesis.title}</option>)}</select></label>
     </div>
+    <label className="research-field"><span>跟踪要求</span><textarea name="taskPrompt" maxLength={240} defaultValue={draft.prompt ?? ''} /></label>
     {trigger === 'probability' && <fieldset className="research-fieldset"><legend>预测市场观察</legend>
       <label className="research-field"><span>Polymarket 条件 ID</span><input name="conditionId" pattern="0x[0-9a-fA-F]{64}" defaultValue={draft.conditionId ?? ''} placeholder="0x…" /></label>
       <div className="research-fields"><label className="research-field"><span>跟踪结果</span><select name="probabilityOutcome" defaultValue={draft.probabilityOutcome}><option>Yes</option><option>No</option></select></label>
@@ -173,19 +275,38 @@ function MonitorEditor({ draft, instruments, theses, onSaved }: { draft: Monitor
     </fieldset>}
     <div className="research-actions"><label><input type="checkbox" name="enabled" defaultChecked={draft.enabled} /> 启用自动执行</label>
       <label><input type="checkbox" name="notify" defaultChecked={draft.notify} /> 有信号时发送通知</label></div>
-    <div><button type="submit" className="research-primary" disabled={task.busy}>保存任务</button></div><Feedback {...task} />
+    <div className="research-actions"><button type="submit" className="research-primary" disabled={task.busy}>{draft.sourceClaim && !('id' in draft) ? '确认保存监控' : '保存任务'}</button>
+      <button type="button" className="secondary-button" disabled={task.busy} onClick={onCancel}>取消草稿</button></div><Feedback {...task} />
   </form>;
 }
 
 export function AgentsPage() {
-  const { monitors, runs, instruments, theses, settings } = useLoaderData<typeof loadMonitors>();
+  const { tasks: initial, instruments, theses, settings, source } = useLoaderData<typeof loadMonitors>();
   const [draft, setDraft] = useState<MonitorDraft | Monitor | null>(null);
   const [version, setVersion] = useState(0);
+  const [saved, setSaved] = useState(false);
+  const navigate = useNavigate();
+  const sourceDraft: MonitorDraft | null = source ? { ...emptyMonitor, name: `跟踪 ${source.claim.text}`.slice(0, 80),
+    prompt: source.claim.text.slice(0, 240), instruments: citedInstruments(source.report.evidence, source.claim.evidenceIds).slice(0, 12),
+    sourceClaim: source.reference } : null;
   const action = useResearchAction();
-  function startEdit(item: MonitorDraft | Monitor) { setDraft(item); setVersion((counter) => counter + 1); }
+  const { monitors, runs } = useVisibleResearch(initial, (_current, options) => readTasks(options), action.busy);
+  const latestReportId = runs.find((run) => run.status === 'completed')?.id;
+  const initialReportId = initial.runs.find((run) => run.status === 'completed')?.id;
+  function startEdit(item: MonitorDraft | Monitor) {
+    setSaved(false);
+    setDraft(item);
+    setVersion((counter) => counter + 1);
+  }
   return <><PageHeading title="自动研究任务" description={settings.automatic ? '后台调度正在运行。' : '当前部署已暂停后台调度，可手动运行任务。'} />
+    <NewResearchNotice reportId={latestReportId} initialId={initialReportId} />
     <div className="research-grid">
-      <Panel title="设置研究任务" action={<button className="secondary-button" type="button" onClick={() => startEdit(emptyMonitor)}>手动设置</button>}>
+      {source && sourceDraft ? <Panel title="监控草稿">
+        <ArchivedClaim source={source} />
+        <MonitorEditor key={claimPath(source.reference)} draft={sourceDraft} instruments={instruments} theses={theses}
+          onCancel={() => void navigate(claimPath(source.reference), { replace: true })}
+          onSaved={async () => { setSaved(true); await navigate('/agents', { replace: true }); }} />
+      </Panel> : <Panel title="设置研究任务" action={<button className="secondary-button" type="button" onClick={() => startEdit(emptyMonitor)}>手动设置</button>}>
         <form className="research-form" onSubmit={(event) => {
           event.preventDefault();
           const prompt = String(new FormData(event.currentTarget).get('prompt'));
@@ -193,13 +314,19 @@ export function AgentsPage() {
         }}><label className="research-field"><span>希望系统追踪什么？</span><textarea name="prompt" required maxLength={240} rows={3} placeholder="每 4 小时跟踪 MU 的供需变化并寻找反证" /></label>
           <div><button className="secondary-button" type="submit" disabled={action.busy}>生成任务配置</button></div></form>
         {draft && <div className="research-subsection"><h3>{'id' in draft ? '编辑配置' : '确认配置'}</h3>
-          <MonitorEditor key={version} draft={draft} instruments={instruments} theses={theses} onSaved={() => setDraft(null)} />
+          <MonitorEditor key={version} draft={draft} instruments={instruments} theses={theses} onCancel={() => setDraft(null)}
+            onSaved={() => { setDraft(null); setSaved(true); }} />
         </div>}
-      </Panel>
-      <Panel title="研究任务"><Feedback {...action} />{monitors.length ? <ul className="research-list">{monitors.map((monitor) => (
+      </Panel>}
+      <Panel title="研究任务"><Feedback {...action} /><Feedback message={saved ? '自动研究任务已保存。' : undefined} />
+        {monitors.length ? <ul className="research-list">{monitors.map((monitor) => (
         <li className="research-list-item" key={monitor.id}><div className="research-row-title"><h3>{monitor.name}</h3><span className="research-tag">{monitor.enabled ? '已启用' : '已暂停'}</span></div>
-          <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次 <LocalTime value={monitor.nextRunAt} /></>}</p>
-          <div className="research-actions"><button className="secondary-button" type="button" onClick={() => startEdit(monitor)}>编辑</button>
+          <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次例行 <LocalTime value={monitor.nextRunAt} /></>}
+            {monitor.sourceClaim && <Link className="text-link" to={claimPath(monitor.sourceClaim)}>原研究结论</Link>}</p>
+          {monitor.lastSuccessAt && <p className="research-meta">最近成功 <LocalTime value={monitor.lastSuccessAt} /></p>}
+          {monitor.lastError && <p className="research-meta">{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次
+            {monitor.nextRetryAt && <> · 下次重试 <LocalTime value={monitor.nextRetryAt} /></>}</p>}
+          <div className="research-actions"><button className="secondary-button" type="button" disabled={!!source} onClick={() => startEdit(monitor)}>编辑</button>
             <button className="secondary-button" type="button" disabled={action.busy} onClick={() => void action.execute(async () => {
               const report = await writeResearch<Report>(`/monitors/${monitor.id}/run`);
               await action.refresh();
@@ -209,11 +336,15 @@ export function AgentsPage() {
       ))}</ul> : <p className="research-muted">暂无自动研究任务。</p>}</Panel>
     </div>
     <div className="research-subsection"><Panel title="最近执行" action={<Link className="text-link" to="/history">研究历史 ↗</Link>}>
-      {runs.length ? <DataTable labels={['时间', '类型', '执行状态', '详情']} caption="自动和手动研究运行">
-        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th><td>{periodLabel[run.period]}</td>
+      {runs.length ? <DataTable labels={['时间', '类型', '执行状态', '详情', '通知']} caption="自动和手动研究运行">
+        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th><td>{periodLabel[run.period]}
+          {run.retryAttempt > 0 && ` · 重试 ${run.retryAttempt}`}</td>
           <td>{{ running: '执行中', completed: '已完成', skipped: '未触发', failed: '失败' }[run.status]}</td>
-          <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : ({ probability_unavailable: '暂无可用报价',
-            probability_below_threshold: '等待可比报价或达到阈值', no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败' }[run.reason ?? ''] ?? '—')}</td></tr>)}
+          <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : runReason[run.reason ?? ''] ?? '—'}</td>
+          <td>{run.deliveries.length ? <ul className="research-list">{run.deliveries.map((delivery) => <li key={`${delivery.signalId}:${delivery.channelId}`}>
+            {delivery.channel} · {deliveryLabel[delivery.status]}
+            {delivery.status === 'retry' && delivery.nextAttemptAt && <> · <LocalTime value={delivery.nextAttemptAt} /></>}
+          </li>)}</ul> : '—'}</td></tr>)}
       </DataTable> : <p className="research-muted">暂无执行记录。</p>}
     </Panel></div>
   </>;
@@ -224,20 +355,20 @@ export function MacroPage() {
   const [vintage, setVintage] = useState<MacroSeries | null>(null);
   const [vintageDate, setVintageDate] = useState('');
   const task = useResearchAction();
-  const configured = settings?.configured.includes(fredProvider);
-  const invalidConfig = getFredStatus(source.statuses, 'config') === 'unavailable';
+  const configured = settings && hasMacroProvider(settings.configured);
+  const invalidConfig = getMacroSource(source.statuses, 'config')?.status === 'unavailable';
   const observations = new Map(source.macro.map((series) => [series.id, series]));
-  const seriesIds = new Set([...Object.keys(macroSeries).filter((id) => getFredStatus(source.statuses, id)), ...observations.keys()]);
+  const seriesIds = new Set([...Object.keys(macroSeries).filter((id) => getMacroSource(source.statuses, id)), ...observations.keys()]);
 
   return <><PageHeading title="宏观经济" />
     <div className="research-grid">
       <Panel title="最新宏观观测" action={<Link className="text-link" to="/sources">来源设置</Link>}>
-        {configured === false && <p className="research-note">FRED / ALFRED 未配置。在服务端设置 <code>FRED_API_KEY</code> 并重启后可开始采集。</p>}
-        {invalidConfig && <p className="research-note">最近一次研究发现 FRED API Key 格式无效。</p>}
+        {configured === false && <p className="research-note">尚未启用宏观数据源。可在来源设置中查看当前配置。</p>}
+        {invalidConfig && <p className="research-note">最近一次研究发现宏观数据源的凭据缺失或无效。</p>}
         {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测">
           {[...seriesIds].map((id) => {
             const series = observations.get(id);
-            const status = getFredStatus(source.statuses, id);
+            const status = getMacroSource(source.statuses, id)?.status;
             const last = series?.observations.at(-1);
             const label = macroSeries[id] ?? series?.title ?? id;
             return <tr key={id}>
@@ -263,7 +394,7 @@ export function MacroPage() {
         });
       }}><label className="research-field"><span>宏观序列</span><select name="series">{Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
         <label className="research-field"><span>截至日期</span><input name="asOf" type="date" max={new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)} required /></label>
-        <div><button className="research-primary" type="submit" disabled={task.busy}>查询 ALFRED</button></div>
+        <div><button className="research-primary" type="submit" disabled={task.busy}>查询历史版本</button></div>
       </form><Feedback {...task} />
         {vintage && <div className="research-subsection"><h3>截至 {vintageDate} 可用的观测</h3>
           {vintage.observations.length ? <DataTable labels={['观测日期', '数值', '查询版本']} caption="宏观历史版本">
@@ -276,39 +407,110 @@ export function MacroPage() {
 }
 
 export function WorkspacePage() {
-  const [result, setResult] = useState<WorkspaceResult | null>(null);
-  const task = useResearchAction();
+  const result = useLoaderData<typeof loadWorkspace>();
+  const feedback = useActionData<typeof submitWorkspace>();
+  const busy = useNavigation().formMethod === 'POST';
   return <><PageHeading title="AI 研究工作台" />
-    <Panel title="向本地研究资料提问"><form className="research-form" onSubmit={(event) => {
-      event.preventDefault();
-      const question = String(new FormData(event.currentTarget).get('question'));
-      void task.execute(async () => setResult(await writeResearch<WorkspaceResult>('/workspace', { question })));
-    }}><label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240} placeholder="例如：BTC 与 QQQ 近期是否分化？哪些材料挑战了存储芯片主题？" /></label>
-      <div><button className="research-primary" type="submit" disabled={task.busy}>{task.busy ? '正在检索…' : '开始研究'}</button></div></form><Feedback {...task} /></Panel>
-    {result && <div className="research-subsection research-stack">
-      <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}><p className="research-note">{result.question}</p>
-        <Claims items={result.reading.summary} evidence={result.evidence} />
-        {result.tools.length > 0 && <div className="research-subsection"><h3>本地工具结果</h3><ul className="research-list">
-          {result.tools.map((finding, index) => <li className="research-list-item" key={`${finding.title}-${index}`}>
-            <strong>{finding.title}</strong><p>{finding.text}<EvidenceLinks ids={finding.evidenceIds} evidence={result.evidence} /></p>
-            {finding.url && /^\/history\/[a-f0-9]{32}$/.test(finding.url) && <Link className="text-link" to={finding.url}>查看报告 ↗</Link>}
-            {safeSourceUrl(finding.url) && <a className="text-link" href={safeSourceUrl(finding.url) ?? undefined} target="_blank" rel="noreferrer">打开官方来源 ↗</a>}
-          </li>)}
-        </ul></div>}
-        {result.reading.risks.length > 0 && <div className="research-subsection"><h3>风险</h3><Claims items={result.reading.risks} evidence={result.evidence} /></div>}
-        {result.reading.nextChecks.length > 0 && <div className="research-subsection"><h3>下一步核对</h3><Claims items={result.reading.nextChecks} evidence={result.evidence} /></div>}
-        {result.limitations.map((item) => <p key={item} className="research-muted">{item}</p>)}
-        {result.reportId && <Link className="text-link" to={`/history/${result.reportId}`}>基础研究报告 ↗</Link>}
-      </Panel>
-    </div>}
+    <Panel title="向本地研究资料提问"><Form className="research-form" method="post">
+      <label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240} placeholder="例如：MU 最近四次财报发布后三个交易日的表现" /></label>
+      <div><button className="research-primary" type="submit" disabled={busy}>{busy ? '正在检索…' : '开始研究'}</button></div>
+    </Form><Feedback problem={feedback?.problem} /></Panel>
+    {result && <WorkspaceAnswer key={result.id} result={result} />}
   </>;
+}
+
+const workspacePlanLabel = {
+  earnings_event_study: '财报事件研究', price_replay: '连续同向价格回测',
+  macro_event_study: '宏观事件研究', evidence_review: '本地证据检索',
+};
+
+function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const drawer = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const evidenceId = new URLSearchParams(location.hash.slice(1)).get('evidence');
+  const selected = evidenceId === null ? undefined : result.evidence.find(({ id }) => id === evidenceId);
+  const openedFromAnswer = location.state?.workspaceEvidence === result.id;
+  const evidenceLink: EvidenceLinkFor = (id) => ({
+    to: { search: location.search, hash: `#evidence=${encodeURIComponent(id)}` },
+    replace: evidenceId !== null, preventScrollReset: true,
+    state: { workspaceEvidence: evidenceId === null || openedFromAnswer ? result.id : null },
+  });
+
+  useEffect(() => {
+    const panel = drawer.current;
+    if (!panel) return;
+    if (evidenceId === null) {
+      panel.close();
+      return;
+    }
+    if (!panel.open) panel.showModal();
+    panel.scrollTop = 0;
+    closeButton.current?.focus();
+  }, [evidenceId]);
+
+  function closeEvidence() {
+    if (openedFromAnswer) void navigate(-1);
+    else void navigate({ search: location.search }, { replace: true, preventScrollReset: true });
+  }
+
+  const plan = result.plan;
+  const evidenceTitles = new Map(result.evidence.map(({ id, title }) => [id, title]));
+  return <div className="research-subsection">
+    <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}>
+      <p className="research-meta">保存于 <UtcTime value={result.createdAt} /></p>
+      <p className="research-note">{result.question}</p>
+      {plan && <p className="research-meta">研究计划 · {workspacePlanLabel[plan.kind]}
+        {plan.instruments.length > 0 && ` · ${plan.instruments.join('、')}`}
+        {plan.startDate && plan.endDate && ` · 美东首发日期 ${plan.startDate} 至 ${plan.endDate}`}
+        {plan.eventCount !== null && ` · 最近 ${plan.eventCount} 次`}
+        {plan.lookback !== null && ` · 连续 ${plan.lookback} 个交易日`}
+        {plan.horizon !== null && ` · 观察 ${plan.horizon} 个交易日`}
+        {' · 所需数据为 '}{plan.dataNeeds.join('、')}
+      </p>}
+      <Claims items={result.reading.summary} evidence={result.evidence} evidenceLink={evidenceLink} />
+      {result.tools.length > 0 && <div className="research-subsection"><h3>本地工具结果</h3><ul className="research-list">
+        {result.tools.map((finding, index) => <li className="research-list-item" key={`${finding.title}-${index}`}>
+          <strong>{finding.title}</strong><p>{finding.text}{!finding.earningsWindows.length &&
+            <EvidenceLinks ids={finding.evidenceIds} evidence={result.evidence} evidenceLink={evidenceLink} />}</p>
+          {finding.earningsWindows.length > 0 && <DataTable labels={['公告', '基准收盘', '首个完整交易日', '结束收盘', '收益与数据缺口']}
+            caption={`${finding.title}样本`}>
+            {finding.earningsWindows.map((row) => <tr key={row.evidenceId}>
+              <th scope="row"><Link className="text-link" {...evidenceLink(row.evidenceId)}>
+                {evidenceTitles.get(row.evidenceId) ?? '查看公告'}</Link></th>
+              <td>{row.sessionDates[0]} · {formatNumber(row.baselineClose)}</td>
+              <td>{row.sessionDates[1]}</td>
+              <td>{row.sessionDates.at(-1)} · {formatNumber(row.endClose)}</td>
+              <td>{row.returnRatio === null ? `缺少 ${row.missingSessions.join('、')} 日线` : `${(row.returnRatio * 100).toFixed(2)}%`}</td>
+            </tr>)}
+          </DataTable>}
+          {finding.url && /^\/history\/[a-f0-9]{32}$/.test(finding.url) && <Link className="text-link" to={finding.url}>查看报告 ↗</Link>}
+          {safeSourceUrl(finding.url) && <a className="text-link" href={safeSourceUrl(finding.url) ?? undefined} target="_blank" rel="noreferrer">打开官方来源 ↗</a>}
+        </li>)}
+      </ul></div>}
+      {result.reading.risks.length > 0 && <div className="research-subsection"><h3>风险</h3><Claims items={result.reading.risks} evidence={result.evidence} evidenceLink={evidenceLink} /></div>}
+      {result.reading.nextChecks.length > 0 && <div className="research-subsection"><h3>下一步核对</h3><Claims items={result.reading.nextChecks} evidence={result.evidence} evidenceLink={evidenceLink} /></div>}
+      {result.limitations.map((item) => <p key={item} className="research-muted">{item}</p>)}
+      {result.reportId && <Link className="text-link" to={`/history/${result.reportId}`}>基础研究报告 ↗</Link>}
+    </Panel>
+    <dialog ref={drawer} className="research-panel workspace-evidence" aria-labelledby="workspace-evidence-title"
+      onCancel={(event) => { event.preventDefault(); closeEvidence(); }}>
+      <div className="research-panel-heading">
+        <h2 id="workspace-evidence-title">引用证据</h2>
+        <button ref={closeButton} className="secondary-button" type="button" onClick={closeEvidence}>返回问答</button>
+      </div>
+      {selected ? <ul className="research-list"><EvidenceRow item={selected} evidence={result.evidence} evidenceLink={evidenceLink} /></ul>
+        : <p>找不到本次问答的证据。</p>}
+    </dialog>
+  </div>;
 }
 
 export function SourcesPage() {
   const settings = useLoaderData<typeof loadSettings>();
   const configured = settings.configured.includes(fredProvider);
   const otherSources = settings.configured.filter((name) => name !== fredProvider);
-  return <><PageHeading title="数据源管理" description="凭据由服务端环境配置。" />
+  return <><PageHeading title="数据源管理" description="供应商顺序和凭据由服务端环境配置。" />
     <div className="research-stack"><Panel title="当前数据源配置">
       <dl className="research-facts research-source-config">
         <div><dt>{fredProvider}</dt><dd>{configured ? '已配置' : <>未配置。在服务端设置 <code>FRED_API_KEY</code> 并重启后可开始采集。</>}</dd></div>
@@ -316,18 +518,74 @@ export function SourcesPage() {
         <div><dt>研究标的</dt><dd>{settings.instruments.join('、')}</dd></div>
       </dl>
       {settings.conditionId && <p><Link className="text-link" to={`/prediction-markets/${settings.conditionId}`}>已配置的 Polymarket 观察市场 ↗</Link></p>}
-    </Panel><Panel title="最近一次研究的来源状态"><SourcesTable items={settings.statuses} /></Panel></div>
+    </Panel><Panel title="最近一次研究的来源状态"><SourcesTable items={settings.statuses} /></Panel>
+      <Panel title="CPI 公告事件研究" action={<Link className="text-link" to="/lab">前往历史回放</Link>}>
+        <p className="research-note">公告索引随应用提供，运行回放时使用 Kibot 访客接口取数。无需账号或 API Key。{' '}
+          <a className="text-link" href="https://www.kibot.com/license.html" target="_blank" rel="noreferrer">Kibot 使用许可</a></p>
+        <SourcesTable items={settings.cpiStudySources} caption="CPI 公告事件研究来源状态" />
+        {settings.cpiStudySources.map((source) => source.missingSessions ? <p key={source.source} className="research-note">
+          {sourceLabel[source.source]} 缺少 {source.missingSessions} 个窗口交易日。</p> : null)}
+      </Panel>
+    </div>
   </>;
 }
 
+function WatchlistPanel({ settings, instruments }: { settings: Settings; instruments: Instrument[] }) {
+  const [query, setQuery] = useState('');
+  const [checked, setChecked] = useState<{ id: string; source?: string } | null>(null);
+  const task = useResearchAction();
+  const search = query.trim().toLowerCase();
+  const matches = search ? instruments.filter(({ id, name }) => `${id} ${name}`.toLowerCase().includes(search)) : [];
+  return <Panel title="关注标的">
+    <dl className="research-facts"><div><dt>当前关注</dt><dd>{settings.instruments.join('、') || '暂无关注标的'}</dd></div></dl>
+    {settings.unknownInstruments.length > 0 && <p className="research-feedback is-error" role="alert">
+      关注列表中的标的 {settings.unknownInstruments.join('、')} 未注册。
+    </p>}
+    <label className="research-field"><span>搜索标的</span><input type="search" value={query} maxLength={120}
+      onChange={(event) => setQuery(event.target.value)} placeholder="代码、名称或标的 ID" /></label>
+    {search && (matches.length ? <DataTable caption="匹配的标的" labels={['标的', '交易所', '币种', '关注']}>
+      {matches.map((item) => <tr key={item.id}>
+        <th scope="row">{item.symbol} · {item.name}</th><td>{item.mic ?? '加密现货'}</td><td>{item.currency}</td>
+        <td>{settings.instruments.includes(item.id) ? '已关注' : <button className="research-primary" type="button"
+          aria-label={`验证并添加 ${item.symbol}`} disabled={task.busy} onClick={() => void task.execute(async () => {
+            setChecked({ id: item.id });
+            const source = await writeResearch<SourceMeta>('/settings/watchlist', { instrumentId: item.id });
+            await task.refresh();
+            setChecked({ id: item.id, source: sourceLabel[source.source] ?? source.source });
+          })}>验证并添加</button>}</td>
+      </tr>)}
+    </DataTable> : <p className="research-feedback is-error" role="status">未找到已注册标的。</p>)}
+    <Feedback message={checked?.source ? `已关注 ${checked.id}，行情来源为${checked.source}。` : task.busy ? '正在验证行情来源…' : ''}
+      problem={task.problem && checked ? `${checked.id} ${task.problem}` : ''} />
+  </Panel>;
+}
+
 export function SettingsPage() {
-  const settings = useLoaderData<typeof loadSettings>();
+  const { settings, instruments } = useLoaderData<typeof loadInstrumentSettings>();
+  const [modelTest, setModelTest] = useState<ModelDiagnostic | null>(null);
+  const task = useResearchAction();
   return <><PageHeading title="系统设置" />
-    <Panel title="运行配置"><dl className="research-facts">
-      <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div><div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
-      <div><dt>研究解读</dt><dd>{settings.localModel ? `本地模型 · ${settings.localModel}` : '本地规则'}</dd></div>
-      <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
-      <div><dt>更改配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
-    </dl></Panel>
+    <div className="research-stack">
+      <Panel title="运行配置"><dl className="research-facts">
+        <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div><div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
+        <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
+        <div><dt>更改配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
+      </dl></Panel>
+      <WatchlistPanel settings={settings} instruments={instruments} />
+      <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" disabled={task.busy}
+        onClick={() => void task.execute(async () => {
+          setModelTest(null);
+          setModelTest(await writeResearch<ModelDiagnostic>('/settings/model-test'));
+        })}>{task.busy ? '正在测试…' : '测试连接与输出'}</button>}>
+        <dl className="research-facts">
+          <div><dt>自部署模型</dt><dd>{settings.localModel ?? (settings.modelConfigError
+            ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</>
+            : '未配置，使用本地规则。')}</dd></div>
+        </dl>
+        <p className="research-note">设置 <code>RICHMAN_LOCAL_MODEL_URL</code> 和 <code>RICHMAN_LOCAL_MODEL</code> 可启用研究报告和工作台的模型解读。<code>OPENAI_API_KEY</code> 仅控制单标的云端解读。</p>
+        {modelTest && <p className="research-feedback" role="status">{modelDiagnosticLabel(modelTest)}</p>}
+        <Feedback {...task} />
+      </Panel>
+    </div>
   </>;
 }

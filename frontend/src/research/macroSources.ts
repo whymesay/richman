@@ -1,6 +1,7 @@
 import type { SourceMeta } from '../stocks/contract';
 
 export const fredProvider = 'FRED / ALFRED';
+export const gdeltMacroProvider = 'GDELT Cloud（宏观）';
 export const macroSeries: Record<string, string> = {
   CPIAUCSL: '美国 CPI（季调）',
   UNRATE: '美国失业率',
@@ -15,14 +16,22 @@ export const macroStatusLabel: Record<SourceMeta['status'], string> = {
   unavailable: '暂不可用',
 };
 
-export function getFredStatus(statuses: SourceMeta[], id: string) {
-  return statuses.find((item) => item.source === `fred:${id}`)?.status;
+export function hasMacroProvider(configured: string[]) {
+  return configured.includes(fredProvider) || configured.includes(gdeltMacroProvider);
 }
 
-export function describeFredSource({ source, status }: SourceMeta) {
-  if (!source.startsWith('fred:')) return;
-  const id = source.slice('fred:'.length);
-  if (id === 'config' && status === 'unavailable') return { name: 'FRED API Key', status: '格式无效' };
+export function getMacroSource(statuses: SourceMeta[], id: string) {
+  const matching = statuses.filter((item) => item.source === `fred:${id}` || item.source === `gdelt_cloud:macro:${id}`);
+  return matching.find(({ status }) => status === 'fresh') ?? matching.find(({ status }) => status === 'stale')
+    ?? matching.find(({ status }) => status === 'empty') ?? matching[0];
+}
+
+export function describeMacroSource({ source, status }: SourceMeta) {
+  const [vendor, category, series] = source.split(':');
+  if (vendor !== 'fred' && (vendor !== 'gdelt_cloud' || category !== 'macro')) return;
+  const name = vendor === 'fred' ? 'FRED' : 'GDELT Cloud';
+  const id = vendor === 'fred' ? category : series;
+  if (id === 'config' && status === 'unavailable') return { name: `${name} API Key`, status: '未配置或无效' };
   const label = id === 'release-dates' ? '发布日历' : macroSeries[id] ?? id;
-  return { name: `FRED · ${label}`, status: macroStatusLabel[status] };
+  return { name: `${name} · ${label}`, status: macroStatusLabel[status] };
 }

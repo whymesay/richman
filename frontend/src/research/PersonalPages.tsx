@@ -1,18 +1,33 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link, useLoaderData, useSearchParams } from 'react-router';
+import { Link, useLoaderData, useNavigate, useSearchParams } from 'react-router';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { stockPath } from '../stocks/contract';
-import type { loadLab, loadPortfolio } from './api';
+import type { loadLab, loadPortfolio, loadPrediction } from './api';
 import { readResearch, writeResearch } from './api';
-import type { Backtest, EventStudy, Metrics, Position, PredictionDraft, PredictionRecord, Settings } from './contract';
-import { fredProvider, getFredStatus, macroSeries } from './macroSources';
+import type { Backtest, CpiStudy, EventStudy, ExecutionRule, Metrics, Position, PredictionDraft, PredictionRecord, Settings, SimulationUnavailableReason } from './contract';
+import { CpiStudyResult } from './CpiStudyResult';
+import { getMacroSource, hasMacroProvider, macroSeries } from './macroSources';
+import { citedInstruments, claimPath, predictionPath } from './researchActions';
 import {
-  CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, PageHeading, Panel, UseChosenEvidence,
+  ArchivedClaim, CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, PageHeading, Panel, UseChosenEvidence,
   formatNumber, labelSymbol, ratio, sourceLabel, useResearchAction,
 } from './ui';
 
 const directionLabel = { bullish: '看涨', bearish: '看跌' };
+const predictionStatusLabel: Record<PredictionRecord['status'], string> = {
+  pending: '等待到期日线', missing_history: '缺少历史日线', source_changed: '行情来源已变化',
+  baseline_revised: '冻结基准已修订', unscorable: '无法评分', awaiting_evaluation: '等待研究任务保存结果', evaluated: '已评估',
+};
+const executionRuleLabel: Record<ExecutionRule, string> = {
+  next_open: '下个开盘', first_quote: '首个可用报价', specified_close: '指定收盘',
+};
+const simulationUnavailableLabel: Record<SimulationUnavailableReason, string> = {
+  quote_missing: '到期前缺少发布后的同源盘中报价。',
+  open_missing: '缺少指定交易时段的开盘价。',
+  open_invalid: '开盘价超出当日日线的最高价或最低价。',
+  close_unavailable: '指定交易日的收盘价不可用。',
+};
 
 interface MacroReplaySource {
   series: string;
@@ -20,10 +35,9 @@ interface MacroReplaySource {
 }
 
 function macroReplaySourceNote({ series, settings }: MacroReplaySource) {
-  if (!settings) return '无法读取 FRED / ALFRED 来源状态。';
-  if (!settings.configured.includes(fredProvider)) return 'FRED / ALFRED 未配置。添加 FRED_API_KEY 后可采集宏观观测。';
-  if (getFredStatus(settings.statuses, 'config') === 'unavailable') return '最近一次研究发现 FRED API Key 格式无效。';
-  switch (getFredStatus(settings.statuses, series)) {
+  if (!settings) return '无法读取宏观数据源状态。';
+  if (!hasMacroProvider(settings.configured)) return '尚未启用宏观数据源。';
+  switch (getMacroSource(settings.statuses, series)?.status) {
     case 'fresh': return null;
     case 'stale': return '所选指标最近一次采集失败，沿用归档观测。';
     case 'empty': return '最近一次研究中，所选指标暂无数据。';
@@ -51,37 +65,84 @@ function MetricTable({ result }: { result: Metrics }) {
 }
 
 export function LabPage() {
-  const { lab, instruments, latest } = useLoaderData<typeof loadLab>();
+  const { lab, instruments, latest, source } = useLoaderData<typeof loadLab>();
   const [query, setQuery] = useSearchParams();
+  const navigate = useNavigate();
+  const evidenceReport = source?.report ?? latest;
+  const assets = source ? citedInstruments(source.report.evidence, source.claim.evidenceIds)
+    .filter((id) => instruments.some((item) => item.id === id)) : [];
   const demo = query.get('data') === 'demo';
   const statistics = demo ? lab.demoStatistics : lab.statistics;
   const predictions = lab.predictions.filter(({ prediction }) => (prediction.source === 'demo') === demo);
   const [backtest, setBacktest] = useState<Backtest | null>(null);
   const [eventReplay, setEventReplay] = useState<{ study: EventStudy; macro?: MacroReplaySource } | null>(null);
+  const [executionRule, setExecutionRule] = useState<ExecutionRule>('next_open');
+  const [cpiStudy, setCpiStudy] = useState<CpiStudy | null>(null);
   const study = eventReplay?.study;
   const macroReplay = eventReplay?.macro;
   const [replayMode, setReplayMode] = useState('price');
   const record = useResearchAction();
   const replay = useResearchAction();
+  function selectSamples(samples: 'demo' | 'live') {
+    const next = new URLSearchParams(query);
+    if (samples === 'demo') next.set('data', 'demo');
+    else next.delete('data');
+    setQuery(next);
+  }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
+    const evidenceIds = data.getAll('evidenceIds').map(String);
     const draft: PredictionDraft = {
       instrumentId: String(data.get('instrumentId')), direction: String(data.get('direction')) as PredictionDraft['direction'],
       horizon: Number(data.get('horizon')), probability: Number(data.get('probability')) / 100,
+      feeBpsPerSide: Number(data.get('feeBpsPerSide')),
+      executionRule, executionCloseDate: data.get('executionCloseDate')?.toString() || null,
       signalType: String(data.get('signalType')), modelVersion: String(data.get('modelVersion')),
-      evidenceIds: data.getAll('evidenceIds').map(String), invalidationConditions: String(data.get('conditions') ?? '').split('\n').map((line) => line.trim()).filter(Boolean),
+      evidenceIds, evidenceReportId: evidenceIds.length ? evidenceReport?.id ?? null : null,
+      sourceClaim: source?.reference ?? null, judgment: String(data.get('judgment') ?? '').trim() || null,
+      invalidationConditions: String(data.get('conditions') ?? '').split('\n').map((line) => line.trim()).filter(Boolean),
     };
     void record.execute(async () => {
       const result = await writeResearch<PredictionRecord>('/lab/predictions', draft);
-      setQuery(result.prediction.source === 'demo' ? { data: 'demo' } : {});
-      await record.refresh();
+      if (source) await navigate(predictionPath(result.prediction.id), { replace: true });
+      else if ((result.prediction.source === 'demo') === demo) await record.refresh();
+      else selectSamples(result.prediction.source === 'demo' ? 'demo' : 'live');
     }, '已冻结预测基线，后台研究会评估到期结果。');
   }
+  const predictionForm = <form className="research-form" key={source ? claimPath(source.reference) : 'manual'} onSubmit={submit}>
+    <div className="research-fields">
+      <label className="research-field"><span>标的</span><select name="instrumentId" defaultValue={assets.length === 1 ? assets[0] : ''} required>
+        <option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
+      <label className="research-field"><span>预测方向</span><select name="direction" defaultValue={source ? '' : 'bullish'} required>
+        <option value="">选择方向</option><option value="bullish">看涨</option><option value="bearish">看跌</option></select></label>
+      <label className="research-field"><span>预测期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label>
+      <label className="research-field"><span>方向概率（%）</span><input name="probability" type="number" min={0} max={100} defaultValue={source ? '' : 65} step="0.1" required /></label>
+      <label className="research-field"><span>信号类型</span><input name="signalType" defaultValue={source ? 'report' : 'manual'} required maxLength={160} /></label>
+      <label className="research-field"><span>模型版本</span><input name="modelVersion" defaultValue={source ? source.report.model ?? 'rules' : 'manual'} required maxLength={160} /></label>
+      <label className="research-field"><span>模拟执行规则</span><select name="executionRule" value={executionRule}
+        onChange={(event) => setExecutionRule(event.target.value as ExecutionRule)}>
+        {Object.entries(executionRuleLabel).map(([rule, name]) => <option value={rule} key={rule}>{name}</option>)}
+      </select></label>
+      {executionRule === 'specified_close' && <label className="research-field"><span>模拟入场收盘日</span>
+        <input name="executionCloseDate" type="date" required /></label>}
+      <label className="research-field"><span>模拟费用（每边基点）</span><input name="feeBpsPerSide" type="number" min={0} max={10000} step="any" defaultValue={0} required /></label>
+    </div>
+    <p className="research-meta">方向以发布前可用的最近完整日线收盘为基准。模拟按所选规则入场，到期收盘退出。
+      {executionRule === 'first_quote' && ' 使用到期前归档的同源盘中报价，报价时点须晚于发布。'}
+      {executionRule === 'specified_close' && ' 按标的交易日历确定收盘时间。美股日线用美东交易日期，加密日线用 UTC 日期。'}
+    </p>
+    <label className="research-field"><span>预测判断</span><textarea name="judgment" rows={3} maxLength={450} defaultValue={source?.claim.text ?? ''} required={!!source} /></label>
+    <UseChosenEvidence items={evidenceReport?.evidence ?? []} selected={source?.claim.evidenceIds} />
+    <label className="research-field"><span>失效条件（每行一项）</span><textarea name="conditions" rows={2} /></label>
+    <div className="research-actions"><button className="research-primary" disabled={record.busy} type="submit">{source ? '确认保存预测' : '保存预测'}</button>
+      {source && !record.busy && <Link className="text-link" to={claimPath(source.reference)} replace>取消草稿</Link>}</div><Feedback {...record} />
+  </form>;
+  if (source) return <><PageHeading title="预测与回测" /><Panel title="方向预测草稿"><ArchivedClaim source={source} />{predictionForm}</Panel></>;
   return <><PageHeading title="预测与回测" />
     <div className="research-periods" role="group" aria-label="预测样本范围">
-      <button type="button" aria-pressed={!demo} onClick={() => setQuery({})}>实际行情</button>
-      <button type="button" aria-pressed={demo} onClick={() => setQuery({ data: 'demo' })}>本地样例</button>
+      <button type="button" aria-pressed={!demo} onClick={() => selectSamples('live')}>实际行情</button>
+      <button type="button" aria-pressed={demo} onClick={() => selectSamples('demo')}>本地样例</button>
     </div>
     <div className="research-stack">
       <Panel title="预测表现" action={demo && <FixtureBadge />}><MetricTable result={statistics} />
@@ -98,19 +159,14 @@ export function LabPage() {
         </details>
       </Panel>
       <div className="research-grid">
-        <Panel title="记录预测"><form className="research-form" onSubmit={submit}>
-          <div className="research-fields"><label className="research-field"><span>标的</span><select name="instrumentId" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
-            <label className="research-field"><span>预测方向</span><select name="direction"><option value="bullish">看涨</option><option value="bearish">看跌</option></select></label>
-            <label className="research-field"><span>预测期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label>
-            <label className="research-field"><span>方向概率（%）</span><input name="probability" type="number" min={0} max={100} defaultValue={65} step="0.1" required /></label>
-            <label className="research-field"><span>信号类型</span><input name="signalType" defaultValue="manual" required maxLength={160} /></label>
-            <label className="research-field"><span>模型版本</span><input name="modelVersion" defaultValue="manual" required maxLength={160} /></label></div>
-          <UseChosenEvidence items={latest?.evidence ?? []} />
-          <label className="research-field"><span>失效条件（每行一项）</span><textarea name="conditions" rows={2} /></label>
-          <div><button className="research-primary" disabled={record.busy} type="submit">保存预测</button></div><Feedback {...record} />
-        </form></Panel>
+        <Panel title="记录预测">{predictionForm}</Panel>
         <Panel title="历史回放"><form className="research-form" onSubmit={(event) => {
           event.preventDefault();
+          if (replayMode === 'cpi') {
+            setCpiStudy(null);
+            void replay.execute(async () => setCpiStudy(await writeResearch<CpiStudy>('/lab/cpi-study')));
+            return;
+          }
           const data = new FormData(event.currentTarget);
           const params = new URLSearchParams({ instrument: String(data.get('instrument')), horizon: String(data.get('horizon')) });
           void replay.execute(async () => {
@@ -137,18 +193,30 @@ export function LabPage() {
           setEventReplay(null);
         }}>
           <option value="price">连续同向价格规则</option><option value="event">本地归档新闻事件</option>
-          <option value="macro">ALFRED 宏观观测更新</option></select></label>
-          <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
-          <div className="research-fields">
-            {replayMode === 'event' && <label className="research-field"><span>事件关键词（可选）</span><input name="q" maxLength={120} /></label>}
-            {replayMode === 'price' && <label className="research-field"><span>连续同向天数</span><input name="lookback" type="number" min={1} max={30} defaultValue={3} required /></label>}
-            {replayMode === 'macro' && <label className="research-field"><span>宏观指标</span><select name="series">
-              {Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-            </select></label>}
-            <label className="research-field"><span>观察期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label></div>
-          <div><button className="research-primary" type="submit" disabled={replay.busy}>运行回测</button></div><Feedback {...replay} />
+          <option value="macro">归档宏观观测更新</option><option value="cpi">CPI 公告事件研究</option></select></label>
+          {replayMode === 'cpi' ? (
+            <p className="research-note">SOXX 相对 QQQ · 2023 年 11 月至 2026 年 10 月 CPI 参考月 · 无需账号或 API Key</p>
+          ) : <>
+            <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
+            <div className="research-fields">
+              {replayMode === 'event' && <label className="research-field"><span>事件关键词（可选）</span><input name="q" maxLength={120} /></label>}
+              {replayMode === 'price' && <label className="research-field"><span>连续同向天数</span><input name="lookback" type="number" min={1} max={30} defaultValue={3} required /></label>}
+              {replayMode === 'macro' && <label className="research-field"><span>宏观指标</span><select name="series">
+                {Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </select></label>}
+              <label className="research-field"><span>观察期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label>
+            </div>
+          </>}
+          <div><button className="research-primary" type="submit" disabled={replay.busy}>
+            {replayMode === 'cpi' && replay.busy ? '正在获取复权日线…' : replayMode === 'cpi' ? '运行 CPI 公告事件研究' : '运行回测'}
+          </button></div><Feedback {...replay} />
         </form>
-          {study && replayMode !== 'price' && <div className="research-subsection">
+          {replayMode === 'cpi' && <div role="status" aria-atomic="true">
+            {replay.busy ? <span className="sr-only">正在获取复权日线。</span>
+              : cpiStudy && <p className="research-note">完整样本 {cpiStudy.samples.length}/{cpiStudy.expectedSamples} 期</p>}
+          </div>}
+          {cpiStudy && replayMode === 'cpi' && <CpiStudyResult study={cpiStudy} />}
+          {study && (replayMode === 'event' || replayMode === 'macro') && <div className="research-subsection">
             <div className="research-row-title">
               <h3>{labelSymbol(study.instrumentId)} · {macroReplay ? `宏观回放 · ${macroSeries[macroReplay.series]}` : '事件回放'}</h3>
               {study.source === 'demo' && <FixtureBadge />}
@@ -163,10 +231,15 @@ export function LabPage() {
           </div>}
           {backtest && replayMode === 'price' && <div className="research-subsection"><div className="research-row-title"><h3>{labelSymbol(backtest.instrumentId)} · {sourceLabel[backtest.source] ?? backtest.source}</h3>
             {backtest.source === 'demo' && <FixtureBadge />}</div>
-            <p>{backtest.rule}</p><p>{backtest.sampleCount} 个样本 · 命中率 {ratio(backtest.hitRate)} · 平均方向收益 {ratio(backtest.meanDirectionalReturnRatio)}</p>
+            <p>{backtest.rule}</p>
+            <DataTable caption="按信号归档口径统计" labels={['信号依据', '样本数', '命中率', '平均方向收益']}>
+              {Object.entries({ '时点归档': backtest.pointInTime, '回溯': backtest.retrospective }).map(([label, group]) => (
+                <tr key={label}><th scope="row">{label}</th><td>{group.sampleCount}</td><td>{ratio(group.hitRate)}</td>
+                  <td>{ratio(group.meanDirectionalReturnRatio)}</td></tr>))}
+            </DataTable>
             {backtest.limitations.map((item) => <p className="research-muted" key={item}>{item}</p>)}
             {backtest.samples.length > 0 && <details className="research-details"><summary>最近的样本</summary>
-              <DataTable caption="历史价格回放样本" labels={['信号日期', '信号依据', '入场', '到期', '方向', '收益']}>
+              <DataTable caption="历史价格回放样本" labels={['信号日期', '信号依据', '入场', '到期', '方向', '标的收益']}>
                 {backtest.samples.slice(-12).reverse().map((sample) => <tr key={sample.signalDate}><th scope="row">{sample.signalDate}</th>
                   <td>{sample.retrospective ? '缺少时点归档' : '时点归档'}</td><td>{sample.entryDate}</td>
                   <td>{sample.endDate}</td><td>{directionLabel[sample.direction]}</td><td>{ratio(sample.returnRatio)}</td></tr>)}
@@ -174,16 +247,71 @@ export function LabPage() {
           </div>}
         </Panel>
       </div>
-      <Panel title="预测记录">{predictions.length ? <DataTable caption="预测记录及到期评估" labels={['标的', '预测', '冻结基线', '状态 / 结果', '证据与失效条件']}>
+      <Panel title="预测记录">{predictions.length ? <DataTable caption="预测记录及到期评估" labels={['标的', '预测', '冻结基准', '状态 / 结果', '判断与证据']}>
         {predictions.map(({ prediction, evaluation, status }) => <tr key={prediction.id}><th scope="row"><Link className="text-link" to={stockPath(prediction.instrumentId)}>{labelSymbol(prediction.instrumentId)}</Link></th>
           <td>{directionLabel[prediction.direction]} · {ratio(prediction.probability)} · {prediction.horizon} 日<br />
             <span className="research-muted">{prediction.signalType} · {prediction.modelVersion}</span></td>
           <td>{prediction.baselineDate} · {formatNumber(prediction.baselineClose)}<br /><UtcTime value={prediction.createdAt} /></td>
-          <td>{status === 'evaluated' && evaluation ? <>{evaluation.hit ? '命中' : '未命中'} · 标的收益 {ratio(evaluation.returnRatio)}<br />最大不利波动 {ratio(evaluation.maxAdverseExcursionRatio)} · Brier {formatNumber(evaluation.brierScore)}</> : '等待验证'}</td>
-          <td>{prediction.invalidationConditions.join('、') || '—'}<EvidenceLinks ids={prediction.evidenceIds} evidence={latest?.evidence} /></td></tr>)}
+          <td>{evaluation ? <>{evaluation.hit ? '方向命中' : '方向未命中'} · {prediction.window ? '目标收益' : '标的收益'} {ratio(evaluation.returnRatio)}<br />
+            {evaluation.simulation && <>模拟扣费收益 {ratio(evaluation.simulation.netReturnRatio)}<br /></>}
+            {evaluation.simulationUnavailableReason && <>模拟无法成交 · {simulationUnavailableLabel[evaluation.simulationUnavailableReason]}<br /></>}
+            Brier {formatNumber(evaluation.brierScore)}</>
+            : predictionStatusLabel[status]}</td>
+          <td><Link className="text-link" to={predictionPath(prediction.id)}>{evaluation ? '回查判断与结果' : '查看预测判断'}</Link>
+            {prediction.invalidationConditions.length > 0 && <><br />{prediction.invalidationConditions.join('、')}</>}
+            <EvidenceLinks ids={prediction.evidenceIds} reportId={prediction.evidenceReportId ?? undefined}
+              evidence={!prediction.evidenceReportId || prediction.evidenceReportId === latest?.id ? latest?.evidence : undefined} /></td></tr>)}
       </DataTable> : <p className="research-muted">当前样本范围暂无预测。</p>}</Panel>
     </div>
   </>;
+}
+
+export function PredictionPage() {
+  const { record: { prediction, evaluation, status }, source, evidence } = useLoaderData<typeof loadPrediction>();
+  const forecastWindow = prediction.window;
+  const demo = prediction.source === 'demo';
+  return <><PageHeading title={`${labelSymbol(prediction.instrumentId)} 预测记录`}>
+    <Link className="text-link" to={demo ? '/lab?data=demo' : '/lab'}>返回预测记录</Link>
+  </PageHeading><div className="research-grid">
+    <Panel title="发布时的判断" action={demo && <FixtureBadge />}>
+      {prediction.judgment && prediction.judgment !== source?.claim.text && <p>{prediction.judgment}</p>}
+      {source && <div className="research-subsection"><h3>原研究判断</h3><ArchivedClaim source={source} /></div>}
+      <dl className="research-facts">
+        <div><dt>预测目标</dt><dd>{directionLabel[prediction.direction]} · {ratio(prediction.probability)} · {prediction.horizon} 个交易日</dd></div>
+        <div><dt>发布时间</dt><dd><UtcTime value={prediction.createdAt} /></dd></div>
+        <div><dt>行情来源</dt><dd>{sourceLabel[prediction.source] ?? prediction.source}</dd></div>
+        <div><dt>{forecastWindow ? '冻结目标基准' : '冻结基线（旧口径）'}</dt><dd>{prediction.baselineDate} · {formatNumber(prediction.baselineClose)}</dd></div>
+        {forecastWindow && <>
+          <div><dt>模拟执行规则</dt><dd>{executionRuleLabel[prediction.executionRule]}</dd></div>
+          {prediction.executionRule === 'next_open' && <div><dt>模拟入场开盘</dt><dd><UtcTime value={forecastWindow.firstOpenAt} /></dd></div>}
+          {prediction.executionCloseAt && <div><dt>指定入场收盘</dt><dd><UtcTime value={prediction.executionCloseAt} /></dd></div>}
+          <div><dt>目标到期收盘</dt><dd>{forecastWindow.endDate} · <UtcTime value={forecastWindow.endAt} /></dd></div>
+          <div><dt>模拟费用</dt><dd>每边 {formatNumber(prediction.feeBpsPerSide)} 基点</dd></div>
+        </>}
+        {prediction.evidenceIds.length > 0 && <div><dt>保存时的证据</dt><dd>
+          <EvidenceLinks ids={prediction.evidenceIds} evidence={evidence} reportId={prediction.evidenceReportId ?? undefined} />
+        </dd></div>}
+        {prediction.invalidationConditions.length > 0 && <div><dt>失效条件</dt><dd>{prediction.invalidationConditions.join('、')}</dd></div>}
+      </dl>
+    </Panel>
+    <Panel title="到期评估">{evaluation ? <><dl className="research-facts">
+      <div><dt>方向</dt><dd>{evaluation.hit ? '命中' : '未命中'}</dd></div>
+      <div><dt>{forecastWindow ? '方向评估基准' : '评估起点（旧口径）'}</dt><dd>{evaluation.entryDate} · {formatNumber(evaluation.entryClose)} · <UtcTime value={evaluation.entryAt} /></dd></div>
+      <div><dt>到期收盘</dt><dd>{evaluation.endDate} · {formatNumber(evaluation.endClose)} · <UtcTime value={evaluation.endAt} /></dd></div>
+      <div><dt>{forecastWindow ? '目标收益' : '标的收益'}</dt><dd>{ratio(evaluation.returnRatio)}</dd></div>
+      <div><dt>相对基准</dt><dd>{ratio(evaluation.relativeReturnRatio)}</dd></div>
+      <div><dt>最大不利波动</dt><dd>{ratio(evaluation.maxAdverseExcursionRatio)}</dd></div>
+      <div><dt>Brier Score</dt><dd>{formatNumber(evaluation.brierScore)}</dd></div>
+    </dl>{evaluation.simulation && <div className="research-subsection"><h3>模拟成交</h3><dl className="research-facts">
+      <div><dt>入场价与时点</dt><dd>{formatNumber(evaluation.simulation.entryPrice)} · <UtcTime value={evaluation.simulation.entryAt ?? forecastWindow?.firstOpenAt ?? null} />
+        {evaluation.simulation.entryEvidenceId && <EvidenceLinks ids={[evaluation.simulation.entryEvidenceId]} />}</dd></div>
+      <div><dt>扣费前方向收益</dt><dd>{ratio(evaluation.simulation.grossReturnRatio)}</dd></div>
+      <div><dt>双边费用占入场名义金额</dt><dd>{ratio(evaluation.simulation.feeRatio)}</dd></div>
+      <div><dt>模拟扣费收益</dt><dd>{ratio(evaluation.simulation.netReturnRatio)}</dd></div>
+    </dl></div>}{evaluation.simulationUnavailableReason && <div className="research-subsection"><h3>模拟无法成交</h3>
+      <p>{simulationUnavailableLabel[evaluation.simulationUnavailableReason]}</p></div>}
+    </> : <p className="research-muted">{predictionStatusLabel[status]}</p>}</Panel>
+  </div></>;
 }
 
 export function PortfolioPage() {
@@ -209,14 +337,16 @@ export function PortfolioPage() {
   }
   return <><PageHeading title="个人持仓"><Link className="text-link" to="/">更新研究行情</Link></PageHeading>
     <div className="research-stack">
-      <Panel title="持仓与收益">
+      <Panel title="持仓与收益" action={<span className="research-muted">时效核对 <UtcTime value={portfolio.freshnessCheckedAt} /></span>}>
         {analysis.demoPositionCount > 0 && <p className="research-note"><FixtureBadge /> {analysis.demoPositionCount} 条持仓使用样例价格。</p>}
         {analysis.missingPositionCount > 0 && <p className="research-note">{analysis.missingPositionCount} 条持仓缺少行情。下一轮研究将覆盖已登记标的。</p>}
         {analysis.leveragedPositionCount > 0 && <p className="research-note">{analysis.leveragedPositionCount} 条持仓标记有杠杆情景放大。</p>}
-        {analysis.positions.length ? <DataTable caption="个人持仓与每日收益贡献" labels={['标的', '数量', '市值', '浮动损益', '单日贡献', '行情', '操作']}>
+        {analysis.positions.length ? <DataTable caption="个人持仓与每日收益贡献" labels={['标的', '数量', '市值', '浮动损益', '单日贡献', '收盘价时点', '当前时效', '操作']}>
           {analysis.positions.map((position) => <tr key={position.instrumentId}><th scope="row"><Link className="text-link" to={stockPath(position.instrumentId)}>{labelSymbol(position.instrumentId)}</Link></th>
             <td>{position.quantity}</td><td>{formatNumber(position.marketValue)} {position.currency}</td><td>{formatNumber(position.unrealizedPnl)} · {ratio(position.unrealizedReturnRatio)}</td>
-            <td>{ratio(position.day?.contributionRatio)}</td><td>{{ demo: '本地样例', fresh: '可用', stale: '已过期', missing: '待采集' }[position.status]} {position.priceDate}</td>
+            <td>{ratio(position.day?.contributionRatio)}</td>
+            <td>{position.priceDate && <>{position.priceDate}<br /></>}<UtcTime value={position.priceAt} /></td>
+            <td>{{ demo: '本地样例', fresh: sourceLabel.fresh, stale: sourceLabel.stale, missing: '待采集' }[position.status]}</td>
             <td><button className="research-inline-button" type="button" onClick={() => setSelected(position)}>编辑</button>
               <button className="research-inline-button" type="button" onClick={() => setRemove(position.instrumentId)}>移除</button></td></tr>)}
         </DataTable> : <p className="research-muted">尚未登记持仓。</p>}

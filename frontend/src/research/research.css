@@ -43,7 +43,7 @@
 .research-lead-aside { display: grid; align-content: center; gap: 14px; border-inline-start: 1px solid #769987; padding-inline-start: 17px; }
 .research-lead-aside dt { font-size: .76rem; margin-bottom: 1px; }
 .research-lead-aside dd { font-size: .91rem; }
-.research-lead .research-citations a { color: #e8f7ee; border-color: #9abca9; }
+.research-lead .research-citations a, .research-lead .research-claim-actions a { color: #e8f7ee; border-color: #9abca9; }
 .research-lead :focus-visible { outline-color: #c4dbcc; }
 .research-tiles, .research-metrics { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; padding: 0; margin: 0; }
 .research-tile, .research-metrics > div { border: 1px solid var(--border); background: var(--surface); padding: 12px 14px; min-width: 0; }
@@ -76,6 +76,10 @@
 .research-list-item p:not(:first-child) { margin-block-start: 4px; }
 .research-claims { margin: 0; padding-inline-start: 1.1rem; font-size: .89rem; }
 .research-claims > li + li { margin-block-start: 5px; }
+.research-claim-actions { margin-block: 3px 8px; }
+.research-event-action { display: inline-block; margin-block-start: 5px; }
+.research-origin { margin-block: 0 12px; padding: 8px 10px; border-inline-start: 2px solid var(--control-border); background: var(--surface-soft); font-size: .87rem; overflow-wrap: anywhere; }
+.research-origin .research-actions { margin-block-start: 4px; }
 .research-citations { display: inline-flex; flex-wrap: wrap; gap: 3px; vertical-align: middle; margin-inline: 4px; }
 .research-citations a { display: inline-flex; min-width: 24px; min-height: 24px; justify-content: center; align-items: center; padding: 0 3px; border: 1px solid var(--border); border-radius: 2px; color: var(--accent); font-size: .7rem; font-weight: 750; text-decoration: none; }
 .research-citations a:hover { text-decoration: underline; }
@@ -96,8 +100,9 @@
 .research-form { display: grid; gap: 10px; min-width: 0; }
 .research-form button { justify-self: start; }
 .research-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; }
-.research-filters { grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr)) auto auto; align-items: end; margin-block-end: 16px; }
-.research-filters > a { align-self: center; }
+.research-filters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); align-items: end; margin-block-end: 16px; }
+.research-filters > .research-actions { align-self: center; }
+.research-pagination { margin-block-start: 12px; }
 .research-filter-select { max-width: 240px; margin-block-end: 12px; }
 .research-field { display: grid; gap: 3px; min-width: 0; color: var(--muted); font-size: .81rem; font-weight: 650; }
 .research-field input, .research-field select, .research-field textarea { display: block; width: 100%; max-width: 100%; min-width: 0; min-height: 38px; padding: 5px 8px; color: var(--ink); background: var(--surface); border: 1px solid var(--control-border); border-radius: 3px; font: inherit; font-weight: 450; }
@@ -107,6 +112,8 @@
 .research-fieldset legend { padding-inline: 5px; font-size: .85rem; font-weight: 700; }
 .research-feedback { color: var(--accent); font-size: .87rem; margin-block: 7px; }
 .research-feedback.is-error { color: #973c2d; }
+.workspace-evidence { inset-block: 0; inset-inline: auto 0; margin: 0; inline-size: min(100%, 30rem); max-inline-size: 100%; block-size: 100dvh; max-block-size: 100dvh; overflow: auto; color: var(--ink); }
+.workspace-evidence::backdrop { background: rgb(24 42 34 / 36%); }
 
 @media (max-width: 1100px) {
   .terminal-shell { display: block; }
@@ -123,7 +130,7 @@
   .research-lead { grid-template-columns: minmax(0, 1fr); }
   .research-lead-aside { border-inline-start: 0; border-top: 1px solid #769987; padding: 9px 0 0; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px 12px; }
   .research-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .research-filters > label:first-child { grid-column: 1 / -1; }
+  .research-event-search { grid-column: 1 / -1; }
   .research-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .research-tile:nth-child(3) { grid-column: 1 / -1; }
   .research-table th, .research-table td { max-width: 29ch; }

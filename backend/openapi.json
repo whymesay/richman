@@ -8032,17 +8032,24 @@
       "SettlementResult": {
         "properties": {
           "payouts": {
-            "prefixItems": [
+            "anyOf": [
               {
-                "$ref": "#/components/schemas/OutcomePayout"
+                "prefixItems": [
+                  {
+                    "$ref": "#/components/schemas/OutcomePayout"
+                  },
+                  {
+                    "$ref": "#/components/schemas/OutcomePayout"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
               },
               {
-                "$ref": "#/components/schemas/OutcomePayout"
+                "type": "null"
               }
             ],
-            "type": "array",
-            "maxItems": 2,
-            "minItems": 2,
             "title": "Payouts"
           },
           "winningOutcome": {

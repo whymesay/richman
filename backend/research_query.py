@@ -8,10 +8,10 @@ from unicodedata import normalize
 
 from .market import NEW_YORK
 from .models import Instrument
-from .research_analysis import BENCHMARK_ID, MACRO_NAMES, assets_for, key, relationships
+from .research_analysis import BENCHMARK_ID, MACRO_NAMES, assets_for, key, news_available_at, relationships
 from .research_metrics import analyze_portfolio, earnings_windows, event_study, summarize_predictions
 from .research_models import CalculationTrace, EvidenceItem, ResearchReport, ToolFinding, WorkspacePlan
-from .research_sources import FundamentalFact
+from .research_sources import GDELT_FILINGS_SOURCE, FundamentalFact
 from .research_store import ResearchStore
 
 
@@ -141,11 +141,13 @@ def sec_findings(
     evidence: dict[str, EvidenceItem] = {}
 
     def record_fact(fact: FundamentalFact) -> EvidenceItem:
-        evidence_id = key("sec_fact", asset, fact.cik, fact.accession, fact.form, fact.field,
-                          fact.start, fact.end, fact.filed, fact.unit, fact.value)
+        source = f"{GDELT_FILINGS_SOURCE if fact.via_gdelt else 'sec:'}{fact.cik}"
+        identity = ("sec_fact", asset, fact.cik, fact.accession, fact.form, fact.field,
+                    fact.start, fact.end, fact.filed, fact.unit, fact.value)
+        evidence_id = key(*identity, source) if fact.via_gdelt else key(*identity)
         if evidence_id not in evidence:
             evidence[evidence_id] = EvidenceItem(
-                id=evidence_id, kind="fundamental", title=f"{asset} · {fact.title}", source=f"sec:{fact.cik}",
+                id=evidence_id, kind="fundamental", title=f"{asset} · {fact.title}", source=source,
                 observedAt=now, eventDate=fact.end, value=fact.value, unit=fact.unit, url=str(fact.url),
                 instruments=[asset], nature="official", filing=fact,
             )
@@ -240,7 +242,7 @@ def _earnings_findings(
         names = {asset: snapshot.instrument.name if snapshot else asset}
         releases = []
         for item in store.official_news(asset):
-            released, material = item.publishedAt, item.material
+            released, material = news_available_at(item), item.material
             if released is None or released > now or (item.observedAt is not None and item.observedAt > now) or not item.url:
                 continue
             if not item.instruments and not assets_for(item.title, names, include_sector_aliases=False):

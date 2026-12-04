@@ -42,6 +42,12 @@ class AlpacaUsEquityProvider:
         self._paused_until = float("-inf")
         self._lock = Lock()
 
+    @classmethod
+    def from_env(cls, fallback: MassiveUsEquityProvider | None = None) -> 'AlpacaUsEquityProvider | None':
+        key = getenv("APCA_API_KEY_ID", "").strip()
+        secret = getenv("APCA_API_SECRET_KEY", "").strip()
+        return cls(key, secret, fallback) if key and secret else None
+
     def instruments(self) -> tuple[Instrument, ...]:
         return US_EQUITY_INSTRUMENTS
 
@@ -150,7 +156,7 @@ class AlpacaUsEquityProvider:
             except (HTTPError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
                 return None
 
-    def snapshot(self, instrument_id: str) -> MarketData:
+    def snapshot(self, instrument_id: str, *, include_news: bool = True) -> MarketData:
         symbol = self._instruments[instrument_id].symbol
         with self._lock:
             now = self._clock().astimezone(UTC)
@@ -163,7 +169,8 @@ class AlpacaUsEquityProvider:
             news_meta = SourceMeta(source="none", fetchedAt=None, through=None, status="unavailable")
         else:
             coverage = _coverage(bars)
-            fallback = self._fallback.snapshot(instrument_id, include_bars=coverage != (expected, HISTORY_SESSIONS))
+            fallback = self._fallback.snapshot(instrument_id, include_bars=coverage != (expected, HISTORY_SESSIONS),
+                                               include_news=include_news)
             if _coverage(fallback.bars) > coverage:
                 return fallback
             news, news_meta = fallback.news, fallback.news_meta
@@ -185,6 +192,4 @@ class AlpacaUsEquityProvider:
 
 def us_equity_provider_from_env() -> MarketDataProvider | None:
     fallback = MassiveUsEquityProvider.from_env()
-    key = getenv("APCA_API_KEY_ID", "").strip()
-    secret = getenv("APCA_API_SECRET_KEY", "").strip()
-    return AlpacaUsEquityProvider(key, secret, fallback) if key and secret else fallback
+    return AlpacaUsEquityProvider.from_env(fallback) or fallback

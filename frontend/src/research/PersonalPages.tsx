@@ -7,7 +7,7 @@ import type { loadLab, loadPortfolio, loadPrediction } from './api';
 import { readResearch, writeResearch } from './api';
 import type { Backtest, CpiStudy, EventStudy, ExecutionRule, Metrics, Position, PredictionDraft, PredictionRecord, Settings, SimulationUnavailableReason } from './contract';
 import { CpiStudyResult } from './CpiStudyResult';
-import { fredProvider, getFredStatus, macroSeries } from './macroSources';
+import { getMacroSource, hasMacroProvider, macroSeries } from './macroSources';
 import { citedInstruments, claimPath, predictionPath } from './researchActions';
 import {
   ArchivedClaim, CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, PageHeading, Panel, UseChosenEvidence,
@@ -35,10 +35,9 @@ interface MacroReplaySource {
 }
 
 function macroReplaySourceNote({ series, settings }: MacroReplaySource) {
-  if (!settings) return '无法读取 FRED / ALFRED 来源状态。';
-  if (!settings.configured.includes(fredProvider)) return 'FRED / ALFRED 未配置。添加 FRED_API_KEY 后可采集宏观观测。';
-  if (getFredStatus(settings.statuses, 'config') === 'unavailable') return '最近一次研究发现 FRED API Key 格式无效。';
-  switch (getFredStatus(settings.statuses, series)) {
+  if (!settings) return '无法读取宏观数据源状态。';
+  if (!hasMacroProvider(settings.configured)) return '尚未启用宏观数据源。';
+  switch (getMacroSource(settings.statuses, series)?.status) {
     case 'fresh': return null;
     case 'stale': return '所选指标最近一次采集失败，沿用归档观测。';
     case 'empty': return '最近一次研究中，所选指标暂无数据。';
@@ -194,7 +193,7 @@ export function LabPage() {
           setEventReplay(null);
         }}>
           <option value="price">连续同向价格规则</option><option value="event">本地归档新闻事件</option>
-          <option value="macro">ALFRED 宏观观测更新</option><option value="cpi">CPI 公告事件研究</option></select></label>
+          <option value="macro">归档宏观观测更新</option><option value="cpi">CPI 公告事件研究</option></select></label>
           {replayMode === 'cpi' ? (
             <p className="research-note">SOXX 相对 QQQ · 2023 年 11 月至 2026 年 10 月 CPI 参考月 · 无需账号或 API Key</p>
           ) : <>

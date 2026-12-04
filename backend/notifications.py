@@ -65,20 +65,31 @@ def _financial_change(metric: FinancialMetric) -> str:
     return f"{direction}（{current}，对照 {metric.previousValue:,.2f}{unit}）"
 
 
-def research_notification_body(report: ResearchReport, signal: Signal, thesis_id: str | None, base_url: str) -> str:
+def research_notification_body(report: ResearchReport, signal: Signal, thesis_id: str | None, base_url: str, *, tracked: bool = False) -> str:
     refs = set(signal.evidenceIds)
     events = [event for event in report.events if any(item.id in refs for item in event.evidence)]
     topics = dict.fromkeys([
         *(review.title for review in report.theses if review.thesisId == thesis_id or not refs.isdisjoint(review.evidenceIds)),
         *(topic for event in events for topic in event.topics),
     ])
-    if signal.kind == "probability" and signal.instruments:
+    if signal.kind == "probability":
         current = next((item for item in report.evidence if item.id == signal.evidenceIds[0]), None)
         association = current.polymarket.association if current and current.polymarket else None
         if association and association.topic:
             topics[association.topic] = None
     instruments = signal.instruments
     detail = signal.detail
+    if tracked and signal.kind == "probability" and current is not None and current.polymarket is not None:
+        rules = current.polymarket.rulesText
+        detail += f"\n原始判定规则 · {(rules[:420] + '…' if len(rules) > 420 else rules) if rules else '暂不可用'}"
+        if current.url:
+            detail += f"\n合约详情 · {base_url}{current.url}"
+        if report.method == "local_model" and report.reading.summary:
+            summary = " ".join(claim.text for claim in report.reading.summary)
+            detail += f"\nAI 观察 · {summary[:210]}"
+        if report.reading.nextChecks:
+            checks = " ".join(claim.text for claim in report.reading.nextChecks)
+            detail += f"\n待核证据 · {checks[:180]}"
     affected = ""
     if signal.kind in ("event", "thesis"):
         cited = [item for item in report.evidence if item.id in refs]

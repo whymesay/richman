@@ -50,7 +50,7 @@ export interface Mark {
 export interface NumericFact {
   subject: string;
   metric: 'gross_margin' | 'gross_margin_change' | 'net_margin' | 'daily_return' | 'weekly_return' | 'intraday_return' |
-    'mean_event_return' | 'implied_probability' | 'probability_change';
+    'mean_event_return' | 'implied_probability' | 'probability_change' | 'btc_window_return';
   value: number; unit: '%' | 'pp'; startDate: string | null; endDate: string | null; startAt: string | null; endAt: string | null;
 }
 export interface Claim { text: string; evidenceIds: string[]; numericFact?: NumericFact | null }
@@ -113,10 +113,15 @@ export interface Report {
 export interface ResearchStatus { reportId: string | null; freshnessCheckedAt: string; markStatuses: Record<string, Mark['status']> }
 export interface ReportSummary { id: string; period: Period; createdAt: string; headline: string; method: Method; taskId: string | null }
 
+export interface PolymarketTracking {
+  mode?: 'adjacent' | 'rolling_hour'; marketEndUtc?: string | null; associationReason?: string | null;
+}
+
 export interface MonitorDraft {
   name: string; prompt: string | null; trigger: Trigger; intervalMinutes: number; period: Period; instruments: string[];
-  conditionId: string | null; probabilityOutcome: 'Yes' | 'No'; thresholdPp: number; thesisId: string | null; notify: boolean; enabled: boolean;
+  conditionId: string | null; probabilityOutcome: string; thresholdPp: number; thesisId: string | null; notify: boolean; enabled: boolean;
   sourceClaim?: ReportClaimRef | null;
+  polymarketTracking?: PolymarketTracking | null;
 }
 export interface Monitor extends MonitorDraft {
   id: string; revision: number; nextRunAt: string; lastRunAt: string | null; lastSuccessAt: string | null;

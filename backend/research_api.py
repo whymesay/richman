@@ -1,3 +1,4 @@
+import asyncio
 import csv
 from collections import defaultdict
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .market import NEW_YORK
 from .models import ApiError, Overview, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
+from .polymarket_source import UpstreamUnavailable
 from .research import ResearchEngine, next_run
 from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, current_mark_status
 from .research_cpi import CpiStudyResult
@@ -254,28 +256,93 @@ def plan_monitor(request: PlanInput, engine: Engine) -> MonitorDraft:
     return engine.plan(request.prompt)
 
 
-def _verify_monitor(draft: MonitorDraft, engine: ResearchEngine):
+def _verify_monitor(draft: MonitorDraft, engine: ResearchEngine) -> None:
     for instrument in draft.instruments:
         _instrument(engine, instrument)
     if draft.thesisId:
         _thesis(engine, draft.thesisId)
-    if draft.trigger == "probability" and not (draft.conditionId or engine.condition):
-        raise HTTPException(422, "probability_market_required")
+    tracking = draft.polymarketTracking
+    if tracking is None:
+        if draft.probabilityOutcome not in ("Yes", "No"):
+            raise HTTPException(422, "probability_outcome_must_be_yes_or_no")
+        if draft.trigger == "probability" and not (draft.conditionId or engine.condition):
+            raise HTTPException(422, "probability_market_required")
+    else:
+        if draft.trigger != "probability":
+            raise HTTPException(422, "polymarket_tracking_requires_probability_trigger")
+        if draft.conditionId is None:
+            raise HTTPException(422, "probability_market_required")
+        if draft.instruments and tracking.associationReason is None:
+            raise HTTPException(422, "polymarket_association_reason_required")
+        if not draft.instruments and tracking.associationReason is not None:
+            raise HTTPException(422, "polymarket_association_instruments_required")
+        if tracking.mode == "rolling_hour" and draft.intervalMinutes > 60:
+            raise HTTPException(422, "polymarket_rolling_interval_too_long")
     if draft.sourceClaim is not None:
         _claim(engine, draft.sourceClaim)
 
 
+async def _resolve_tracking[Draft: MonitorDraft](
+    draft: Draft, engine: ResearchEngine, markets: PredictionMarkets, current: Monitor | None = None,
+) -> Draft:
+    tracking = draft.polymarketTracking
+    condition = draft.conditionId
+    if tracking is None or condition is None:
+        return draft
+    previous = current.polymarketTracking if current is not None else None
+    if (current is not None and previous is not None and condition == current.conditionId
+            and draft.probabilityOutcome.casefold() == current.probabilityOutcome.casefold()
+            and (current.enabled or not draft.enabled)):
+        outcome = current.probabilityOutcome
+        end = previous.marketEndUtc
+    else:
+        try:
+            async with asyncio.timeout(12):
+                detail = await markets.probability_detail(condition, draft.probabilityOutcome)
+        except (UpstreamUnavailable, TimeoutError):
+            raise HTTPException(503, "probability_upstream_unavailable") from None
+        if detail is None:
+            raise HTTPException(404, "probability_market_not_found")
+        end = detail.marketEndUtc
+        if detail.tradingStatus == "closed" or detail.resolutionStatus == "settled" or (end is not None and end <= engine.now()):
+            raise HTTPException(409, "probability_market_closed")
+        if detail.tradingStatus != "open":
+            raise HTTPException(503, "probability_upstream_unavailable")
+        outcome = next((label for label in detail.outcomeLabels if label.casefold() == draft.probabilityOutcome.casefold()), None)
+        if outcome is None:
+            raise HTTPException(422, "probability_outcome_unavailable")
+    return draft.model_copy(update={
+        "probabilityOutcome": outcome,
+        "polymarketTracking": tracking.model_copy(update={"marketEndUtc": end}),
+    })
+
+
 @router.post("/monitors", status_code=201)
-def create_monitor(draft: MonitorDraft, engine: Engine) -> Monitor:
-    _verify_monitor(draft, engine)
-    return engine.store.save_monitor(draft, next_run(draft, engine.now()))
+async def create_monitor(draft: MonitorDraft, engine: Engine, markets: Markets) -> Monitor:
+    await run_in_threadpool(_verify_monitor, draft, engine)
+    draft = await _resolve_tracking(draft, engine, markets)
+    return await run_in_threadpool(engine.store.save_monitor, draft, next_run(draft, engine.now()))
 
 
 @router.put("/monitors/{monitor_id}")
-def update_monitor(monitor_id: str, draft: MonitorEdit, engine: Engine) -> Monitor:
-    _verify_monitor(draft, engine)
+async def update_monitor(monitor_id: str, draft: MonitorEdit, engine: Engine, markets: Markets) -> Monitor:
+    current = await run_in_threadpool(engine.store.monitor, monitor_id)
+    if current is None:
+        raise HTTPException(404, "monitor_not_found")
+    if draft.revision != current.revision:
+        raise HTTPException(409, "monitor_changed")
+    if current.polymarketTracking is not None and "polymarketTracking" not in draft.model_fields_set:
+        if (draft.trigger != current.trigger or draft.conditionId != current.conditionId
+                or set(draft.instruments) != set(current.instruments)):
+            raise HTTPException(422, "polymarket_tracking_update_required")
+        updates = {"polymarketTracking": current.polymarketTracking}
+        if "probabilityOutcome" not in draft.model_fields_set:
+            updates["probabilityOutcome"] = current.probabilityOutcome
+        draft = draft.model_copy(update=updates)
+    await run_in_threadpool(_verify_monitor, draft, engine)
+    draft = await _resolve_tracking(draft, engine, markets, current)
     try:
-        return engine.store.save_monitor(draft, next_run(draft, engine.now()), monitor_id)
+        return await run_in_threadpool(engine.store.save_monitor, draft, next_run(draft, engine.now()), monitor_id)
     except KeyError:
         raise HTTPException(404, "monitor_not_found") from None
     except ResearchConflict as error:

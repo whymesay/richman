@@ -181,6 +181,11 @@ export function LabPage() {
               setEventReplay({ study, macro: { series, settings } });
             } else if (replayMode === 'event') {
               setEventReplay(null);
+              const start = String(data.get('start') ?? '');
+              const end = String(data.get('end') ?? '');
+              if (start && end && start > end) throw new Error('invalid_archive_date_range');
+              if (start) params.set('start', start);
+              if (end) params.set('end', end);
               params.set('q', String(data.get('q') ?? ''));
               setEventReplay({ study: await readResearch<EventStudy>(`/lab/event-study?${params}`) });
             } else {
@@ -206,9 +211,17 @@ export function LabPage() {
               </select></label>}
               <label className="research-field"><span>观察期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label>
             </div>
+            {replayMode === 'event' && <fieldset className="research-fieldset">
+              <legend>事件可用日期（UTC，可选，含当天）</legend>
+              <div className="research-fields">
+                <label className="research-field"><span>开始日期</span><input name="start" type="date" /></label>
+                <label className="research-field"><span>结束日期</span><input name="end" type="date" /></label>
+              </div>
+            </fieldset>}
           </>}
           <div><button className="research-primary" type="submit" disabled={replay.busy}>
-            {replayMode === 'cpi' && replay.busy ? '正在获取复权日线…' : replayMode === 'cpi' ? '运行 CPI 公告事件研究' : '运行回测'}
+            {replayMode === 'cpi' ? (replay.busy ? '正在获取复权日线…' : '运行 CPI 公告事件研究')
+              : replay.busy ? '正在回测…' : '运行回测'}
           </button></div><Feedback {...replay} />
         </form>
           {replayMode === 'cpi' && <div role="status" aria-atomic="true">
@@ -221,13 +234,25 @@ export function LabPage() {
               <h3>{labelSymbol(study.instrumentId)} · {macroReplay ? `宏观回放 · ${macroSeries[macroReplay.series]}` : '事件回放'}</h3>
               {study.source === 'demo' && <FixtureBadge />}
             </div>
-            <p>{study.sampleCount} 个样本{(!macroReplay || study.sampleCount > 0) && ` · 平均标的收益 ${ratio(study.meanReturnRatio)}`}</p>
+            <p role="status">候选事件 {study.candidateCount} · 有效样本 {study.sampleCount}
+              {(!macroReplay || study.sampleCount > 0) && ` · 平均标的收益 ${ratio(study.meanReturnRatio)}`}</p>
             {macroReplay && <MacroReplayStatus source={macroReplay} study={study} />}
             {study.limitations.map((item) => <p className="research-muted" key={item}>{item}</p>)}
             {study.samples.length > 0 && <DataTable labels={['事件', '实际可知时间', '入场', '到期', '收益']} caption={macroReplay ? '宏观回放样本' : '事件回放样本'}>
               {study.samples.slice(0, 12).map((sample) => <tr key={sample.evidenceId}><th scope="row">{sample.title}<EvidenceLinks ids={[sample.evidenceId]} /></th>
                 <td><UtcTime value={sample.availableAt} /></td><td>{sample.entryDate}</td><td>{sample.endDate}</td><td>{ratio(sample.returnRatio)}</td></tr>)}
             </DataTable>}
+            {study.exclusions.length > 0 && <details className="research-details" open>
+              <summary>排除原因（{study.exclusions.length} 条）</summary>
+              <ul className="research-list">
+                {study.exclusions.map((item) => <li className="research-list-item" key={item.evidenceId}>
+                  <strong>{item.title}</strong><EvidenceLinks ids={[item.evidenceId]} />
+                  <p>{item.reason === 'missing_sessions' ? `缺少 ${item.missingSessions.join('、')} 的日线` : '交易日历不可用'}</p>
+                  {item.entryDate && item.endDate && <p className="research-muted">预期入场 {item.entryDate} · 预期到期 {item.endDate}</p>}
+                  <p className="research-muted">实际可知时间 <UtcTime value={item.availableAt} /></p>
+                </li>)}
+              </ul>
+            </details>}
           </div>}
           {backtest && replayMode === 'price' && <div className="research-subsection"><div className="research-row-title"><h3>{labelSymbol(backtest.instrumentId)} · {sourceLabel[backtest.source] ?? backtest.source}</h3>
             {backtest.source === 'demo' && <FixtureBadge />}</div>

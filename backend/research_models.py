@@ -29,9 +29,20 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class CalculationWindow(BaseModel):
+    startDate: Date
+    endDate: Date
+    firstSampleDate: Date | None
+    lastSampleDate: Date | None
+    sampleCount: int
+    sources: dict[str, str]
+    alignment: str
+
+
 class CalculationTrace(BaseModel):
     formula: str
     inputEvidenceIds: list[str]
+    window: CalculationWindow | None = None
 
 
 class PolymarketAssociation(Input):
@@ -387,7 +398,7 @@ class ResearchQuery(Input):
     question: Text
 
 
-WorkspaceTool = Literal["earnings_event_study", "price_replay", "macro_event_study"]
+WorkspaceTool = Literal["earnings_event_study", "price_replay", "macro_event_study", "correlation"]
 
 
 class WorkspacePlan(BaseModel):
@@ -400,6 +411,14 @@ class WorkspacePlan(BaseModel):
     series: str | None = None
     startDate: Date | None = None
     endDate: Date | None = None
+    asOf: Date | None = None
+    periodStart: Date | None = None
+    periodEnd: Date | None = None
+    metric: Literal["pearson_daily_returns", "directional_returns", "forward_returns", "event_returns", "net_margin", "fundamentals"] | None = None
+    trigger: str | None = None
+    windowDays: int | None = None
+    comparePrevious: bool = False
+    unsupportedReason: str | None = None
 
 
 class EarningsWindow(BaseModel):

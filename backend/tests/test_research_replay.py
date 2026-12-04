@@ -295,6 +295,84 @@ class ResearchReplayTest(TestCase):
                         self.assertEqual((sample["title"], sample["availableAt"], sample["entryDate"], sample["endDate"]),
                                          (title, "2026-12-02T16:00:00Z", "2026-12-03", "2026-12-04"))
 
+    def test_news_replay_keeps_the_calendar_window_when_entry_bars_are_missing(self):
+        self.now = datetime(2024, 1, 8, 13, tzinfo=UTC)
+        self.prices = {date(2024, 1, day): close for day, close in ((5, 100), (11, 120), (12, 132))}
+        disclosure = SourceDocument(id="supply", title="MU 产能公告", publisher="Micron fixture",
+                                    url="https://disclosures.example/supply", publishedAt=self.now,
+                                    kind="official", source="rss:micron-fixture", instruments=[MU])
+        app = self.make_app(MU)
+        app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=[disclosure] if now.day == 8 else []))
+        with TestClient(app) as client:
+            client.post(f"{ROOT}/run", json={"period": "intraday"}).raise_for_status()
+            self.now = datetime(2024, 1, 12, 22, tzinfo=UTC)
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            params = {"instrument": MU, "q": "产能", "horizon": 1}
+            result = client.get(f"{ROOT}/lab/event-study", params=params).raise_for_status().json()
+            self.assertEqual((result["sampleCount"], result["meanReturnRatio"]), (0, None))
+            self.assertEqual(result["candidateCount"], 1)
+            excluded, = result["exclusions"]
+            self.assertEqual((excluded["entryDate"], excluded["endDate"], excluded["reason"], excluded["missingSessions"]),
+                             ("2024-01-08", "2024-01-09", "missing_sessions", ["2024-01-08", "2024-01-09"]))
+            self.assertEqual(client.get(f"{ROOT}/evidence/{excluded['evidenceId']}").raise_for_status().json()["title"], disclosure.title)
+
+            self.prices.update({date(2024, 1, 8): 105, date(2024, 1, 9): 126})
+            self.now += timedelta(days=1)
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            complete = client.get(f"{ROOT}/lab/event-study", params=params).raise_for_status().json()
+            sample, = complete["samples"]
+            self.assertEqual((sample["entryDate"], sample["endDate"], complete["exclusions"]), ("2024-01-08", "2024-01-09", []))
+            self.assertAlmostEqual(complete["meanReturnRatio"], 0.2)
+
+    def test_news_replay_and_portfolio_filter_before_unrelated_archive_rows(self):
+        app = self.make_app(MU)
+        disclosure = SourceDocument(id="supply", title="MU 产能公告", publisher="Micron fixture",
+                                    url="https://disclosures.example/supply", publishedAt=self.now.replace(hour=14),
+                                    kind="official", source="rss:micron-fixture", instruments=[MU])
+        app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=[disclosure] if now.day == 2 else []))
+        with TestClient(app) as client:
+            self.collect(client, 2, 16)
+            self.collect(client, 4)
+            client.put(f"{ROOT}/portfolio/positions", json={"instrumentId": MU, "quantity": 1}).raise_for_status()
+
+            def result():
+                day = "2026-12-02"
+                events = client.get(f"{ROOT}/events", params={"instrument": MU, "q": "产能", "start": day, "end": day})
+                portfolio = client.get(f"{ROOT}/portfolio").raise_for_status().json()
+                replay = client.get(f"{ROOT}/lab/event-study", params={"instrument": MU, "q": "产能", "horizon": 1})
+                return events.raise_for_status().json(), portfolio["events"], replay.raise_for_status().json()
+
+            before = result()
+            event, = before[0]
+            self.assertEqual(before[1], [event])
+            self.assertEqual(before[2]["sampleCount"], 1)
+            self.assertAlmostEqual(before[2]["meanReturnRatio"], 1 / 12)
+
+            newer = "2026-12-04T14:00:00.000000+00:00"
+            with app.state.research.store.connect() as db:
+                for index in range(251):
+                    identity = f"aapl-{index:03d}"
+                    title = f"AAPL 产能新闻 {index}"
+                    item = {**event["evidence"][0], "id": f"news-{identity}", "title": title, "instruments": ["XNAS:AAPL"],
+                            "publishedAt": newer, "observedAt": newer}
+                    noise = {**event, "id": identity, "title": title, "instruments": ["XNAS:AAPL"],
+                             "publishedAt": newer, "evidence": [item]}
+                    db.execute("INSERT INTO financial_event VALUES (?, ?, ?)", (identity, newer, json.dumps(noise)))
+            self.assertEqual(result(), before)
+
+            # A grouped event can mention MU while the matched evidence explicitly belongs to AAPL.
+            with app.state.research.store.connect() as db:
+                item = {**item, "id": "other-issuer", "title": "MU 产能同行对照"}
+                other = {**noise, "id": "mixed-issuers", "instruments": [MU, "XNAS:AAPL"], "evidence": [item]}
+                db.execute("INSERT INTO financial_event VALUES (?, ?, ?)", (other["id"], newer, json.dumps(other)))
+            replay = client.get(f"{ROOT}/lab/event-study", params={"instrument": MU, "q": "产能", "horizon": 1}).raise_for_status().json()
+            self.assertEqual(replay, before[2])
+            params = {"instrument": MU, "q": "产能", "horizon": 1, "start": "2026-12-03", "end": "2026-12-04"}
+            date_filtered = client.get(f"{ROOT}/lab/event-study", params=params).raise_for_status().json()
+            self.assertEqual((date_filtered["candidateCount"], date_filtered["samples"]), (0, []))
+            invalid = client.get(f"{ROOT}/lab/event-study", params={**params, "start": "2026-12-05"})
+            self.assertEqual((invalid.status_code, invalid.json()), (422, {"detail": "invalid_archive_date_range"}))
+
     def test_macro_replay_recovers_revisions_to_older_observations(self):
         series = "CPIAUCSL"
 

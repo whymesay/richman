@@ -29,7 +29,10 @@ export interface Evidence {
   publishedAt: string | null; observedAt: string | null; eventDate: string | null; url: string | null;
   instruments: string[]; value: number | null; unit: string | null; detail: string | null; nature: Nature | null;
   filing: { field: string; start: string | null; end: string; filed: string; cik: string; accession: string; form: string; conceptUrl: string } | null;
-  calculation: { formula: string; inputEvidenceIds: string[] } | null;
+  calculation: { formula: string; inputEvidenceIds: string[]; window: {
+    startDate: string; endDate: string; firstSampleDate: string | null; lastSampleDate: string | null;
+    sampleCount: number; sources: Record<string, string>; alignment: string;
+  } | null } | null;
   polymarket: {
     conditionId: string; marketEndUtc: string | null; rulesText: string | null;
     association: { instruments: string[]; topic: string | null; reason: string; status: 'candidate' | 'confirmed' } | null;
@@ -127,11 +130,14 @@ export interface Settings {
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
 export interface MacroData { macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
-type WorkspaceTool = 'earnings_event_study' | 'price_replay' | 'macro_event_study';
+type WorkspaceTool = 'earnings_event_study' | 'price_replay' | 'macro_event_study' | 'correlation';
 interface WorkspacePlan {
   kind: WorkspaceTool | 'evidence_review'; instruments: string[]; dataNeeds: string[];
   horizon: number | null; eventCount: number | null; lookback: number | null; series: string | null;
   startDate: string | null; endDate: string | null;
+  asOf: string | null; periodStart: string | null; periodEnd: string | null;
+  metric: 'pearson_daily_returns' | 'directional_returns' | 'forward_returns' | 'event_returns' | 'net_margin' | 'fundamentals' | null;
+  trigger: string | null; windowDays: number | null; comparePrevious: boolean; unsupportedReason: string | null;
 }
 interface EarningsWindow {
   evidenceId: string; sessionDates: string[]; baselineClose: number | null; endClose: number | null;
@@ -189,8 +195,11 @@ export interface Backtest extends ReplayMetrics {
   meanMaxAdverseExcursionRatio: number | null; pointInTime: ReplayMetrics; retrospective: ReplayMetrics;
   samples: (Evaluation & { signalDate: string; retrospective: boolean; direction: PredictionDraft['direction'] })[];
 }
-export interface EventStudy { instrumentId: string; source: string; horizon: number; sampleCount: number; meanReturnRatio: number | null; limitations: string[];
-  samples: { title: string; evidenceId: string; availableAt: string; entryDate: string; endDate: string; returnRatio: number }[] }
+export interface EventStudy { instrumentId: string; source: string; horizon: number; candidateCount: number;
+  sampleCount: number; meanReturnRatio: number | null; limitations: string[];
+  samples: { title: string; evidenceId: string; availableAt: string; entryDate: string; endDate: string; returnRatio: number }[];
+  exclusions: { title: string; evidenceId: string; availableAt: string; entryDate: string | null; endDate: string | null;
+    reason: 'missing_sessions' | 'calendar_unavailable'; missingSessions: string[] }[] }
 export interface CpiSourceStatus extends SourceMeta { missingSessions: number | null }
 export type CpiHorizon = 0 | 1 | 5;
 export interface CpiStudy {

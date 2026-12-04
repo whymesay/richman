@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import Generator, Iterator
+from collections.abc import Collection, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -12,8 +12,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from .models import Overview
-from .research_analysis import EVENT_WINDOW, event_evidence_versions, filing_archive, macro_evidence, news_available_at, with_event_analysis
+from .models import Instrument, Overview
+from .research_analysis import EVENT_WINDOW, assets_for, event_evidence_versions, filing_archive, macro_evidence, news_available_at, with_event_analysis
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
@@ -166,11 +166,13 @@ def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
 
 def _latest_report_row(
     db: sqlite3.Connection, period: ResearchPeriod | None, column: Literal["id", "data"],
+    before: datetime | None = None,
 ) -> sqlite3.Row | None:
-    scope, params = ("", ()) if period is None else ("WHERE period = ?", (period,))
+    cutoff = _iso(before) if before else None
     return db.execute(f"""
-        SELECT {column} FROM research_report {scope} ORDER BY created DESC, rowid DESC LIMIT 1
-    """, params).fetchone()
+        SELECT {column} FROM research_report WHERE (? IS NULL OR period = ?) AND (? IS NULL OR created < ?)
+        ORDER BY created DESC, rowid DESC LIMIT 1
+    """, (period, period, cutoff, cutoff)).fetchone()
 
 
 def _archive_evidence(db: sqlite3.Connection, items: list[EvidenceItem]) -> None:
@@ -429,14 +431,17 @@ class ResearchStore:
         with self.connect() as db:
             return _row(db.execute("SELECT data FROM workspace_answer WHERE id = ?", (answer_id,)).fetchone(), WorkspaceResult)
 
-    def latest(self, period: ResearchPeriod | None = None, task_id: str | None = None) -> ResearchReport | None:
+    def latest(
+        self, period: ResearchPeriod | None = None, task_id: str | None = None, *, before: datetime | None = None,
+    ) -> ResearchReport | None:
         with self.connect() as db:
             if task_id is not None:
+                cutoff = _iso(before) if before else None
                 return _row(db.execute("""
                     SELECT r.data FROM research_report r JOIN research_run u ON u.id = r.id
-                    WHERE u.task_id = ? ORDER BY r.created DESC LIMIT 1
-                """, (task_id,)).fetchone(), ResearchReport)
-            return _row(_latest_report_row(db, period, "data"), ResearchReport)
+                    WHERE u.task_id = ? AND (? IS NULL OR r.created < ?) ORDER BY r.created DESC LIMIT 1
+                """, (task_id, cutoff, cutoff)).fetchone(), ResearchReport)
+            return _row(_latest_report_row(db, period, "data", before), ResearchReport)
 
     def latest_report_id(self, period: ResearchPeriod | None = None) -> str | None:
         with self.connect() as db:
@@ -469,13 +474,15 @@ class ResearchStore:
                 WHERE signal_id = ? AND channel_id = ? AND claim_until = ?
             """, (status, next_at, sent_at, signal, channel, lease))
 
-    def macro_updates(self, series: str) -> list[tuple[str, str, datetime]]:
+    def macro_updates(self, series: str, *, before: datetime | None = None) -> list[tuple[str, str, datetime]]:
+        cutoff = _iso(before) if before else None
         with self.connect() as db:
             rows = db.execute("""
                 SELECT json_extract(e.data, '$.title'), v.period, v.value, json_extract(e.data, '$.unit'), v.evidence_id, v.observed
                 FROM macro_vintage v JOIN research_evidence e ON e.id = v.evidence_id
-                WHERE v.series = ? AND v.evidence_id IS NOT NULL ORDER BY v.observed DESC, v.period DESC LIMIT 400
-            """, (series,))
+                WHERE v.series = ? AND v.evidence_id IS NOT NULL AND (? IS NULL OR v.observed < ?)
+                ORDER BY v.observed DESC, v.period DESC LIMIT 400
+            """, (series, cutoff, cutoff))
             return [(f"{title} · {period} · {value:g} {unit}", evidence_id, datetime.fromisoformat(observed))
                     for title, period, value, unit, evidence_id, observed in rows]
 
@@ -544,20 +551,23 @@ class ResearchStore:
             """, (report_id,))
             return {snapshot.instrument.id: snapshot for snapshot in _rows(query, Overview)}
 
-    def snapshot(self, instrument_id: str) -> Overview | None:
+    def snapshot(self, instrument_id: str, *, before: datetime | None = None) -> Overview | None:
+        cutoff = _iso(before) if before else None
         with self.connect() as db:
             return _row(db.execute("""
                 SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
-                WHERE instrument_id = ? ORDER BY observed DESC LIMIT 1
-            """, (instrument_id,)).fetchone(), Overview)
+                WHERE instrument_id = ? AND (? IS NULL OR r.observed < ?) ORDER BY observed DESC LIMIT 1
+            """, (instrument_id, cutoff, cutoff)).fetchone(), Overview)
 
-    def price_replay(self, snapshot: Overview, horizon: int, lookback: int) -> BacktestResult:
+    def price_replay(self, snapshot: Overview, horizon: int, lookback: int, *, before: datetime | None = None) -> BacktestResult:
+        cutoff = _iso(before) if before else None
         with self.connect() as db:
             rows = db.execute("""
                 SELECT MIN(r.observed), s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
                 WHERE r.instrument_id = ? AND json_extract(s.data, '$.marketMeta.source') = ?
+                AND (? IS NULL OR r.observed < ?)
                 GROUP BY r.snapshot_id ORDER BY MIN(r.observed), r.snapshot_id
-            """, (snapshot.instrument.id, snapshot.marketMeta.source))
+            """, (snapshot.instrument.id, snapshot.marketMeta.source, cutoff, cutoff))
             archives = ((datetime.fromisoformat(observed), Overview.model_validate_json(data)) for observed, data in rows)
             return backtest_direction(snapshot, horizon, lookback, archives=archives)
 
@@ -576,6 +586,18 @@ class ResearchStore:
                     WHERE report.id = ? AND json_extract(item.value, '$.id') IN ({placeholders})
                 """, (report_id, *ids)), EvidenceItem)
             return _rows(db.execute(f"SELECT data FROM research_evidence WHERE id IN ({placeholders})", ids), EvidenceItem)
+
+    def workspace_evidence_before(self, before: datetime) -> list[EvidenceItem]:
+        with self.connect() as db:
+            return _rows(db.execute("""
+                SELECT data FROM (
+                    SELECT member.value AS data, row_number() OVER (
+                        PARTITION BY json_extract(member.value, '$.id') ORDER BY report.created DESC, report.rowid DESC
+                    ) AS version
+                    FROM research_report AS report CROSS JOIN json_each(report.data, '$.evidence') AS member
+                    WHERE report.created < ?
+                ) WHERE version = 1
+            """, (_iso(before),)), EvidenceItem)
 
     def official_news(self, instrument: str) -> list[EvidenceItem]:
         with self.connect() as db:
@@ -646,6 +668,7 @@ class ResearchStore:
 
     def search_events(
         self, limit: int, filters: ArchiveFilters = ArchiveFilters(), *, q: str = "", nature: Nature | None = None,
+        instruments: Collection[str] = (), thesis_ids: Collection[str] = (),
     ) -> ArchivePage[FinancialEvent]:
         conditions, params = [], []
         if filters.instrument:
@@ -654,6 +677,12 @@ class ResearchStore:
         if filters.thesis:
             conditions.append("EXISTS (SELECT 1 FROM json_each(entry.data, '$.thesisIds') WHERE value = ?)")
             params.append(filters.thesis)
+        if instruments or thesis_ids:
+            conditions.append("""
+                (EXISTS (SELECT 1 FROM json_each(entry.data, '$.instruments') WHERE value IN (SELECT value FROM json_each(?)))
+                 OR EXISTS (SELECT 1 FROM json_each(entry.data, '$.thesisIds') WHERE value IN (SELECT value FROM json_each(?))))
+            """)
+            params.extend((dumps(sorted(instruments)), dumps(sorted(thesis_ids))))
         if filters.task:
             conditions.append("""
                 entry.id IN (SELECT json_extract(event.value, '$.id') FROM research_run AS run
@@ -683,6 +712,35 @@ class ResearchStore:
         events = [with_event_analysis(event, analysis, event_evidence_versions(event.evidence))
                   if (analysis := analyses.get(event.id)) else event for event in events]
         return ArchivePage(events, page.previous, page.next)
+
+    def replay_evidence(
+        self, instrument: Instrument, demo: bool, q: str, start: date | None, end: date | None,
+    ) -> list[tuple[str, str, datetime]]:
+        names = {instrument.id: instrument.name}
+        selected: dict[str, tuple[datetime, str, str]] = {}
+        search = q.strip().casefold()
+        with self.connect() as db:
+            db.create_function("casefold", 1, str.casefold, deterministic=True)
+            db.create_function("mentions_asset", 1, lambda title: bool(assets_for(title, names)), deterministic=True)
+            rows = db.execute("""
+                SELECT event.id, member.value FROM financial_event AS event CROSS JOIN json_each(event.data, '$.evidence') AS member
+                WHERE (json_extract(member.value, '$.source') = 'demo') = ?
+                  AND (EXISTS (SELECT 1 FROM json_each(member.value, '$.instruments') WHERE value = ?)
+                       OR (coalesce(json_array_length(member.value, '$.instruments'), 0) = 0
+                           AND mentions_asset(json_extract(member.value, '$.title'))))
+                  AND (? = '' OR instr(casefold(json_extract(member.value, '$.title')), ?) > 0
+                       OR EXISTS (SELECT 1 FROM json_each(event.data, '$.topics') WHERE instr(casefold(value), ?) > 0))
+            """, (demo, instrument.id, search, search, search))
+            for event_id, data in rows:
+                item = EvidenceItem.model_validate_json(data)
+                published = news_available_at(item)
+                if published is None or item.observedAt is None:
+                    continue
+                candidate = (max(published, item.observedAt), item.id, item.title)
+                if event_id not in selected or candidate < selected[event_id]:
+                    selected[event_id] = candidate
+        return [(title, evidence_id, at) for at, evidence_id, title in selected.values()
+                if (start is None or start <= at.date()) and (end is None or at.date() <= end)]
 
     def theses(self) -> list[Thesis]:
         with self.connect() as db:

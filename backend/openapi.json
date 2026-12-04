@@ -1921,6 +1921,44 @@
               "default": 5,
               "title": "Horizon"
             }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First UTC date of event availability, inclusive",
+              "title": "Start"
+            },
+            "description": "First UTC date of event availability, inclusive"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last UTC date of event availability, inclusive",
+              "title": "End"
+            },
+            "description": "Last UTC date of event availability, inclusive"
           }
         ],
         "responses": {
@@ -2524,6 +2562,16 @@
             },
             "type": "array",
             "title": "Inputevidenceids"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalculationWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2532,6 +2580,70 @@
           "inputEvidenceIds"
         ],
         "title": "CalculationTrace"
+      },
+      "CalculationWindow": {
+        "properties": {
+          "startDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Startdate"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Enddate"
+          },
+          "firstSampleDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firstsampledate"
+          },
+          "lastSampleDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastsampledate"
+          },
+          "sampleCount": {
+            "type": "integer",
+            "title": "Samplecount"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Sources"
+          },
+          "alignment": {
+            "type": "string",
+            "title": "Alignment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "startDate",
+          "endDate",
+          "firstSampleDate",
+          "lastSampleDate",
+          "sampleCount",
+          "sources",
+          "alignment"
+        ],
+        "title": "CalculationWindow"
       },
       "CalendarRelease": {
         "properties": {
@@ -3498,6 +3610,10 @@
             "type": "integer",
             "title": "Horizon"
           },
+          "candidateCount": {
+            "type": "integer",
+            "title": "Candidatecount"
+          },
           "sampleCount": {
             "type": "integer",
             "title": "Samplecount"
@@ -3520,6 +3636,13 @@
             "type": "array",
             "title": "Samples"
           },
+          "exclusions": {
+            "items": {
+              "$ref": "#/components/schemas/EventStudyExclusion"
+            },
+            "type": "array",
+            "title": "Exclusions"
+          },
           "limitations": {
             "items": {
               "type": "string"
@@ -3534,12 +3657,83 @@
           "instrumentId",
           "source",
           "horizon",
+          "candidateCount",
           "sampleCount",
           "meanReturnRatio",
           "samples",
+          "exclusions",
           "limitations"
         ],
         "title": "EventStudy"
+      },
+      "EventStudyExclusion": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "evidenceId": {
+            "type": "string",
+            "title": "Evidenceid"
+          },
+          "availableAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Availableat"
+          },
+          "entryDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrydate"
+          },
+          "endDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enddate"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "missing_sessions",
+              "calendar_unavailable"
+            ],
+            "title": "Reason"
+          },
+          "missingSessions": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Missingsessions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "evidenceId",
+          "availableAt",
+          "entryDate",
+          "endDate",
+          "reason",
+          "missingSessions"
+        ],
+        "title": "EventStudyExclusion"
       },
       "EventStudySample": {
         "properties": {
@@ -8891,7 +9085,8 @@
                 "enum": [
                   "earnings_event_study",
                   "price_replay",
-                  "macro_event_study"
+                  "macro_event_study",
+                  "correlation"
                 ]
               },
               {
@@ -8984,7 +9179,8 @@
                 "enum": [
                   "earnings_event_study",
                   "price_replay",
-                  "macro_event_study"
+                  "macro_event_study",
+                  "correlation"
                 ]
               },
               {
@@ -9075,6 +9271,99 @@
               }
             ],
             "title": "Enddate"
+          },
+          "asOf": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asof"
+          },
+          "periodStart": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Periodstart"
+          },
+          "periodEnd": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Periodend"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pearson_daily_returns",
+                  "directional_returns",
+                  "forward_returns",
+                  "event_returns",
+                  "net_margin",
+                  "fundamentals"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          },
+          "windowDays": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Windowdays"
+          },
+          "comparePrevious": {
+            "type": "boolean",
+            "title": "Compareprevious",
+            "default": false
+          },
+          "unsupportedReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsupportedreason"
           }
         },
         "type": "object",

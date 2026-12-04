@@ -3,7 +3,7 @@ import logging
 import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from itertools import chain, islice
 from os import getenv
 from pathlib import Path
@@ -25,7 +25,7 @@ from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
 from .research_analysis import (
     BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, assets_for, collect_news, compare, current_mark_status,
     event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks, material_claims,
-    price_marks, probability_mark, probability_signal, relationships, review_theses, rule_reading, thesis_signals,
+    news_available_at, price_marks, probability_mark, probability_signal, relationships, review_theses, rule_reading, thesis_signals,
     thesis_statements, with_event_analysis,
 )
 from .research_cpi import CpiReplay
@@ -35,9 +35,9 @@ from .research_model import LocalResearchModel, ModelReadError, ModelReading
 from .research_models import (
     Claim, ConditionId, EventConclusion, EvidenceItem, MarketMark, ModelDiagnostic, Monitor, MonitorDraft,
     PolymarketAssociation, Reading, ResearchPeriod, ResearchReport, Signal, SourceSettings, StoredEventAnalysis,
-    StoredRun, ToolFinding, WorkspaceResult,
+    StoredRun, ToolFinding, WorkspacePlan, WorkspaceResult,
 )
-from .research_query import plan_workspace, research_tools, sec_findings
+from .research_query import InvalidWorkspaceDateRange, correlation_findings, plan_workspace, research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch, _FRED_TIMEZONE
 from .research_store import ResearchConflict, ResearchStore
 from .vendor_config import vendor_order
@@ -312,6 +312,7 @@ class ResearchEngine:
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
         *, findings: list[ToolFinding] | None = None,
         hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
+        plan: WorkspacePlan | None = None,
     ) -> tuple[ModelReading | None, ModelDiagnostic]:
         model = self.local_model
         if model is None:
@@ -320,7 +321,8 @@ class ResearchEngine:
             return None, ModelDiagnostic(status="busy", model=model.name)
         async with self.model_lock:
             try:
-                reading = await model.read(evidence, question, events, findings=findings, hypothesis_statements=hypothesis_statements)
+                reading = await model.read(evidence, question, events, findings=findings,
+                                           hypothesis_statements=hypothesis_statements, plan=plan)
             except ModelReadError as error:
                 return None, ModelDiagnostic(status=error.status, model=model.name, httpStatus=error.http_status)
         return reading, ModelDiagnostic(status="ok", model=model.name)
@@ -633,41 +635,71 @@ class ResearchEngine:
     async def query(self, question: str) -> WorkspaceResult:
         now = self.now()
         plan = plan_workspace(question, self.instruments)
-        report = await run_in_threadpool(self.store.latest)
-        if report is None:
+        filing_day = now.astimezone(NEW_YORK).date() - timedelta(days=1)
+        financial = plan.metric in ("net_margin", "fundamentals")
+        as_of = plan.asOf or (filing_day if financial else None)
+        if as_of is not None and as_of > filing_day:
+            raise InvalidWorkspaceDateRange
+        plan.asOf = as_of
+        before = datetime.combine(as_of + timedelta(days=1), time.min, NEW_YORK) if as_of is not None else None
+        if plan.unsupportedReason:
+            return WorkspaceResult(id=uuid4().hex, createdAt=now, question=question, reportId=None, method="rules", evidence=[], plan=plan,
+                                   reading=Reading(headline=plan.unsupportedReason, summary=[], risks=[], nextChecks=[]), limitations=[])
+        report = await run_in_threadpool(self.store.latest, before=before)
+        reviewed = plan.kind == "evidence_review" and not financial
+        if report is None and reviewed and before is None:
             return WorkspaceResult(id=uuid4().hex, createdAt=now, question=question, reportId=None, method="rules", evidence=[], plan=plan,
                                    reading=Reading(headline="等待第一份研究报告", summary=[], risks=[], nextChecks=[]),
                                    limitations=["生成市场研究后可从工作台检索本地证据。"])
+
+        def visible(item: EvidenceItem) -> bool:
+            if as_of is None or before is None:
+                return True
+            published = news_available_at(item) if item.kind == "news" else item.publishedAt
+            return (all(at is None or at < before for at in (published, item.observedAt))
+                    and (item.eventDate is None or item.eventDate <= as_of)
+                    and (item.filing is None or item.filing.filed <= as_of)
+                    and (item.material is None or item.material.filed is None or item.material.filed <= as_of))
+
         known: dict[str, EvidenceItem] = {}
-        if plan.kind != "earnings_event_study":
-            events = await run_in_threadpool(self.store.events)
-            known = {item.id: item for event in events for item in event.evidence}
-            known.update({item.id: item for item in report.evidence})
+        if report is not None and not financial and plan.kind not in ("correlation", "earnings_event_study"):
+            if before is not None:
+                archived = await run_in_threadpool(self.store.workspace_evidence_before, before)
+                known = {item.id: item for item in archived if visible(item)}
+            else:
+                if reviewed:
+                    events = await run_in_threadpool(self.store.events)
+                    known = {item.id: item for event in events for item in event.evidence}
+                known.update({item.id: item for item in report.evidence})
         matched_assets = plan.instruments
-        tools = await run_in_threadpool(research_tools, question, plan, report, self.store, now=now)
-        sec_tools: list[ToolFinding] = []
-        sec_evidence: dict[str, EvidenceItem] = {}
-        wants_margin = any(term in question for term in ("净利率", "净利润率"))
-        financial_question = any(term in question for term in ("基本面", "财报", "存货", "库存", "资本开支", "收入", "净利润"))
-        if plan.kind != "earnings_event_study" and matched_assets and (wants_margin or financial_question):
-            as_of = now.astimezone(NEW_YORK).date() - timedelta(days=1)
+        generated: list[EvidenceItem] = []
+        if financial:
+            tools: list[ToolFinding] = []
+            assert as_of is not None
+            margin = plan.metric == "net_margin"
+            include_facts = not margin or any(term in question.replace("净利润率", "") for term in ("净利润", "收入", "营收", "存货", "库存", "资本开支"))
             for asset in matched_assets[:3]:
-                facts = await run_in_threadpool(self.sources.fundamentals_at, asset, as_of)
-                findings, evidence = sec_findings(asset, facts, now, include_margin=wants_margin)
-                sec_tools.extend(findings)
-                sec_evidence.update(evidence)
-            if sec_evidence:
-                await run_in_threadpool(self.store.save_evidence, list(sec_evidence.values()))
-        tool_refs = list(dict.fromkeys([
-            *(ref for item in sec_tools for ref in item.evidenceIds), *sec_evidence,
-            *(ref for item in tools for ref in item.evidenceIds),
-        ]))
-        tools = sec_tools + tools
+                facts = await run_in_threadpool(self.sources.fundamentals_at, asset, as_of,
+                                                period_start=plan.periodStart, period_end=plan.periodEnd)
+                findings, evidence = sec_findings(asset, facts, now, as_of=as_of, include_margin=margin, include_facts=include_facts)
+                tools.extend(findings)
+                generated.extend(evidence.values())
+        elif plan.kind == "correlation":
+            tools, generated = await run_in_threadpool(correlation_findings, plan, self.store, now=now, before=before)
+        else:
+            tools = await run_in_threadpool(research_tools, question, plan, report, self.store, now=now, before=before)
+        if generated:
+            await run_in_threadpool(self.store.save_evidence, generated)
+        generated_ids = {item.id for item in generated}
+        tool_refs = list(dict.fromkeys([*(ref for item in tools for ref in item.evidenceIds), *(item.id for item in generated)]))
         missing = [ref for ref in tool_refs if ref not in known]
-        known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, missing)})
+        known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, missing)
+                      if item.id in generated_ids or visible(item)})
+        for tool in tools:
+            tool.evidenceIds = [ref for ref in tool.evidenceIds if ref in known]
         tool_items = {ref: known[ref] for ref in tool_refs if ref in known}
-        if plan.kind == "earnings_event_study":
-            matches = list(islice(tool_items.values(), 22))
+        if not reviewed:
+            matches = list(islice(tool_items.values(), 36 if financial else 22))
         else:
             assets = set(matched_assets)
             terms = set(re.findall(r"[A-Za-z0-9]+|[㐀-鿿]{2,}", question.lower()))
@@ -678,13 +710,13 @@ class ResearchEngine:
                 return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in terms)
 
             relevant = sorted((item for item in known.values() if item.id not in tool_items and relevance(item)), key=relevance, reverse=True)
-            matches = list(islice(chain(tool_items.values(), relevant), 36 if sec_evidence else 22))
-            if not matches:
-                matches = [item for item in report.evidence if item.kind != "news"][:8]
-        synthesis, _ = await self._synthesize(matches, question, findings=tools)
+            matches = list(islice(chain(tool_items.values(), relevant), 22))
+            if not matches and report is not None:
+                matches = [item for item in report.evidence if item.kind != "news" and visible(item)][:8]
+        synthesis, _ = await self._synthesize(matches, question, findings=tools, plan=plan) if matches else (None, None)
         reading = synthesis.reading if synthesis else Reading(
-            headline="与问题相关的本地证据", risks=[], nextChecks=[],
-            summary=[Claim(text=item.title + (f"，{item.value:.2f} {item.unit}" if item.value is not None else ""),
+            headline=(tools[0].text if financial and not matches and tools else "与问题相关的本地证据"), risks=[], nextChecks=[],
+            summary=[Claim(text=item.title + (f"，{item.value:.2f} {item.unit or ''}".rstrip() if item.value is not None else ""),
                            evidenceIds=[item.id]) for item in matches[:5]],
         )
         # Keep tool citations and calculation inputs beyond the evidence window sent to the model.
@@ -695,6 +727,10 @@ class ResearchEngine:
             limitations.append("财报事件研究需要指定已注册的美股标的。")
         elif plan.kind == "price_replay" and not any(item.tool == "price_replay" for item in tools):
             limitations.append("价格回测需要已归档的标的日线。")
+        elif financial and not matched_assets:
+            limitations.append("财务披露查询需要指定已注册的标的。")
+        if before is not None and reviewed and not matches:
+            limitations.append(f"截至 {plan.asOf} 缺少可用归档证据。")
         return WorkspaceResult(id=uuid4().hex, createdAt=self.now(), question=question,
-                               reportId=report.id, method="local_model" if synthesis else "rules", reading=reading,
+                               reportId=report.id if report else None, method="local_model" if synthesis else "rules", reading=reading,
                                evidence=list(tool_items.values()), tools=tools, plan=plan, limitations=limitations)

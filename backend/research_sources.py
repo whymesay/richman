@@ -589,7 +589,9 @@ def _sec_concept_url(field: str, cik: str) -> str:
     return f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{field}.json"
 
 
-def _fundamentals(body: bytes, field: str, cik: str, cutoff: date) -> list[FundamentalFact]:
+def _fundamentals(
+    body: bytes, field: str, cik: str, cutoff: date, *, period_start: date | None = None, period_end: date | None = None,
+) -> list[FundamentalFact]:
     payload = json.loads(body)
     if not isinstance(payload, dict) or not isinstance((units := payload.get("units")), dict):
         raise ValueError("Invalid SEC concept")
@@ -608,6 +610,8 @@ def _fundamentals(body: bytes, field: str, cik: str, cutoff: date) -> list[Funda
             continue
         if item.get("start") is not None and (start is None or start > end):
             continue
+        if (period_start is not None and period_start != start) or (period_end is not None and period_end != end):
+            continue
         pair = start, end
         if pair in reported and reported[pair].filed >= filed:
             continue
@@ -622,7 +626,9 @@ def _fundamentals(body: bytes, field: str, cik: str, cutoff: date) -> list[Funda
     return sorted(reported.values(), key=lambda item: (item.end, item.filed), reverse=True)[:4]
 
 
-def _gdelt_fundamentals(rows: list, field: str, cik: str, cutoff: date) -> list[FundamentalFact]:
+def _gdelt_fundamentals(
+    rows: list, field: str, cik: str, cutoff: date, *, period_end: date | None = None,
+) -> list[FundamentalFact]:
     reported: dict[date, tuple[date, FundamentalFact | None]] = {}
     for row in rows:
         if (not isinstance(row, dict) or row.get("concept") != field or row.get("taxonomy") != "us-gaap"
@@ -634,6 +640,8 @@ def _gdelt_fundamentals(rows: list, field: str, cik: str, cutoff: date) -> list[
         value = row.get("value")
         if (end is None or filed is None or not end <= filed <= cutoff or type(value) not in (int, float)
                 or not isinstance(accession, str) or not _SEC_ACCESSION.fullmatch(accession)):
+            continue
+        if period_end is not None and period_end != end:
             continue
         previous = reported.get(end)
         if previous and previous[0] > filed:
@@ -832,7 +840,9 @@ class ResearchSources:
                 points = self._get_macro(client, series_id, as_of)
         return _series(series_id, points or [])
 
-    def fundamentals_at(self, instrument_id: str, as_of: date) -> list[FundamentalFact]:
+    def fundamentals_at(
+        self, instrument_id: str, as_of: date, *, period_start: date | None = None, period_end: date | None = None,
+    ) -> list[FundamentalFact]:
         cik = next((cik for cik, instruments in self._companies.items() if instrument_id in instruments), None)
         if not cik or not self.filing_vendors:
             return []
@@ -843,12 +853,15 @@ class ResearchSources:
                 for field in _SEC_FACT_FIELDS:
                     if vendor == "sec_edgar":
                         url = _sec_concept_url(field, cik)
-                        rows = _fetch(client, url, lambda body: _fundamentals(body, field, cik, as_of),
+                        rows = _fetch(client, url, lambda body: _fundamentals(
+                            body, field, cik, as_of, period_start=period_start, period_end=period_end),
                                       headers={"User-Agent": self._sec_user_agent})
-                    else:
+                    elif period_start is None:
                         result = self._gdelt_rows(client, f"filings/{company}/facts", {"concept": field, "taxonomy": "us-gaap"},
                                                   limit=500, identity=("cik", company))
-                        rows = _gdelt_fundamentals(result[0], field, cik, as_of) if result and result[1] else None
+                        rows = _gdelt_fundamentals(result[0], field, cik, as_of, period_end=period_end) if result and result[1] else None
+                    else:
+                        continue
                     if rows:
                         facts.extend(rows)
                 if facts:

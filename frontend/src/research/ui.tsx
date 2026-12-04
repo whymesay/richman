@@ -45,6 +45,7 @@ const errorLabel: Record<string, string> = {
   prediction_baseline_unavailable: '该标的没有可用于预测的最新完整日线。', portfolio_csv_header: 'CSV 表头至少包含 instrumentId 和 quantity。',
   portfolio_csv_empty: 'CSV 没有可导入的持仓。', instrument_not_found: '找不到所选标的。',
   market_source_unavailable: '行情源暂不可用。添加关注需要最新完整日线。',
+  invalid_archive_date_range: '开始日期须早于或等于结束日期。',
 };
 
 export function formatNumber(value: number | null | undefined) {
@@ -162,7 +163,10 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
 }) {
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
-  const conceptUrl = safeSourceUrl(item.filing?.conceptUrl);
+  const { filing, calculation } = item;
+  const conceptUrl = safeSourceUrl(filing?.conceptUrl);
+  const sampleWindow = calculation?.window;
+  const sampleSources = Object.entries(sampleWindow?.sources ?? {});
   const rules = item.polymarket?.rulesText;
   return (
     <li className="research-list-item">
@@ -174,10 +178,14 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
       </div>
       <p className="research-muted">{sourceLabel[item.source] ?? item.source} {item.eventDate && `· ${item.eventDate}`} {item.publishedAt && <>· 发布 <UtcTime value={item.publishedAt} /></>}</p>
       {item.observedAt && <p className="research-muted">采集 <UtcTime value={item.observedAt} /></p>}
-      {item.filing && <>
-        <p>会计期间 {item.filing.start ? `${item.filing.start} 至 ` : '截至 '}{item.filing.end}</p>
-        <p>申报日期 {item.filing.filed} · {item.filing.form} · 文件编号 {item.filing.accession}</p>
-        {conceptUrl && <p><a className="text-link" href={conceptUrl} target="_blank" rel="noreferrer">us-gaap:{item.filing.field} ↗</a></p>}
+      {filing && <>
+        <dl className="research-facts">
+          {filing.start && <div><dt>会计期初</dt><dd>{filing.start}</dd></div>}
+          <div><dt>会计期末</dt><dd>{filing.end}</dd></div>
+          <div><dt>申报日期</dt><dd>{filing.filed}</dd></div>
+        </dl>
+        <p>{filing.form} · 文件编号 {filing.accession}</p>
+        {conceptUrl && <p><a className="text-link" href={conceptUrl} target="_blank" rel="noreferrer">us-gaap:{filing.field} ↗</a></p>}
       </>}
       {item.detail && <p>{item.detail}</p>}
       {item.material && <MaterialDetails material={item.material} nature={item.nature} />}
@@ -185,9 +193,22 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
         <h3>归档判定规则</h3>
         <p className="source-text">{rules}</p>
       </>}
-      {item.calculation && <>
-        <p>计算公式 {item.calculation.formula}</p>
-        <p>计算输入（按公式顺序）<EvidenceLinks ids={item.calculation.inputEvidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></p>
+      {calculation && <>
+        <dl className="research-facts">
+          <div><dt>计算公式</dt><dd>{calculation.formula}</dd></div>
+          {sampleWindow && <>
+            <div><dt>请求起止日期</dt><dd>{sampleWindow.startDate} 至 {sampleWindow.endDate}</dd></div>
+            <div><dt>样本起止日期</dt><dd>{sampleWindow.firstSampleDate && sampleWindow.lastSampleDate
+              ? `${sampleWindow.firstSampleDate} 至 ${sampleWindow.lastSampleDate}` : '—'}</dd></div>
+            <div><dt>共同样本数</dt><dd>{sampleWindow.sampleCount}</dd></div>
+            <div><dt>日线来源</dt><dd>{sampleSources.length > 0 ? <ul className="research-list">
+              {sampleSources.map(([id, source]) => <li key={id}>{id} · {sourceLabel[source] ?? source}</li>)}
+            </ul> : '暂无可用行情'}</dd></div>
+            <div><dt>截点与对齐</dt><dd>{sampleWindow.alignment}</dd></div>
+          </>}
+        </dl>
+        {calculation.inputEvidenceIds.length > 0 && <p>计算输入（按公式顺序）
+          <EvidenceLinks ids={calculation.inputEvidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></p>}
       </>}
     </li>
   );

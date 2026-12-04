@@ -3,6 +3,7 @@ import { FixtureBadge, UtcTime } from '../shared/display';
 import type { loadEvidence, loadHistory, loadOverview, loadRadar, loadReport } from './api';
 import { readOverview, readResearchStatus, writeResearch } from './api';
 import type { Evidence, Mark, Period, Report, Signal } from './contract';
+import { reportPath } from './researchActions';
 import {
   ArchiveForm, ArchivePager, CalendarList, Claims, DataTable, Empty, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
   NewResearchNotice, PageHeading, Panel, SourcesTable, ThesisReviewDetails, formatNumber, labelSymbol,
@@ -75,7 +76,7 @@ function CrossMarket({ report }: { report: Report }) {
   </Panel>;
 }
 
-function ReportContent({ report }: { report: Report }) {
+function ReportContent({ report, archived = false }: { report: Report; archived?: boolean }) {
   const intraday = report.marks.find((mark) => mark.id === 'XNAS:QQQ:intraday');
   const availableIntraday = intraday && (intraday.currentStatus ?? intraday.status) === 'fresh' ? intraday : undefined;
   const headlineMarks = [availableIntraday ?? report.marks.find((mark) => mark.id === 'XNAS:QQQ') ?? intraday,
@@ -83,6 +84,8 @@ function ReportContent({ report }: { report: Report }) {
     report.marks.find((mark) => mark.category === 'probability') ?? report.marks.find((mark) => mark.id === 'DGS10') ?? report.marks.find((mark) => mark.id === 'XNAS:SOXX')];
   const highlights = [...new Map(headlineMarks.filter((mark) => mark !== undefined).map((mark) => [mark.id, mark])).values()];
   if (!highlights.length) highlights.push(...report.marks.slice(0, 3));
+  const events = archived ? report.events : report.events.slice(0, 4);
+  const theses = archived ? report.theses : report.theses.slice(0, 5);
   return <div className="research-stack">
     <section className="research-lead" aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
@@ -93,7 +96,7 @@ function ReportContent({ report }: { report: Report }) {
         {report.method === 'rules' && report.modelDiagnostic && <p className="research-muted">
           {report.modelDiagnostic.model && <>{report.modelDiagnostic.model} · </>}{modelDiagnosticLabel(report.modelDiagnostic)}
         </p>}
-        <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} />
+        <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} section="summary" />
       </div>
       <dl className="research-lead-aside">
         <div><dt>{report.period === 'weekly' ? '周累计状态' : '完整日线状态'}</dt><dd>{report.dailyStatusLabel ?? report.statusLabel}</dd></div>
@@ -113,13 +116,15 @@ function ReportContent({ report }: { report: Report }) {
           <span>{change.name}</span><span>{signed(change.delta, change.unit)}<EvidenceLinks ids={[change.previousEvidenceId, change.evidenceId]} evidence={report.evidence} reportId={report.id} /></span>
         </li>)}</ul> : <p className="research-muted">{report.previousId ? '本轮暂无同源、可比较的数据变动。' : '首份报告将作为后续比较的基准。'}</p>}
       </Panel>
-      <Panel title="下一步核对"><Claims items={report.reading.nextChecks} evidence={report.evidence} reportId={report.id} />
+      <Panel title="下一步核对"><Claims items={report.reading.nextChecks} evidence={report.evidence} reportId={report.id} section="nextChecks" />
         {report.reading.risks.length > 0 && <div className="research-subsection"><h3>风险与不确定性</h3><Claims items={report.reading.risks} evidence={report.evidence} reportId={report.id} /></div>}
       </Panel>
-      <Panel title="最新情报" action={<Link className="text-link" to="/intelligence">查看情报 ↗</Link>}><EventList events={report.events.slice(0, 4)} reportId={report.id} /></Panel>
+      <Panel title="最新情报" action={<Link className="text-link" to="/intelligence">查看情报 ↗</Link>}>
+        <EventList events={events} reportId={report.id} thesisActions />
+      </Panel>
       <Panel title="投资逻辑" action={<Link className="text-link" to="/thesis">投资主题 ↗</Link>}>
-        {!report.theses.length ? <p className="research-muted">建立投资主题后，报告会追踪新材料和待验证假设。</p> :
-          <ul className="research-list">{report.theses.slice(0, 5).map((thesis) => <li key={thesis.thesisId} className="research-list-item">
+        {!theses.length ? <p className="research-muted">建立投资主题后，报告会追踪新材料和待验证假设。</p> :
+          <ul className="research-list">{theses.map((thesis) => <li key={thesis.thesisId} className="research-list-item" id={`thesis-${thesis.thesisId}`} tabIndex={-1}>
             <h3><Link className="text-link" to={`/thesis?id=${thesis.thesisId}`}>{thesis.title}</Link></h3>
             <ThesisReviewDetails review={thesis} evidence={report.evidence} reportId={report.id} />
           </li>)}</ul>}
@@ -205,11 +210,13 @@ export function HistoryPage() {
 
 export function ReportPage() {
   const report = useLoaderData<typeof loadReport>();
-  return <><PageHeading title={`${periodLabel[report.period]}研究记录`}><Link className="text-link" to="/history">返回研究历史</Link></PageHeading><ReportContent report={report} /></>;
+  return <><PageHeading title={`${periodLabel[report.period]}研究记录`}><Link className="text-link" to="/history">返回研究历史</Link></PageHeading><ReportContent report={report} archived /></>;
 }
 
 export function EvidencePage() {
-  const evidence = useLoaderData<typeof loadEvidence>();
-  return <><PageHeading title="研究证据"><Link className="text-link" to="/history">研究历史</Link></PageHeading>
-    <ul className="research-list"><EvidenceRow item={evidence} /></ul></>;
+  const { item, reportId } = useLoaderData<typeof loadEvidence>();
+  return <><PageHeading title="研究证据">
+    {reportId && <Link className="text-link" to={reportPath(reportId)}>查看原报告</Link>}
+    <Link className="text-link" to="/history">研究历史</Link>
+  </PageHeading><ul className="research-list"><EvidenceRow item={item} reportId={reportId ?? undefined} /></ul></>;
 }

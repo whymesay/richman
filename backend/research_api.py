@@ -1,4 +1,5 @@
 import csv
+from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from io import StringIO
 from typing import Annotated, Literal
@@ -20,9 +21,9 @@ from .research_metrics import (
     PredictionStats, analyze_portfolio, event_study, summarize_predictions,
 )
 from .research_models import (
-    EvidenceItem, FinancialEvent, Input, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput,
-    ReportSummary, ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest, SourceSettings, Thesis,
-    ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
+    Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit,
+    Nature, PlanInput, ReportClaimRef, ReportSummary, ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest,
+    SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
 )
 from .research_sources import CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ArchiveFilters, ArchivePage, ResearchConflict
@@ -83,9 +84,24 @@ def _thesis(engine: ResearchEngine, thesis_id: str) -> None:
         raise HTTPException(404, "thesis_not_found")
 
 
-def _evidence(engine: ResearchEngine, ids: list[str]) -> None:
-    if set(ids) != {item.id for item in engine.store.evidence(ids)}:
+def _evidence(engine: ResearchEngine, ids: list[str], report_id: str | None = None) -> None:
+    if set(ids) != {item.id for item in engine.store.evidence(ids, report_id=report_id)}:
         raise HTTPException(422, "unknown_research_evidence")
+
+
+def _archived_report(engine: ResearchEngine, report_id: str) -> ResearchReport:
+    result = engine.store.report(report_id)
+    if result is None:
+        raise HTTPException(404, "report_not_found")
+    return result
+
+
+def _claim(engine: ResearchEngine, source: ReportClaimRef) -> Claim:
+    reading = _archived_report(engine, source.reportId).reading
+    items = reading.summary if source.section == "summary" else reading.nextChecks
+    if source.claimIndex >= len(items):
+        raise HTTPException(404, "research_claim_not_found")
+    return items[source.claimIndex]
 
 
 class ResearchStatus(BaseModel):
@@ -127,10 +143,7 @@ def history(
 
 @router.get("/history/{report_id}")
 def report(report_id: str, engine: Engine) -> ResearchReport:
-    result = engine.store.report(report_id)
-    if result is None:
-        raise HTTPException(404, "report_not_found")
-    return result
+    return _archived_report(engine, report_id)
 
 
 @router.get("/evidence/{evidence_id}")
@@ -151,6 +164,47 @@ def events(
     return _archive_items(engine.store.search_events(limit, filters, q=q, nature=nature), response)
 
 
+@router.get("/events/{event_id}")
+def event(event_id: str, engine: Engine) -> FinancialEvent:
+    item = engine.store.event(event_id)
+    if item is None:
+        raise HTTPException(404, "research_event_not_found")
+    return item
+
+
+def _verify_thesis(draft: ThesisDraft, engine: ResearchEngine) -> None:
+    for instrument in draft.instruments:
+        _instrument(engine, instrument)
+    references = defaultdict(list)
+    for item in draft.evidence:
+        references[item.reportId].append(item.evidenceId)
+    for report_id, ids in references.items():
+        _evidence(engine, ids, report_id)
+
+
+def _counter_evidence_decision(
+    engine: ResearchEngine, thesis_id: str, revision: int, decision: CounterEvidenceDecision,
+) -> SavedCounterEvidenceDecision:
+    source = decision.source
+    report = _archived_report(engine, source.reportId)
+    review = next((item for item in report.theses if item.thesisId == thesis_id), None)
+    hypothesis = next((item for item in review.hypothesisReviews if item.hypothesisIndex == source.hypothesisIndex), None) if review else None
+    if hypothesis is None or source.matchIndex >= len(hypothesis.invalidationMatches):
+        raise HTTPException(404, "counter_evidence_not_found")
+    match = hypothesis.invalidationMatches[source.matchIndex]
+    current = engine.store.thesis(thesis_id)
+    if current is None:
+        raise HTTPException(404, "thesis_not_found")
+    if current.revision != revision:
+        raise HTTPException(409, "thesis_changed")
+    if source.hypothesisIndex >= len(current.hypotheses):
+        raise HTTPException(409, "counter_evidence_outdated")
+    saved = current.hypotheses[source.hypothesisIndex]
+    if saved.text != hypothesis.text or match.text not in saved.invalidation:
+        raise HTTPException(409, "counter_evidence_outdated")
+    return SavedCounterEvidenceDecision(**decision.model_dump(), hypothesisText=hypothesis.text, match=match)
+
+
 @router.get("/theses")
 def theses(engine: Engine) -> list[Thesis]:
     return engine.store.theses()
@@ -158,9 +212,7 @@ def theses(engine: Engine) -> list[Thesis]:
 
 @router.post("/theses", status_code=201)
 def create_thesis(draft: ThesisDraft, engine: Engine) -> Thesis:
-    for instrument in draft.instruments:
-        _instrument(engine, instrument)
-    _evidence(engine, [item.evidenceId for item in draft.evidence])
+    _verify_thesis(draft, engine)
     return engine.store.save_thesis(draft, engine.now())
 
 
@@ -172,11 +224,11 @@ def thesis_history(thesis_id: str, engine: Engine) -> list[Thesis]:
 
 @router.put("/theses/{thesis_id}")
 def update_thesis(thesis_id: str, draft: ThesisEdit, engine: Engine) -> Thesis:
-    for instrument in draft.instruments:
-        _instrument(engine, instrument)
-    _evidence(engine, [item.evidenceId for item in draft.evidence])
+    _verify_thesis(draft, engine)
+    decision = (_counter_evidence_decision(engine, thesis_id, draft.revision, draft.counterEvidenceDecision)
+                if draft.counterEvidenceDecision else None)
     try:
-        return engine.store.save_thesis(draft, engine.now(), thesis_id)
+        return engine.store.save_thesis(draft, engine.now(), thesis_id, decision=decision)
     except KeyError:
         raise HTTPException(404, "thesis_not_found") from None
     except ResearchConflict as error:
@@ -200,6 +252,8 @@ def _verify_monitor(draft: MonitorDraft, engine: ResearchEngine):
         _thesis(engine, draft.thesisId)
     if draft.trigger == "probability" and not (draft.conditionId or engine.condition):
         raise HTTPException(422, "probability_market_required")
+    if draft.sourceClaim is not None:
+        _claim(engine, draft.sourceClaim)
 
 
 @router.post("/monitors", status_code=201)
@@ -336,18 +390,37 @@ def lab(engine: Engine) -> Lab:
     )
 
 
+@router.get("/lab/predictions/{prediction_id}")
+def prediction_record(prediction_id: str, engine: Engine) -> PredictionRecord:
+    result = engine.store.prediction(prediction_id)
+    if result is None:
+        raise HTTPException(404, "prediction_not_found")
+    prediction, evaluation = result
+    return PredictionRecord(prediction=prediction, evaluation=evaluation)
+
+
 @router.post("/lab/predictions", status_code=201)
 def add_prediction(draft: PredictionDraft, engine: Engine) -> PredictionRecord:
     _instrument(engine, draft.instrumentId)
-    _evidence(engine, draft.evidenceIds)
+    report_id, judgment = draft.evidenceReportId, draft.judgment
+    if draft.sourceClaim is not None:
+        claim = _claim(engine, draft.sourceClaim)
+        if report_id is not None and report_id != draft.sourceClaim.reportId:
+            raise HTTPException(422, "prediction_evidence_report_mismatch")
+        report_id = draft.sourceClaim.reportId
+        judgment = judgment or claim.text
+    elif not draft.evidenceIds:
+        report_id = None
+    _evidence(engine, draft.evidenceIds, report_id)
     overview = engine.overview(draft.instrumentId)
     now = engine.now()
     if not overview.bars or overview.marketMeta.through is None or overview.marketMeta.through > now or overview.marketMeta.status != "fresh":
         raise HTTPException(422, "prediction_baseline_unavailable")
     bar = overview.bars[-1]
     benchmark = BENCHMARK_ID if overview.instrument.assetClass == "equity" else BTC_ID if overview.instrument.quote == "USD" else None
-    prediction = Prediction(**draft.model_dump(), id=uuid4().hex, createdAt=now, baselineDate=bar.sessionDate,
-                            baselineClose=bar.close, source=overview.marketMeta.source,
+    fields = draft.model_dump(exclude={"evidenceReportId", "judgment"})
+    prediction = Prediction(**fields, evidenceReportId=report_id, judgment=judgment, id=uuid4().hex, createdAt=now,
+                            baselineDate=bar.sessionDate, baselineClose=bar.close, source=overview.marketMeta.source,
                             benchmarkId=benchmark if benchmark in engine.instruments and benchmark != draft.instrumentId else None)
     engine.store.add_prediction(prediction)
     return PredictionRecord(prediction=prediction, evaluation=None)

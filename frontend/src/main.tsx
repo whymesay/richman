@@ -16,7 +16,7 @@ import { loadInstruments, loadOverview } from './stocks/api';
 import { cryptoPath, stocksPath } from './stocks/contract';
 import {
   loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
-  loadInstrumentSettings, loadPortfolio, loadRadar, loadReport, loadSettings, loadTheses,
+  loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadSettings, loadTheses,
   loadWorkspace, submitWorkspace, workspacePath,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
@@ -67,6 +67,14 @@ function TerminalLayout({ children }: PropsWithChildren) {
     if (children) return;
     const from = previousLocation.current;
     previousLocation.current = location;
+    if (pathname.startsWith('/history/') && location.hash && (from?.pathname !== pathname || from.hash !== location.hash)) {
+      const target = document.getElementById(location.hash.slice(1));
+      if (target) {
+        target.scrollIntoView();
+        target.focus({ preventScroll: true });
+        return;
+      }
+    }
     if (from?.pathname === pathname) return;
     if (matchPath(marketListPath, pathname)) {
       if (from && navigationType === 'POP' && restoreMarketListFocus(from, location)) return;
@@ -139,6 +147,8 @@ const router = createBrowserRouter([
       { path: '/macro', loader: loadMacro, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).MacroPage }) },
       { path: '/portfolio', loader: loadPortfolio, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).PortfolioPage }) },
       { path: '/lab', loader: loadLab, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).LabPage }) },
+      { path: '/lab/predictions/:predictionId', loader: loadPrediction, errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await personalPages()).PredictionPage }) },
       { path: `${workspacePath}/:answerId?`, loader: loadWorkspace, action: submitWorkspace,
         errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).WorkspacePage }) },
       { path: '/agents', loader: loadMonitors, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).AgentsPage }) },

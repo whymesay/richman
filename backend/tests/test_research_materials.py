@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +13,8 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from backend.app import create_app
 from backend.crypto import CryptoMarketProvider
+from backend.market import US_EQUITY_INSTRUMENTS, MarketData
+from backend.models import DailyBar, SourceMeta
 from backend.research_store import ResearchStore
 
 
@@ -82,6 +84,23 @@ def remarks_fixture() -> bytes:
     return stream.getvalue()
 
 
+class FixedMuPrices:
+    def __init__(self, clock):
+        self.clock = clock
+
+    def instruments(self):
+        return tuple(item for item in US_EQUITY_INSTRUMENTS if item.id == MU)
+
+    def snapshot(self, instrument_id):
+        now = self.clock()
+        closes = [(date(2026, 12, 1), 99), (date(2026, 12, 2), 100), (date(2026, 12, 3), 106)]
+        bars = [DailyBar(sessionDate=day, open=close, high=close + 1, low=close - 1, close=close, volume=10_000)
+                for day, close in closes if datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(hours=21, minutes=20) <= now]
+        through = datetime.combine(bars[-1].sessionDate, datetime.min.time(), tzinfo=UTC) + timedelta(hours=21)
+        return MarketData(bars, (), SourceMeta(source="demo", status="fresh", through=through, fetchedAt=now),
+                          SourceMeta(source="demo", status="empty", through=None, fetchedAt=now))
+
+
 class ResearchMaterialsTest(TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
@@ -99,8 +118,8 @@ class ResearchMaterialsTest(TestCase):
             ]),
         }, clear=True))
 
-    def make_app(self):
-        app = create_app(crypto_provider=CryptoMarketProvider.from_env(), research_store=ResearchStore(self.database))
+    def make_app(self, provider=None):
+        app = create_app(provider=provider, crypto_provider=CryptoMarketProvider.from_env(), research_store=ResearchStore(self.database))
         app.state.research.now = lambda: self.now
         app.state.research.assets = []
         return app
@@ -230,3 +249,67 @@ class ResearchMaterialsTest(TestCase):
             self.assertEqual(citation(restarted, archive, old_ref), old)
             self.assertEqual(citation(restarted, revised, new_ref), revised_evidence)
             self.assertEqual(restarted.get(f"{ROOT}/evidence/{old_ref}").raise_for_status().json(), old)
+
+    def test_research_actions_keep_the_original_claim_and_evidence_through_evaluation(self):
+        self.now = NOW.replace(hour=22)
+        prices = FixedMuPrices(lambda: self.now)
+        open_app = lambda: TestClient(self.make_app(provider=prices))
+        draft = {"title": "美光存储供需", "instruments": [MU], "hypotheses": [{"text": "美光 GAAP 毛利率同比上升",
+            "invalidation": ["美光 GAAP 毛利率同比下降"]}]}
+        outcome = {"instrumentId": MU, "horizon": 1, "direction": "bullish", "probability": 0.7, "judgment": "MU 次日收盘上涨。"}
+
+        with patch("backend.research_sources._client", side_effect=lambda: self.real_client(transport=httpx.MockTransport(self.upstream))):
+            with open_app() as client:
+                thesis = client.post(f"{ROOT}/theses", json=draft).raise_for_status().json()
+                original = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
+                claim = original["reading"]["summary"][0]
+                ref = {"reportId": original["id"], "section": "summary", "claimIndex": 0}
+                old_id, = claim["evidenceIds"]
+                monitor = client.post(f"{ROOT}/monitors", json={"name": "MU 财报", "instruments": [MU], "sourceClaim": ref})
+                self.assertEqual(monitor.raise_for_status().json()["sourceClaim"], ref)
+                prediction_draft = {**outcome, "sourceClaim": ref, "evidenceIds": [old_id]}
+                prediction = client.post(f"{ROOT}/lab/predictions", json=prediction_draft).raise_for_status().json()
+                prediction_url = f"{ROOT}/lab/predictions/{prediction['prediction']['id']}"
+                self.assertEqual((prediction["status"], prediction["prediction"]["evidenceReportId"]), ("pending", original["id"]))
+
+                self.gross = 740
+                self.now += timedelta(hours=1)
+                revised = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
+                challenge, = revised["theses"][0]["hypothesisReviews"][0]["invalidationMatches"]
+                new_id, = challenge["evidenceIds"]
+                latest_event = next(item for item in revised["events"] if item["evidence"][0]["id"] == new_id)
+                self.assertEqual(client.get(f"{ROOT}/events/{latest_event['id']}").raise_for_status().json()["id"], latest_event["id"])
+                for invalid, detail in (
+                    ({"evidenceReportId": revised["id"]}, "prediction_evidence_report_mismatch"),
+                    ({"evidenceIds": [new_id]}, "unknown_research_evidence"),
+                ):
+                    failure = client.post(f"{ROOT}/lab/predictions", json={**prediction_draft, **invalid})
+                    self.assertEqual((failure.status_code, failure.json()["detail"]), (422, detail))
+                self.assertEqual(client.get(prediction_url).raise_for_status().json(), prediction)
+
+                thesis_url = f"{ROOT}/theses/{thesis['id']}"
+                clue = {"reportId": revised["id"], "hypothesisIndex": 0, "matchIndex": 0}
+                deferred = {**draft, "revision": 1, "counterEvidenceDecision": {"source": clue, "disposition": "deferred"}}
+                revision = client.put(thesis_url, json=deferred).raise_for_status().json()
+                saved, = revision["counterEvidenceDecisions"]
+                self.assertEqual((saved["match"], saved["disposition"], revision["hypotheses"][0]["status"]), (challenge, "deferred", "watch"))
+                conflict = client.put(thesis_url, json=deferred)
+                self.assertEqual((conflict.status_code, conflict.json()["detail"]), (409, "thesis_changed"))
+                manual_edit = client.put(thesis_url, json={**draft, "revision": 2}).raise_for_status().json()
+                self.assertEqual(manual_edit["counterEvidenceDecisions"], [saved])
+
+            self.now = NOW.replace(day=3, hour=22)
+            with open_app() as client:
+                self.assertEqual(client.get(prediction_url).raise_for_status().json()["status"], "pending")
+                client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+
+        with open_app() as client:
+            evaluated = client.get(prediction_url).raise_for_status().json()
+            self.assertEqual(evaluated["prediction"], prediction["prediction"])
+            self.assertEqual((evaluated["status"], evaluated["evaluation"]["endDate"], evaluated["evaluation"]["endClose"]),
+                             ("evaluated", "2026-12-03", 106))
+            self.assertAlmostEqual(evaluated["evaluation"]["returnRatio"], 0.06)
+            old = client.get(f"{ROOT}/evidence/{old_id}", params={"reportId": ref["reportId"]}).raise_for_status().json()
+            self.assertEqual(old["material"]["financials"][1]["value"], 48)
+            self.assertEqual(client.get(f"{ROOT}/history/{ref['reportId']}").raise_for_status().json()["reading"]["summary"][0], claim)
+            self.assertEqual(client.get(f"{thesis_url}/history").raise_for_status().json()[0]["counterEvidenceDecisions"], [saved])

@@ -17,8 +17,8 @@ from .research_analysis import EVENT_WINDOW, event_evidence_versions, macro_evid
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
-    ResearchPeriod, ResearchReport, RunRecord, StoredEventAnalysis, StoredFinancialEvent, StoredRun, Thesis, ThesisDraft, ThesisEdit,
-    WorkspaceResult,
+    ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis, StoredFinancialEvent,
+    StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
 from .research_sources import SourceBatch
 
@@ -599,6 +599,15 @@ class ResearchStore:
         """, (dumps(event_ids),))
         return {event_id: StoredEventAnalysis.model_validate_json(data) for event_id, data in rows}
 
+    def event(self, event_id: str) -> FinancialEvent | None:
+        with self.connect() as db:
+            db.execute("BEGIN")
+            event = _row(db.execute("SELECT data FROM financial_event WHERE id = ?", (event_id,)).fetchone(), FinancialEvent)
+            if event is None:
+                return None
+            analysis = self._event_analyses(db, [event_id]).get(event_id)
+        return with_event_analysis(event, analysis, event_evidence_versions(event.evidence)) if analysis else event
+
     def events(self, limit: int = 100) -> list[FinancialEvent]:
         return self.search_events(limit).items
 
@@ -654,7 +663,10 @@ class ResearchStore:
         with self.connect() as db:
             return _rows(db.execute("SELECT data FROM thesis_revision WHERE thesis_id = ? ORDER BY revision DESC", (thesis_id,)), Thesis)
 
-    def save_thesis(self, draft: ThesisDraft | ThesisEdit, now: datetime, thesis_id: str | None = None) -> Thesis:
+    def save_thesis(
+        self, draft: ThesisDraft | ThesisEdit, now: datetime, thesis_id: str | None = None,
+        *, decision: SavedCounterEvidenceDecision | None = None,
+    ) -> Thesis:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             current = _row(db.execute("SELECT data FROM research_thesis WHERE id = ?", (thesis_id,)).fetchone(), Thesis)
@@ -662,9 +674,12 @@ class ResearchStore:
                 raise KeyError(thesis_id)
             if isinstance(draft, ThesisEdit) and (current is None or draft.revision != current.revision):
                 raise ResearchConflict("thesis_changed")
-            thesis = Thesis(**draft.model_dump(exclude={"revision"}), id=thesis_id or uuid4().hex,
+            decisions = current.counterEvidenceDecisions if current else []
+            if decision is not None:
+                decisions = [decision, *(item for item in decisions if item.source != decision.source)]
+            thesis = Thesis(**draft.model_dump(exclude={"revision", "counterEvidenceDecision"}), id=thesis_id or uuid4().hex,
                             revision=current.revision + 1 if current else 1,
-                            createdAt=current.createdAt if current else now, updatedAt=now)
+                            createdAt=current.createdAt if current else now, updatedAt=now, counterEvidenceDecisions=decisions)
             data = thesis.model_dump_json()
             db.execute("""
                 INSERT INTO research_thesis VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET
@@ -697,7 +712,10 @@ class ResearchStore:
                 raise KeyError(monitor_id)
             if isinstance(draft, MonitorEdit) and (current is None or draft.revision != current.revision):
                 raise ResearchConflict("monitor_changed")
-            monitor = Monitor(**draft.model_dump(exclude={"revision"}), id=monitor_id or uuid4().hex,
+            fields = draft.model_dump(exclude={"revision"})
+            if current is not None and "sourceClaim" not in draft.model_fields_set:
+                fields["sourceClaim"] = current.sourceClaim
+            monitor = Monitor(**fields, id=monitor_id or uuid4().hex,
                               revision=current.revision + 1 if current else 1, nextRunAt=next_at,
                               lastRunAt=current.lastRunAt if current else None, lastSuccessAt=current.lastSuccessAt if current else None)
             db.execute("""
@@ -724,6 +742,16 @@ class ResearchStore:
             predictions = _rows(db.execute("SELECT data FROM prediction ORDER BY created DESC"), Prediction)
             evaluations = _rows(db.execute("SELECT data FROM prediction_evaluation"), PredictionEvaluation)
             return predictions, {item.predictionId: item for item in evaluations}
+
+    def prediction(self, prediction_id: str) -> tuple[Prediction, PredictionEvaluation | None] | None:
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT p.data, e.data FROM prediction p LEFT JOIN prediction_evaluation e ON p.id = e.id WHERE p.id = ?
+            """, (prediction_id,)).fetchone()
+        if row is None:
+            return None
+        evaluation = PredictionEvaluation.model_validate_json(row[1]) if row[1] is not None else None
+        return Prediction.model_validate_json(row[0]), evaluation
 
     def pending(self) -> list[Prediction]:
         with self.connect() as db:

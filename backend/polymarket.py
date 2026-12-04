@@ -388,6 +388,7 @@ class PredictionMarkets:
 
     async def probability_detail(self, condition_id: str, outcome: str) -> PredictionDetail | None:
         # 研究监控只使用带盘口时间和深度的指定结果报价。
+        unavailable = False
         for vendor in self.vendors:
             if isinstance(vendor.source, SkewtapePolymarket):
                 continue
@@ -395,7 +396,9 @@ class PredictionMarkets:
                 if detail := await vendor.detail(condition_id.lower(), outcome=outcome):
                     return detail
             except UpstreamUnavailable:
-                continue
+                unavailable = True
+        if unavailable:
+            raise UpstreamUnavailable
         return None
 
     async def detail(self, condition_id: str) -> PredictionDetail | None:

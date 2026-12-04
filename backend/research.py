@@ -37,6 +37,7 @@ from .research_models import (
     PolymarketAssociation, Reading, ResearchPeriod, ResearchReport, Signal, SourceSettings, StoredEventAnalysis,
     StoredRun, ToolFinding, WorkspacePlan, WorkspaceResult,
 )
+from .research_numbers import market_numeric_claims
 from .research_query import InvalidWorkspaceDateRange, correlation_findings, plan_workspace, research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch, _FRED_TIMEZONE
 from .research_store import ResearchConflict, ResearchStore
@@ -296,23 +297,13 @@ class ResearchEngine:
                 snapshots[asset] = snapshot
         return snapshots
 
-    async def _quote(self, markets: PredictionMarkets, condition: str, outcome: str) -> tuple[MarketMark, EvidenceItem, PredictionDetail] | None:
-        try:
-            async with asyncio.timeout(12):
-                detail = await markets.probability_detail(condition, outcome)
-        except (UpstreamUnavailable, TimeoutError):
-            return None
-        if detail is not None:
-            association = self.polymarket_associations.get(detail.conditionId)
-            if (current := probability_mark(detail, outcome, self.now(), association=association)) is not None:
-                return *current, detail
-        return None
 
     async def _synthesize(
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
         *, findings: list[ToolFinding] | None = None,
         hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
         plan: WorkspacePlan | None = None,
+        numeric_claims: list[Claim] | None = None,
     ) -> tuple[ModelReading | None, ModelDiagnostic]:
         model = self.local_model
         if model is None:
@@ -321,8 +312,8 @@ class ResearchEngine:
             return None, ModelDiagnostic(status="busy", model=model.name)
         async with self.model_lock:
             try:
-                reading = await model.read(evidence, question, events, findings=findings,
-                                           hypothesis_statements=hypothesis_statements, plan=plan)
+                reading = await model.read(evidence, question, events, findings=findings, hypothesis_statements=hypothesis_statements,
+                                           plan=plan, numeric_claims=numeric_claims or ())
             except ModelReadError as error:
                 return None, ModelDiagnostic(status=error.status, model=model.name, httpStatus=error.http_status)
         return reading, ModelDiagnostic(status="ok", model=model.name)
@@ -351,28 +342,57 @@ class ResearchEngine:
         return report
 
     async def _produce(self, run: StoredRun, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None, scheduled: bool) -> ResearchReport | None:
-        prior = await run_in_threadpool(self.store.latest)
-        task_prior = await run_in_threadpool(self.store.latest, None, monitor.id) if monitor is not None else None
         condition = (monitor.conditionId if monitor else None) or self.condition
         if not condition and markets.source.name == "demo":
             condition = DEMO_OPEN
-        probability = await self._quote(markets, condition, monitor.probabilityOutcome if monitor else "Yes") if condition else None
+        outcome = monitor.probabilityOutcome if monitor else "Yes"
+        detail = None
+        quote_failed = False
+        if condition:
+            try:
+                async with asyncio.timeout(12):
+                    detail = await markets.probability_detail(condition, outcome)
+            except (UpstreamUnavailable, TimeoutError):
+                quote_failed = True
+        now = self.now()
+        probability = None
+        closed = False
+        if detail is not None:
+            closed = detail.tradingStatus == "closed" or detail.marketEndUtc is not None and detail.marketEndUtc <= now
+            quote_failed = any(quote.reason == "upstream_unavailable" for quote in detail.outcomes
+                               if quote.label.casefold() == outcome.casefold())
+            probability = probability_mark(detail, outcome, now, association=self.polymarket_associations.get(detail.conditionId))
+        scheduled_probability = scheduled and monitor is not None and monitor.trigger == "probability"
+        if scheduled_probability:
+            if closed:
+                await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="probability_market_closed")
+                return None
+            if quote_failed:
+                await run_in_threadpool(self.store.finish, run, now, status="failed", reason="probability_upstream_unavailable")
+                return None
+            if probability is None or probability[0].quality != "midpoint":
+                await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="probability_unavailable")
+                return None
         quote_previous = None
         observation = None
         if probability:
-            quote_mark, quote_evidence, _ = probability
+            quote_mark, quote_evidence = probability
             series = monitor.id if monitor and monitor.trigger == "probability" else "market"
             quote_previous = await run_in_threadpool(self.store.probability_observation, series, quote_mark.id)
-            if quote_previous is None or (quote_mark.asOf and quote_previous.asOf and quote_mark.asOf > quote_previous.asOf):
+            if (quote_previous is None or quote_previous.source != quote_mark.source
+                    or (quote_mark.asOf and quote_previous.asOf and quote_mark.asOf > quote_previous.asOf)):
                 observation = series, quote_mark, quote_evidence
         threshold = monitor.thresholdPp if monitor else 8
-        if scheduled and monitor and monitor.trigger == "probability":
-            movement = compare([quote_mark], [quote_previous]) if probability and quote_previous else []
+        if scheduled_probability and probability:
+            first = quote_previous is None or quote_previous.source != quote_mark.source
+            movement = compare([quote_mark], [quote_previous]) if not first else []
             if not movement or abs(movement[0].delta) < threshold:
-                await run_in_threadpool(self.store.finish, run, self.now(), status="skipped", observation=observation,
-                                        reason="probability_below_threshold" if probability else "probability_unavailable")
+                reason = "probability_baseline_initialized" if first else "probability_below_threshold"
+                await run_in_threadpool(self.store.finish, run, now, status="skipped", observation=observation, reason=reason)
                 return None
 
+        prior = await run_in_threadpool(self.store.latest)
+        task_prior = await run_in_threadpool(self.store.latest, None, monitor.id) if monitor is not None else None
         positions = await run_in_threadpool(self.store.positions)
         theses = await run_in_threadpool(self.store.theses)
         pending = await run_in_threadpool(self.store.pending)
@@ -387,10 +407,10 @@ class ResearchEngine:
         now = self.now()
         batch = _with_fallback(fresh_sources, old_batch, now)
         extras = await derivatives(now) if self.use_derivatives else ([], [])
-        official = probability[2]._official_source if probability else None
-        arb = await complete_set_signal(official, probability[2], self.now) if official is not None and probability else None
+        official = detail._official_source if detail is not None and probability else None
+        arb = await complete_set_signal(official, detail, self.now) if official is not None else None
         return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
-                                   (quote_mark, quote_evidence) if probability else None, quote_previous, observation, extras, arb,
+                                   probability, quote_previous, observation, extras, arb,
                                    watched=watched)
 
     async def _publish(
@@ -524,6 +544,7 @@ class ResearchEngine:
         synthesis, model_diagnostic = await self._synthesize(
             [article_ids[ref] for ref in prioritized if ref in article_ids], question, event_refs,
             hypothesis_statements={alias: (statement[2], statements[statement]) for alias, statement in statement_keys.items()},
+            numeric_claims=market_numeric_claims(marks, changes, article_ids, period) if model else None,
         )
         new_analyses = {}
         if synthesis and model is not None:
@@ -697,6 +718,7 @@ class ResearchEngine:
                       if item.id in generated_ids or visible(item)})
         for tool in tools:
             tool.evidenceIds = [ref for ref in tool.evidenceIds if ref in known]
+            tool.numericClaims = [claim for claim in tool.numericClaims if all(ref in known for ref in claim.evidenceIds)]
         tool_items = {ref: known[ref] for ref in tool_refs if ref in known}
         if not reviewed:
             matches = list(islice(tool_items.values(), 36 if financial else 22))
@@ -713,7 +735,9 @@ class ResearchEngine:
             matches = list(islice(chain(tool_items.values(), relevant), 22))
             if not matches and report is not None:
                 matches = [item for item in report.evidence if item.kind != "news" and visible(item)][:8]
-        synthesis, _ = await self._synthesize(matches, question, findings=tools, plan=plan) if matches else (None, None)
+        numeric_claims = (market_numeric_claims(report.marks, report.changes, {item.id: item for item in matches}, report.period)
+                          if self.local_model and report is not None and matches else None)
+        synthesis, _ = await self._synthesize(matches, question, findings=tools, plan=plan, numeric_claims=numeric_claims) if matches else (None, None)
         reading = synthesis.reading if synthesis else Reading(
             headline=(tools[0].text if financial and not matches and tools else "与问题相关的本地证据"), risks=[], nextChecks=[],
             summary=[Claim(text=item.title + (f"，{item.value:.2f} {item.unit or ''}".rstrip() if item.value is not None else ""),

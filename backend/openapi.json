@@ -2813,6 +2813,16 @@
             "maxItems": 12,
             "minItems": 1,
             "title": "Evidenceids"
+          },
+          "numericFact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NumericFact"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -5504,6 +5514,97 @@
         ],
         "title": "NotificationDelivery"
       },
+      "NumericFact": {
+        "properties": {
+          "subject": {
+            "type": "string",
+            "title": "Subject"
+          },
+          "metric": {
+            "type": "string",
+            "enum": [
+              "gross_margin",
+              "gross_margin_change",
+              "net_margin",
+              "daily_return",
+              "weekly_return",
+              "intraday_return",
+              "mean_event_return",
+              "implied_probability",
+              "probability_change"
+            ],
+            "title": "Metric"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "%",
+              "pp"
+            ],
+            "title": "Unit"
+          },
+          "startDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startdate"
+          },
+          "endDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enddate"
+          },
+          "startAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startat"
+          },
+          "endAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "metric",
+          "value",
+          "unit"
+        ],
+        "title": "NumericFact"
+      },
       "OutcomePayout": {
         "properties": {
           "label": {
@@ -7463,6 +7564,14 @@
             "type": "array",
             "maxItems": 5,
             "title": "Nextchecks"
+          },
+          "pendingJudgments": {
+            "items": {
+              "$ref": "#/components/schemas/Claim"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Pendingjudgments"
           }
         },
         "additionalProperties": false,
@@ -7996,11 +8105,31 @@
               }
             ],
             "title": "Reportid"
+          },
+          "freshnessCheckedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Freshnesscheckedat"
+          },
+          "markStatuses": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "fresh",
+                "stale",
+                "empty",
+                "unavailable"
+              ]
+            },
+            "type": "object",
+            "title": "Markstatuses"
           }
         },
         "type": "object",
         "required": [
-          "reportId"
+          "reportId",
+          "freshnessCheckedAt",
+          "markStatuses"
         ],
         "title": "ResearchStatus"
       },
@@ -9112,6 +9241,13 @@
             },
             "type": "array",
             "title": "Earningswindows"
+          },
+          "numericClaims": {
+            "items": {
+              "$ref": "#/components/schemas/Claim"
+            },
+            "type": "array",
+            "title": "Numericclaims"
           }
         },
         "type": "object",

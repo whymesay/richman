@@ -107,9 +107,27 @@ class Change(BaseModel):
     evidenceId: str
 
 
+NumericMetric = Literal[
+    "gross_margin", "gross_margin_change", "net_margin", "daily_return", "weekly_return", "intraday_return",
+    "mean_event_return", "implied_probability", "probability_change",
+]
+
+
+class NumericFact(BaseModel):
+    subject: str
+    metric: NumericMetric
+    value: FiniteFloat
+    unit: Literal["%", "pp"]
+    startDate: Date | None = None
+    endDate: Date | None = None
+    startAt: UtcDatetime | None = None
+    endAt: UtcDatetime | None = None
+
+
 class Claim(Input):
     text: Annotated[str, StringConstraints(min_length=1, max_length=450)]
     evidenceIds: list[str] = Field(min_length=1, max_length=12)
+    numericFact: NumericFact | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Reading(Input):
@@ -117,6 +135,7 @@ class Reading(Input):
     summary: list[Claim] = Field(max_length=5)
     risks: list[Claim] = Field(max_length=5)
     nextChecks: list[Claim] = Field(max_length=5)
+    pendingJudgments: list[Claim] = Field(default_factory=list, max_length=5)
 
 
 class ReportClaimRef(Input):
@@ -438,6 +457,7 @@ class ToolFinding(BaseModel):
     tool: WorkspaceTool | None = None
     sampleCount: int | None = None
     earningsWindows: list[EarningsWindow] = Field(default_factory=list)
+    numericClaims: list[Claim] = Field(default_factory=list)
 
 
 class WorkspaceResult(BaseModel):

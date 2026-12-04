@@ -47,9 +47,15 @@ export interface Mark {
   currentStatus: SourceMeta['status'] | null;
 }
 
-export interface Claim { text: string; evidenceIds: string[] }
+export interface NumericFact {
+  subject: string;
+  metric: 'gross_margin' | 'gross_margin_change' | 'net_margin' | 'daily_return' | 'weekly_return' | 'intraday_return' |
+    'mean_event_return' | 'implied_probability' | 'probability_change';
+  value: number; unit: '%' | 'pp'; startDate: string | null; endDate: string | null; startAt: string | null; endAt: string | null;
+}
+export interface Claim { text: string; evidenceIds: string[]; numericFact?: NumericFact | null }
 export interface ReportClaimRef { reportId: string; section: 'summary' | 'nextChecks'; claimIndex: number }
-export interface Reading { headline: string; summary: Claim[]; risks: Claim[]; nextChecks: Claim[] }
+export interface Reading { headline: string; summary: Claim[]; risks: Claim[]; nextChecks: Claim[]; pendingJudgments?: Claim[] }
 export interface Change {
   id: string; name: string; delta: number; unit: Unit; previousValue: number; previousEvidenceId: string; evidenceId: string;
 }
@@ -104,7 +110,7 @@ export interface Report {
   calendar: CalendarRelease[]; limitations: string[]; reading: Reading;
   dailyStatusLabel: string | null; freshnessCheckedAt: string | null;
 }
-export interface ResearchStatus { reportId: string | null }
+export interface ResearchStatus { reportId: string | null; freshnessCheckedAt: string; markStatuses: Record<string, Mark['status']> }
 export interface ReportSummary { id: string; period: Period; createdAt: string; headline: string; method: Method; taskId: string | null }
 
 export interface MonitorDraft {
@@ -145,7 +151,7 @@ interface EarningsWindow {
 }
 export interface WorkspaceResult { id: string; createdAt: string; question: string; reportId: string | null; method: Method; reading: Reading; evidence: Evidence[];
   tools: { title: string; text: string; evidenceIds: string[]; url: string | null; tool: WorkspaceTool | null;
-    sampleCount: number | null; earningsWindows: EarningsWindow[] }[];
+    sampleCount: number | null; earningsWindows: EarningsWindow[]; numericClaims?: Claim[] }[];
   plan: WorkspacePlan | null; limitations: string[] }
 
 export type ExecutionRule = 'next_open' | 'first_quote' | 'specified_close';

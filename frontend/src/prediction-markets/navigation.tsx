@@ -1,0 +1,41 @@
+import type { MouseEvent } from 'react';
+import { Link, matchPath, useLocation, useNavigate } from 'react-router';
+import type { Location } from 'react-router';
+import { marketListPath } from './contract';
+
+export const searchInputId = 'market-search';
+
+export function restoreMarketListFocus(from: Location, to: Location) {
+  const focusId = from.state?.listFocusId;
+  if (!matchPath(`${marketListPath}/:conditionId`, from.pathname) || typeof focusId !== 'string'
+    || from.state.listSearch !== new URLSearchParams(to.search).toString()) return false;
+
+  const target = document.getElementById(focusId) ?? document.getElementById(searchInputId);
+  if (!target) return false;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest' });
+  return true;
+}
+
+function isSameTabClick(event: MouseEvent<HTMLAnchorElement>) {
+  return !event.defaultPrevented && event.button === 0
+    && !event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey;
+}
+
+export function MarketBackLink() {
+  const { state } = useLocation();
+  const navigate = useNavigate();
+  const search = typeof state?.listSearch === 'string' && state.listSearch ? `?${state.listSearch}` : '';
+
+  function returnToList(event: MouseEvent<HTMLAnchorElement>) {
+    if (typeof state?.listFocusId !== 'string' || !isSameTabClick(event)) return;
+    event.preventDefault();
+    void navigate(-1);
+  }
+
+  return (
+    <Link className="back-link" to={{ pathname: marketListPath, search }} onClick={returnToList}>
+      <span aria-hidden="true">←</span> 返回预测市场
+    </Link>
+  );
+}

@@ -325,6 +325,61 @@
         }
       }
     },
+    "/api/v1/research/status": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Research Status",
+        "operationId": "research_status_api_v1_research_status_get",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "premarket",
+                    "intraday",
+                    "close",
+                    "weekly"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/overview": {
       "get": {
         "tags": [
@@ -448,6 +503,111 @@
               "default": 60,
               "title": "Limit"
             }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First date in UTC, inclusive",
+              "title": "Start"
+            },
+            "description": "First date in UTC, inclusive"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last date in UTC, inclusive",
+              "title": "End"
+            },
+            "description": "Last date in UTC, inclusive"
+          },
+          {
+            "name": "instrument",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "thesis",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Thesis"
+            }
+          },
+          {
+            "name": "task",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 180
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from a page with the same filters",
+              "title": "Cursor"
+            },
+            "description": "Cursor from a page with the same filters"
           }
         ],
         "responses": {
@@ -461,6 +621,20 @@
                     "$ref": "#/components/schemas/ReportSummary"
                   },
                   "title": "Response History Api V1 Research History Get"
+                }
+              }
+            },
+            "headers": {
+              "Previous-Cursor": {
+                "description": "Cursor for the previous page",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Next-Cursor": {
+                "description": "Cursor for the next page",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -536,6 +710,22 @@
               "type": "string",
               "title": "Evidence Id"
             }
+          },
+          {
+            "name": "reportId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reportid"
+            }
           }
         ],
         "responses": {
@@ -582,22 +772,6 @@
             }
           },
           {
-            "name": "instrument",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Instrument"
-            }
-          },
-          {
             "name": "nature",
             "in": "query",
             "required": false,
@@ -619,6 +793,72 @@
             }
           },
           {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First date in UTC, inclusive",
+              "title": "Start"
+            },
+            "description": "First date in UTC, inclusive"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last date in UTC, inclusive",
+              "title": "End"
+            },
+            "description": "Last date in UTC, inclusive"
+          },
+          {
+            "name": "instrument",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Instrument"
+            }
+          },
+          {
             "name": "thesis",
             "in": "query",
             "required": false,
@@ -633,6 +873,41 @@
               ],
               "title": "Thesis"
             }
+          },
+          {
+            "name": "task",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 180
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor from a page with the same filters",
+              "title": "Cursor"
+            },
+            "description": "Cursor from a page with the same filters"
           }
         ],
         "responses": {
@@ -646,6 +921,62 @@
                     "$ref": "#/components/schemas/FinancialEvent"
                   },
                   "title": "Response Events Api V1 Research Events Get"
+                }
+              }
+            },
+            "headers": {
+              "Previous-Cursor": {
+                "description": "Cursor for the previous page",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Next-Cursor": {
+                "description": "Cursor for the next page",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/events/{event_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Event",
+        "operationId": "event_api_v1_research_events__event_id__get",
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinancialEvent"
                 }
               }
             }
@@ -1070,6 +1401,88 @@
         }
       }
     },
+    "/api/v1/research/settings/model-test": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Test Model",
+        "operationId": "test_model_api_v1_research_settings_model_test_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelDiagnostic"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/settings/watchlist": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Add Watchlist Instrument",
+        "operationId": "add_watchlist_instrument_api_v1_research_settings_watchlist_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchlistEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceMeta"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown instrument (instrument_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Current daily bars unavailable (market_source_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/macro": {
       "get": {
         "tags": [
@@ -1247,6 +1660,58 @@
         }
       }
     },
+    "/api/v1/research/workspace/{answer_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Workspace Answer",
+        "operationId": "workspace_answer_api_v1_research_workspace__answer_id__get",
+        "parameters": [
+          {
+            "name": "answer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Answer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown workspace answer (workspace_answer_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/lab": {
       "get": {
         "tags": [
@@ -1261,6 +1726,48 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Lab"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/lab/predictions/{prediction_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Prediction Record",
+        "operationId": "prediction_record_api_v1_research_lab_predictions__prediction_id__get",
+        "parameters": [
+          {
+            "name": "prediction_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Prediction Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PredictionRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1496,6 +2003,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/lab/cpi-study": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Cpi Study",
+        "operationId": "cpi_study_api_v1_research_lab_cpi_study_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CpiStudyResult"
                 }
               }
             }
@@ -1768,6 +2296,12 @@
             },
             "type": "array",
             "title": "Samples"
+          },
+          "pointInTime": {
+            "$ref": "#/components/schemas/ReplayMetrics"
+          },
+          "retrospective": {
+            "$ref": "#/components/schemas/ReplayMetrics"
           }
         },
         "additionalProperties": false,
@@ -1783,7 +2317,9 @@
           "hitRate",
           "meanDirectionalReturnRatio",
           "meanMaxAdverseExcursionRatio",
-          "samples"
+          "samples",
+          "pointInTime",
+          "retrospective"
         ],
         "title": "BacktestResult"
       },
@@ -1976,6 +2512,27 @@
         ],
         "title": "BriefRequest"
       },
+      "CalculationTrace": {
+        "properties": {
+          "formula": {
+            "type": "string",
+            "title": "Formula"
+          },
+          "inputEvidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Inputevidenceids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "formula",
+          "inputEvidenceIds"
+        ],
+        "title": "CalculationTrace"
+      },
       "CalendarRelease": {
         "properties": {
           "id": {
@@ -2153,6 +2710,325 @@
           "evidenceIds"
         ],
         "title": "Claim"
+      },
+      "CounterEvidenceDecision": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/CounterEvidenceRef"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "dismissed",
+              "deferred"
+            ],
+            "title": "Disposition"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "disposition"
+        ],
+        "title": "CounterEvidenceDecision"
+      },
+      "CounterEvidenceRef": {
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Reportid"
+          },
+          "hypothesisIndex": {
+            "type": "integer",
+            "exclusiveMaximum": 12.0,
+            "minimum": 0.0,
+            "title": "Hypothesisindex"
+          },
+          "matchIndex": {
+            "type": "integer",
+            "exclusiveMaximum": 12.0,
+            "minimum": 0.0,
+            "title": "Matchindex"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reportId",
+          "hypothesisIndex",
+          "matchIndex"
+        ],
+        "title": "CounterEvidenceRef"
+      },
+      "CpiExcludedRelease": {
+        "properties": {
+          "referenceMonth": {
+            "type": "string",
+            "title": "Referencemonth"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "referenceMonth",
+          "reason",
+          "url"
+        ],
+        "title": "CpiExcludedRelease"
+      },
+      "CpiSample": {
+        "properties": {
+          "referenceMonth": {
+            "type": "string",
+            "title": "Referencemonth"
+          },
+          "releasedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Releasedat"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          },
+          "sessionDates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Sessiondates"
+          },
+          "returns": {
+            "items": {
+              "$ref": "#/components/schemas/CpiWindowReturn"
+            },
+            "type": "array",
+            "title": "Returns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "referenceMonth",
+          "releasedAt",
+          "url",
+          "sessionDates",
+          "returns"
+        ],
+        "title": "CpiSample"
+      },
+      "CpiSourceStatus": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "fetchedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetchedat"
+          },
+          "through": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Through"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "missingSessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missingsessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "fetchedAt",
+          "through",
+          "status"
+        ],
+        "title": "CpiSourceStatus"
+      },
+      "CpiStudyResult": {
+        "properties": {
+          "expectedSamples": {
+            "type": "integer",
+            "title": "Expectedsamples"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSample"
+            },
+            "type": "array",
+            "title": "Samples"
+          },
+          "summaries": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSummary"
+            },
+            "type": "array",
+            "title": "Summaries"
+          },
+          "excludedReleases": {
+            "items": {
+              "$ref": "#/components/schemas/CpiExcludedRelease"
+            },
+            "type": "array",
+            "title": "Excludedreleases"
+          },
+          "missingQuoteMonths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missingquotemonths"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSourceStatus"
+            },
+            "type": "array",
+            "title": "Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expectedSamples",
+          "samples",
+          "summaries",
+          "excludedReleases",
+          "missingQuoteMonths",
+          "sources"
+        ],
+        "title": "CpiStudyResult"
+      },
+      "CpiSummary": {
+        "properties": {
+          "horizon": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              5
+            ],
+            "title": "Horizon"
+          },
+          "medianSoxxReturnRatio": {
+            "type": "number",
+            "title": "Mediansoxxreturnratio"
+          },
+          "medianQqqReturnRatio": {
+            "type": "number",
+            "title": "Medianqqqreturnratio"
+          },
+          "medianExcessReturnRatio": {
+            "type": "number",
+            "title": "Medianexcessreturnratio"
+          },
+          "wins": {
+            "type": "integer",
+            "title": "Wins"
+          }
+        },
+        "type": "object",
+        "required": [
+          "horizon",
+          "medianSoxxReturnRatio",
+          "medianQqqReturnRatio",
+          "medianExcessReturnRatio",
+          "wins"
+        ],
+        "title": "CpiSummary"
+      },
+      "CpiWindowReturn": {
+        "properties": {
+          "horizon": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              5
+            ],
+            "title": "Horizon"
+          },
+          "soxxReturnRatio": {
+            "type": "number",
+            "title": "Soxxreturnratio"
+          },
+          "qqqReturnRatio": {
+            "type": "number",
+            "title": "Qqqreturnratio"
+          },
+          "excessReturnRatio": {
+            "type": "number",
+            "title": "Excessreturnratio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "horizon",
+          "soxxReturnRatio",
+          "qqqReturnRatio",
+          "excessReturnRatio"
+        ],
+        "title": "CpiWindowReturn"
       },
       "CurrencyAnalysis": {
         "properties": {
@@ -2450,6 +3326,164 @@
         ],
         "title": "DailyIndicators"
       },
+      "EarningsOutlook": {
+        "properties": {
+          "period": {
+            "type": "string",
+            "title": "Period"
+          },
+          "comparisonPeriod": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparisonperiod"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          },
+          "ranges": {
+            "items": {
+              "$ref": "#/components/schemas/GuidanceRange"
+            },
+            "type": "array",
+            "title": "Ranges"
+          }
+        },
+        "type": "object",
+        "required": [
+          "period",
+          "comparisonPeriod",
+          "url",
+          "ranges"
+        ],
+        "title": "EarningsOutlook"
+      },
+      "EarningsWindow": {
+        "properties": {
+          "evidenceId": {
+            "type": "string",
+            "title": "Evidenceid"
+          },
+          "sessionDates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Sessiondates"
+          },
+          "baselineClose": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baselineclose"
+          },
+          "endClose": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endclose"
+          },
+          "returnRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnratio"
+          },
+          "missingSessions": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Missingsessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "evidenceId",
+          "sessionDates",
+          "baselineClose",
+          "endClose",
+          "returnRatio",
+          "missingSessions"
+        ],
+        "title": "EarningsWindow"
+      },
+      "EventAnalysis": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "evidenceVersion": {
+            "type": "string",
+            "title": "Evidenceversion"
+          },
+          "analyzedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Analyzedat"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "reportId": {
+            "type": "string",
+            "title": "Reportid"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidenceids"
+          },
+          "changedFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changedfields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "evidenceVersion",
+          "analyzedAt",
+          "model",
+          "reportId",
+          "evidenceIds",
+          "changedFields"
+        ],
+        "title": "EventAnalysis"
+      },
       "EventStudy": {
         "properties": {
           "instrumentId": {
@@ -2562,7 +3596,9 @@
               "news",
               "macro",
               "probability",
-              "derivative"
+              "derivative",
+              "fundamental",
+              "calculation"
             ],
             "title": "Kind"
           },
@@ -2676,6 +3712,46 @@
               }
             ],
             "title": "Nature"
+          },
+          "filing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilingReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calculation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalculationTrace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "polymarket": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "material": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchMaterial"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2687,8 +3763,105 @@
         ],
         "title": "EvidenceItem"
       },
+      "FilingReference": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "filed": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed"
+          },
+          "cik": {
+            "type": "string",
+            "title": "Cik"
+          },
+          "accession": {
+            "type": "string",
+            "title": "Accession"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "10-K",
+              "10-Q",
+              "10-K/A",
+              "10-Q/A"
+            ],
+            "title": "Form"
+          },
+          "conceptUrl": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Concepturl"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "start",
+          "end",
+          "filed",
+          "cik",
+          "accession",
+          "form",
+          "conceptUrl"
+        ],
+        "title": "FilingReference"
+      },
       "FinancialEvent": {
         "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "positive",
+              "negative",
+              "uncertain"
+            ],
+            "title": "Direction",
+            "default": "uncertain"
+          },
+          "horizon": {
+            "type": "string",
+            "title": "Horizon"
+          },
+          "reasoning": {
+            "type": "string",
+            "title": "Reasoning"
+          },
+          "counterpoint": {
+            "type": "string",
+            "title": "Counterpoint"
+          },
+          "expectation": {
+            "type": "string",
+            "title": "Expectation"
+          },
+          "nextCheck": {
+            "type": "string",
+            "title": "Nextcheck"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -2749,39 +3922,29 @@
             "type": "array",
             "title": "Thesisids"
           },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "positive",
-              "negative",
-              "uncertain"
-            ],
-            "title": "Direction",
-            "default": "uncertain"
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventAnalysis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "horizon": {
-            "type": "string",
-            "title": "Horizon"
-          },
-          "reasoning": {
-            "type": "string",
-            "title": "Reasoning"
-          },
-          "counterpoint": {
-            "type": "string",
-            "title": "Counterpoint"
-          },
-          "expectation": {
-            "type": "string",
-            "title": "Expectation"
-          },
-          "nextCheck": {
-            "type": "string",
-            "title": "Nextcheck"
+          "analysisPending": {
+            "type": "boolean",
+            "title": "Analysispending",
+            "default": false
           }
         },
         "type": "object",
         "required": [
+          "horizon",
+          "reasoning",
+          "counterpoint",
+          "expectation",
+          "nextCheck",
           "id",
           "title",
           "firstSeenAt",
@@ -2789,24 +3952,103 @@
           "publishedAt",
           "nature",
           "evidence",
-          "instruments",
-          "horizon",
-          "reasoning",
-          "counterpoint",
-          "expectation",
-          "nextCheck"
+          "instruments"
         ],
         "title": "FinancialEvent"
+      },
+      "FinancialMetric": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "previousValue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousvalue"
+          },
+          "previousStart": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousstart"
+          },
+          "previousEnd": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousend"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "value",
+          "unit",
+          "start",
+          "end",
+          "previousValue",
+          "previousStart",
+          "previousEnd",
+          "url"
+        ],
+        "title": "FinancialMetric"
       },
       "FundamentalFact": {
         "properties": {
           "field": {
             "type": "string",
             "title": "Field"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title"
           },
           "start": {
             "anyOf": [
@@ -2830,6 +4072,35 @@
             "format": "date",
             "title": "Filed"
           },
+          "cik": {
+            "type": "string",
+            "title": "Cik"
+          },
+          "accession": {
+            "type": "string",
+            "title": "Accession"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "10-K",
+              "10-Q",
+              "10-K/A",
+              "10-Q/A"
+            ],
+            "title": "Form"
+          },
+          "conceptUrl": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Concepturl"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
           "value": {
             "type": "number",
             "title": "Value"
@@ -2849,15 +4120,57 @@
         "type": "object",
         "required": [
           "field",
-          "title",
           "start",
           "end",
           "filed",
+          "cik",
+          "accession",
+          "form",
+          "conceptUrl",
+          "title",
           "value",
           "unit",
           "url"
         ],
         "title": "FundamentalFact"
+      },
+      "GuidanceRange": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis"
+          },
+          "low": {
+            "type": "number",
+            "title": "Low"
+          },
+          "high": {
+            "type": "number",
+            "title": "High"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "approximate": {
+            "type": "boolean",
+            "title": "Approximate",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "basis",
+          "low",
+          "high",
+          "unit"
+        ],
+        "title": "GuidanceRange"
       },
       "HTTPValidationError": {
         "properties": {
@@ -3272,6 +4585,23 @@
               }
             ],
             "title": "Quality"
+          },
+          "currentStatus": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "empty",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentstatus"
           }
         },
         "type": "object",
@@ -3289,6 +4619,86 @@
           "evidenceId"
         ],
         "title": "MarketMark"
+      },
+      "MaterialExcerpt": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "text"
+        ],
+        "title": "MaterialExcerpt"
+      },
+      "ModelDiagnostic": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_configured",
+              "invalid_config",
+              "busy",
+              "no_evidence",
+              "connection_failed",
+              "timeout",
+              "http_error",
+              "invalid_json",
+              "invalid_output",
+              "invalid_citations"
+            ],
+            "title": "Status"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "httpStatus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Httpstatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ModelDiagnostic"
       },
       "Monitor": {
         "properties": {
@@ -3401,6 +4811,16 @@
             "title": "Enabled",
             "default": true
           },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -3425,6 +4845,46 @@
               }
             ],
             "title": "Lastrunat"
+          },
+          "lastSuccessAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastsuccessat"
+          },
+          "retryCount": {
+            "type": "integer",
+            "title": "Retrycount",
+            "default": 0
+          },
+          "nextRetryAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextretryat"
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterror"
           }
         },
         "additionalProperties": false,
@@ -3547,6 +5007,16 @@
             "type": "boolean",
             "title": "Enabled",
             "default": true
+          },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -3667,6 +5137,16 @@
             "title": "Enabled",
             "default": true
           },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "revision": {
             "type": "integer",
             "minimum": 1.0,
@@ -3765,6 +5245,70 @@
           "newsId"
         ],
         "title": "NewsEvidence"
+      },
+      "NotificationDelivery": {
+        "properties": {
+          "signalId": {
+            "type": "string",
+            "title": "Signalid"
+          },
+          "channelId": {
+            "type": "string",
+            "title": "Channelid"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "sent",
+              "retry"
+            ],
+            "title": "Status"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "nextAttemptAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextattemptat"
+          },
+          "sentAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "signalId",
+          "channelId",
+          "channel",
+          "status",
+          "attempts",
+          "nextAttemptAt",
+          "sentAt"
+        ],
+        "title": "NotificationDelivery"
       },
       "OutcomePayout": {
         "properties": {
@@ -4034,6 +5578,106 @@
         ],
         "title": "PlanInput"
       },
+      "PolymarketAssociation": {
+        "properties": {
+          "instruments": {
+            "items": {
+              "type": "string",
+              "maxLength": 48,
+              "pattern": "^[A-Z0-9]+:[A-Z0-9.\\-]+$"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "minItems": 1,
+            "title": "Instruments"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "candidate",
+              "confirmed"
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "instruments",
+          "reason",
+          "status"
+        ],
+        "title": "PolymarketAssociation"
+      },
+      "PolymarketEvidence": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{64}$",
+            "title": "Conditionid"
+          },
+          "marketEndUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketendutc"
+          },
+          "rulesText": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rulestext"
+          },
+          "association": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketAssociation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "marketEndUtc",
+          "rulesText",
+          "association"
+        ],
+        "title": "PolymarketEvidence"
+      },
       "Portfolio": {
         "properties": {
           "positions": {
@@ -4059,6 +5703,11 @@
             },
             "type": "array",
             "title": "Events"
+          },
+          "freshnessCheckedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Freshnesscheckedat"
           }
         },
         "type": "object",
@@ -4066,7 +5715,8 @@
           "positions",
           "analysis",
           "calendar",
-          "events"
+          "events",
+          "freshnessCheckedAt"
         ],
         "title": "Portfolio"
       },
@@ -4538,6 +6188,42 @@
             "maxItems": 20,
             "title": "Evidenceids"
           },
+          "evidenceReportId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidencereportid"
+          },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "judgment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 450,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgment"
+          },
           "invalidationConditions": {
             "items": {
               "type": "string",
@@ -4547,6 +6233,35 @@
             "type": "array",
             "maxItems": 10,
             "title": "Invalidationconditions"
+          },
+          "feeBpsPerSide": {
+            "type": "number",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Feebpsperside",
+            "default": 0
+          },
+          "executionRule": {
+            "type": "string",
+            "enum": [
+              "next_open",
+              "first_quote",
+              "specified_close"
+            ],
+            "title": "Executionrule",
+            "default": "next_open"
+          },
+          "executionCloseDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionclosedate"
           },
           "id": {
             "type": "string",
@@ -4588,6 +6303,28 @@
               }
             ],
             "title": "Benchmarkid"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PredictionWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "executionCloseAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executioncloseat"
           }
         },
         "additionalProperties": false,
@@ -4861,6 +6598,42 @@
             "maxItems": 20,
             "title": "Evidenceids"
           },
+          "evidenceReportId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidencereportid"
+          },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "judgment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 450,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgment"
+          },
           "invalidationConditions": {
             "items": {
               "type": "string",
@@ -4870,6 +6643,35 @@
             "type": "array",
             "maxItems": 10,
             "title": "Invalidationconditions"
+          },
+          "feeBpsPerSide": {
+            "type": "number",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Feebpsperside",
+            "default": 0
+          },
+          "executionRule": {
+            "type": "string",
+            "enum": [
+              "next_open",
+              "first_quote",
+              "specified_close"
+            ],
+            "title": "Executionrule",
+            "default": "next_open"
+          },
+          "executionCloseDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionclosedate"
           }
         },
         "additionalProperties": false,
@@ -4925,7 +6727,14 @@
             "title": "Returnratio"
           },
           "maxAdverseExcursionRatio": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Maxadverseexcursionratio"
           },
           "hit": {
@@ -4969,6 +6778,33 @@
           "brierScore": {
             "type": "number",
             "title": "Brierscore"
+          },
+          "simulation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PredictionSimulation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "simulationUnavailableReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "quote_missing",
+                  "open_missing",
+                  "open_invalid",
+                  "close_unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Simulationunavailablereason"
           }
         },
         "additionalProperties": false,
@@ -5203,10 +7039,14 @@
             "type": "string",
             "enum": [
               "pending",
+              "missing_history",
+              "source_changed",
+              "baseline_revised",
+              "unscorable",
+              "awaiting_evaluation",
               "evaluated"
             ],
-            "title": "Status",
-            "readOnly": true
+            "title": "Status"
           }
         },
         "type": "object",
@@ -5216,6 +7056,58 @@
           "status"
         ],
         "title": "PredictionRecord"
+      },
+      "PredictionSimulation": {
+        "properties": {
+          "entryPrice": {
+            "type": "number",
+            "title": "Entryprice"
+          },
+          "grossReturnRatio": {
+            "type": "number",
+            "title": "Grossreturnratio"
+          },
+          "feeRatio": {
+            "type": "number",
+            "title": "Feeratio"
+          },
+          "netReturnRatio": {
+            "type": "number",
+            "title": "Netreturnratio"
+          },
+          "entryAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entryat"
+          },
+          "entryEvidenceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entryevidenceid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entryPrice",
+          "grossReturnRatio",
+          "feeRatio",
+          "netReturnRatio"
+        ],
+        "title": "PredictionSimulation"
       },
       "PredictionStats": {
         "properties": {
@@ -5313,6 +7205,39 @@
         ],
         "title": "PredictionStats"
       },
+      "PredictionWindow": {
+        "properties": {
+          "firstDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Firstdate"
+          },
+          "firstOpenAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Firstopenat"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Enddate"
+          },
+          "endAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Endat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "firstDate",
+          "firstOpenAt",
+          "endDate",
+          "endAt"
+        ],
+        "title": "PredictionWindow"
+      },
       "Reading": {
         "properties": {
           "headline": {
@@ -5409,6 +7334,76 @@
         ],
         "title": "Relationship"
       },
+      "ReplayMetrics": {
+        "properties": {
+          "sampleCount": {
+            "type": "integer",
+            "title": "Samplecount"
+          },
+          "hitRate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hitrate"
+          },
+          "meanDirectionalReturnRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meandirectionalreturnratio"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sampleCount",
+          "hitRate",
+          "meanDirectionalReturnRatio"
+        ],
+        "title": "ReplayMetrics"
+      },
+      "ReportClaimRef": {
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Reportid"
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "nextChecks"
+            ],
+            "title": "Section"
+          },
+          "claimIndex": {
+            "type": "integer",
+            "exclusiveMaximum": 5.0,
+            "minimum": 0.0,
+            "title": "Claimindex"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reportId",
+          "section",
+          "claimIndex"
+        ],
+        "title": "ReportClaimRef"
+      },
       "ReportSummary": {
         "properties": {
           "id": {
@@ -5464,6 +7459,107 @@
           "taskId"
         ],
         "title": "ReportSummary"
+      },
+      "ResearchMaterial": {
+        "properties": {
+          "accession": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accession"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form"
+          },
+          "filed": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filed"
+          },
+          "reportDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportdate"
+          },
+          "financials": {
+            "items": {
+              "$ref": "#/components/schemas/FinancialMetric"
+            },
+            "type": "array",
+            "title": "Financials"
+          },
+          "outlook": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EarningsOutlook"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "excerpts": {
+            "items": {
+              "$ref": "#/components/schemas/MaterialExcerpt"
+            },
+            "type": "array",
+            "title": "Excerpts"
+          },
+          "reportedFrom": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportedfrom"
+          },
+          "reportedFromUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportedfromurl"
+          }
+        },
+        "type": "object",
+        "title": "ResearchMaterial"
       },
       "ResearchQuery": {
         "properties": {
@@ -5542,6 +7638,16 @@
               }
             ],
             "title": "Model"
+          },
+          "modelDiagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelDiagnostic"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "statusLabel": {
             "type": "string",
@@ -5633,6 +7739,29 @@
           },
           "reading": {
             "$ref": "#/components/schemas/Reading"
+          },
+          "dailyStatusLabel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dailystatuslabel"
+          },
+          "freshnessCheckedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freshnesscheckedat"
           }
         },
         "type": "object",
@@ -5660,6 +7789,26 @@
           "reading"
         ],
         "title": "ResearchReport"
+      },
+      "ResearchStatus": {
+        "properties": {
+          "reportId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reportId"
+        ],
+        "title": "ResearchStatus"
       },
       "ReturnCorrelation": {
         "properties": {
@@ -5767,6 +7916,18 @@
               }
             ],
             "title": "Reason"
+          },
+          "retryAttempt": {
+            "type": "integer",
+            "title": "Retryattempt",
+            "default": 0
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationDelivery"
+            },
+            "type": "array",
+            "title": "Deliveries"
           }
         },
         "type": "object",
@@ -5795,6 +7956,40 @@
         "additionalProperties": false,
         "type": "object",
         "title": "RunRequest"
+      },
+      "SavedCounterEvidenceDecision": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/CounterEvidenceRef"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "dismissed",
+              "deferred"
+            ],
+            "title": "Disposition"
+          },
+          "hypothesisText": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Hypothesistext"
+          },
+          "match": {
+            "$ref": "#/components/schemas/Claim"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "disposition",
+          "hypothesisText",
+          "match"
+        ],
+        "title": "SavedCounterEvidenceDecision"
       },
       "SectorContribution": {
         "properties": {
@@ -6015,6 +8210,17 @@
             ],
             "title": "Localmodel"
           },
+          "modelConfigError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modelconfigerror"
+          },
           "notify": {
             "type": "boolean",
             "title": "Notify"
@@ -6033,6 +8239,13 @@
             "type": "array",
             "title": "Instruments"
           },
+          "unknownInstruments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unknowninstruments"
+          },
           "conditionId": {
             "anyOf": [
               {
@@ -6050,6 +8263,13 @@
             },
             "type": "array",
             "title": "Statuses"
+          },
+          "cpiStudySources": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSourceStatus"
+            },
+            "type": "array",
+            "title": "Cpistudysources"
           }
         },
         "type": "object",
@@ -6059,8 +8279,10 @@
           "notify",
           "configured",
           "instruments",
+          "unknownInstruments",
           "conditionId",
-          "statuses"
+          "statuses",
+          "cpiStudySources"
         ],
         "title": "SourceSettings"
       },
@@ -6233,6 +8455,13 @@
             "type": "string",
             "format": "date-time",
             "title": "Updatedat"
+          },
+          "counterEvidenceDecisions": {
+            "items": {
+              "$ref": "#/components/schemas/SavedCounterEvidenceDecision"
+            },
+            "type": "array",
+            "title": "Counterevidencedecisions"
           }
         },
         "additionalProperties": false,
@@ -6424,6 +8653,16 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Revision"
+          },
+          "counterEvidenceDecision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CounterEvidenceDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -6442,6 +8681,19 @@
             "maxLength": 80,
             "minLength": 1,
             "title": "Evidenceid"
+          },
+          "reportId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportid"
           },
           "stance": {
             "type": "string",
@@ -6624,6 +8876,40 @@
               }
             ],
             "title": "Url"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "earnings_event_study",
+                  "price_replay",
+                  "macro_event_study"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          },
+          "sampleCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Samplecount"
+          },
+          "earningsWindows": {
+            "items": {
+              "$ref": "#/components/schemas/EarningsWindow"
+            },
+            "type": "array",
+            "title": "Earningswindows"
           }
         },
         "type": "object",
@@ -6666,8 +8952,143 @@
         ],
         "title": "ValidationError"
       },
+      "WatchlistEntry": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "maxLength": 48,
+            "pattern": "^[A-Z0-9]+:[A-Z0-9.\\-]+$",
+            "title": "Instrumentid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "instrumentId"
+        ],
+        "title": "WatchlistEntry"
+      },
+      "WorkspacePlan": {
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "earnings_event_study",
+                  "price_replay",
+                  "macro_event_study"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "evidence_review"
+              }
+            ],
+            "title": "Kind"
+          },
+          "instruments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Instruments"
+          },
+          "dataNeeds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dataneeds"
+          },
+          "horizon": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizon"
+          },
+          "eventCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eventcount"
+          },
+          "lookback": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lookback"
+          },
+          "series": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series"
+          },
+          "startDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startdate"
+          },
+          "endDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enddate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "instruments",
+          "dataNeeds"
+        ],
+        "title": "WorkspacePlan"
+      },
       "WorkspaceResult": {
         "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
           "question": {
             "type": "string",
             "title": "Question"
@@ -6708,6 +9129,16 @@
             "type": "array",
             "title": "Tools"
           },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspacePlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "limitations": {
             "items": {
               "type": "string"
@@ -6718,6 +9149,8 @@
         },
         "type": "object",
         "required": [
+          "id",
+          "createdAt",
           "question",
           "reportId",
           "method",

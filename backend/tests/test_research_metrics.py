@@ -11,6 +11,8 @@ from backend.research_metrics import (
     analyze_portfolio,
     backtest_direction,
     evaluate_prediction,
+    pending_prediction_status,
+    prediction_window,
     summarize_predictions,
 )
 
@@ -114,6 +116,22 @@ class PredictionMetricsTest(TestCase):
         before_open = prediction(baselineDate=july(2), createdAt=utc(3, 12), horizon=1)
         self.assertEqual(evaluate_prediction(before_open, asset, None).endAt, utc(3, 17))
 
+    def test_publication_at_open_moves_simulated_entry_to_next_session(self):
+        published = utc(3, 13).replace(minute=30)
+        window = prediction_window("equity", published, 1)
+        self.assertEqual((window.firstDate, window.firstOpenAt, window.endAt), (july(5), utc(5, 13).replace(minute=30), utc(5)))
+        invalid = prediction(createdAt=published, baselineDate=july(3), horizon=1, window=window)
+        self.assertEqual(pending_prediction_status(invalid, "equity", utc(8), lambda _: None), "unscorable")
+
+        crypto = prediction_window("crypto", utc(6, 0), 1)
+        self.assertEqual((crypto.firstDate, crypto.firstOpenAt, crypto.endAt), (july(7), utc(7, 0), utc(8, 0)))
+
+    def test_maximum_horizon_crosses_exchange_calendar_year_boundary(self):
+        published = datetime(2026, 11, 24, 13, tzinfo=UTC)
+        window = prediction_window("equity", published, 60)
+        self.assertEqual(window.firstOpenAt, datetime(2026, 11, 24, 14, 30, tzinfo=UTC))
+        self.assertEqual(window.endAt, datetime(2027, 2, 22, 21, tzinfo=UTC))
+
     def test_crypto_utc_weekend_windows_and_benchmark_alignment(self):
         forecast = prediction(
             instrumentId=BTC, benchmarkId=ETH, createdAt=utc(6, 0), baselineDate=july(5), source="coinbase",
@@ -183,6 +201,16 @@ class BacktestTest(TestCase):
         self.assertEqual(gap.sampleCount, 0)
         self.assertIsNone(gap.hitRate)
 
+    def test_mixed_archive_and_retrospective_samples_have_separate_statistics(self):
+        first = [bar(1, 100), bar(2, 105), bar(3, 110), bar(5, 120)]
+        latest = overview(A, [*first, bar(8, 90), bar(9, 99), bar(10, 95)])
+        result = backtest_direction(latest, 1, 2, archives=[(utc(5, 21), overview(A, first))])
+        self.assertEqual([(row.signalDate, row.retrospective) for row in result.samples], [(july(3), True), (july(5), False)])
+        self.assertEqual((result.pointInTime.sampleCount, result.pointInTime.hitRate, result.pointInTime.meanDirectionalReturnRatio),
+                         (1, 1, 0.10))
+        self.assertEqual((result.retrospective.sampleCount, result.retrospective.hitRate, result.retrospective.meanDirectionalReturnRatio),
+                         (1, 0, -0.25))
+
 
 class PortfolioAnalysisTest(TestCase):
     def test_valuation_contribution_and_stress_observe_currency_and_interval(self):
@@ -200,7 +228,7 @@ class PortfolioAnalysisTest(TestCase):
             BTC: overview(BTC, [bar(7, 90), bar(8, 100)], source="coinbase"),
             ETH: overview(ETH, [bar(7, 50), bar(8, 60)], source="okx"),
             demo_id: overview(demo_id, [bar(5, 100), bar(8, 110)], source="demo"),
-        }, overview(INDEX, [bar(5, 200), bar(8, 210)]))
+        }, overview(INDEX, [bar(5, 200), bar(8, 210)]), now=utc(9, 1))
         tech, bank, _, _, demo, missing = result.positions
         self.assertEqual((result.missingPositionCount, result.demoPositionCount, result.leveragedPositionCount), (1, 1, 1))
         self.assertEqual((demo.status, missing.status, missing.missingReason), ("demo", "missing", "overview_missing"))
@@ -236,6 +264,7 @@ class PortfolioAnalysisTest(TestCase):
                 stale: overview(stale, [bar(5, 100), bar(8, 110), bar(9, 1e300)]),
                 invalid: overview(invalid, [bar(8, 110, low=111)]),
             },
+            now=utc(9, 1),
         )
         self.assertEqual([row.status for row in result.positions], ["fresh", "stale", "missing"])
         self.assertEqual([row.day for row in result.positions], [None, None, None])
@@ -253,7 +282,7 @@ class PortfolioAnalysisTest(TestCase):
         benchmark = overview(INDEX, [bar(3, 1000), bar(5, 1100), bar(8, 1210), bar(9, 1331)])
         result = analyze_portfolio(
             [PortfolioPosition(instrumentId=key, quantity=1) for key in (A, B, BTC)],
-            {A: asset, B: gapped, BTC: crypto}, benchmark,
+            {A: asset, B: gapped, BTC: crypto}, benchmark, now=utc(10, 1),
         )
         matching = {frozenset((row.instrumentId, row.otherInstrumentId)): row for row in result.correlations}
         pair = matching[frozenset((A, B))]

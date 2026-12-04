@@ -19,6 +19,10 @@ from icalendar import Calendar
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, HttpUrl, StringConstraints, field_validator
 
 from .models import SourceMeta, UtcDatetime
+from .research_materials import (
+    MaterialExcerpt, MaterialHTML, NoDoctype, ResearchMaterial, earnings_exhibit, earnings_outlook,
+    filing_financials, memory_excerpts, prepared_remarks, remarks_pdf_url,
+)
 
 
 class MacroPoint(BaseModel):
@@ -44,6 +48,7 @@ class SourceDocument(BaseModel):
     kind: Literal["official", "report", "rumor"]
     source: str
     instruments: list[str] = Field(default_factory=list)
+    material: ResearchMaterial | None = None
 
 
 class CalendarRelease(BaseModel):
@@ -56,12 +61,19 @@ class CalendarRelease(BaseModel):
     instruments: list[str] = Field(default_factory=list)
 
 
-class FundamentalFact(BaseModel):
+class FilingReference(BaseModel):
     field: str
-    title: str
     start: date | None
     end: date
     filed: date
+    cik: str
+    accession: str
+    form: Literal["10-K", "10-Q", "10-K/A", "10-Q/A"]
+    conceptUrl: HttpUrl
+
+
+class FundamentalFact(FilingReference):
+    title: str
     value: FiniteFloat
     unit: str
     url: HttpUrl
@@ -85,7 +97,11 @@ _FRED_SERIES = {
 }
 _CALENDAR_SOURCE = "fred:release-dates"
 _DEFAULT_CIKS = {"XNAS:AAPL": "320193", "XNAS:MU": "723125"}
-_SEC_FORMS = {"10-K", "10-Q", "8-K"}
+_SEC_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A", "8-K", "8-K/A"}
+_MU_CIK = "0000723125"
+_MU_IR = re.compile(r"/news/press-release/\d{4}/[A-Za-z0-9-]+/default\.aspx")
+_MU_IR_TOPIC = re.compile(r"\b(memory|storage|capacity|production|fab|packaging|hbm\w*|dram|nand|ddr\w*|results for|reports? record|supply|customer\w*)\b", re.I)
+_MU_RESULTS = "https://investors.micron.com/financials/quarterly-results/default.aspx"
 _SEC_FACT_FIELDS = {
     "RevenueFromContractWithCustomerExcludingAssessedTax": "营业收入",
     "NetIncomeLoss": "净利润",
@@ -93,8 +109,10 @@ _SEC_FACT_FIELDS = {
     "PaymentsToAcquirePropertyPlantAndEquipment": "购置固定资产支出",
 }
 _ATOM = "{http://www.w3.org/2005/Atom}"
+_RSS_CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
 _MAX_CONFIG_CHARS = 16_384
 _MAX_RESPONSE_BYTES = 1_048_576
+_MAX_FILING_BYTES = 4 * _MAX_RESPONSE_BYTES
 _MAX_MACRO_POINTS = 400
 _MAX_RELEASES = 200
 _MAX_SEC_COMPANIES = 6
@@ -228,6 +246,7 @@ def _client() -> httpx.Client:
 def _fetch[T](
     client: httpx.Client, url: str, parse: Callable[[bytes], T], *,
     params: dict[str, str] | None = None, headers: dict[str, str] | None = None,
+    max_bytes: int = _MAX_RESPONSE_BYTES,
 ) -> T | None:
     try:
         deadline = monotonic() + _RESPONSE_DEADLINE
@@ -235,11 +254,11 @@ def _fetch[T](
             response.raise_for_status()
             if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                 return None
-            if int(response.headers.get("Content-Length", "0")) > _MAX_RESPONSE_BYTES:
+            if int(response.headers.get("Content-Length", "0")) > max_bytes:
                 return None
             content = bytearray()
             for chunk in response.iter_bytes():
-                if len(content) + len(chunk) > _MAX_RESPONSE_BYTES or monotonic() > deadline:
+                if len(content) + len(chunk) > max_bytes or monotonic() > deadline:
                     return None
                 content.extend(chunk)
         return parse(bytes(content))
@@ -343,8 +362,10 @@ def _sec_documents(body: bytes, cik: str, instruments: list[str], now: datetime)
     forms, accessions, timestamps = (recent.get(key) for key in ("form", "accessionNumber", "acceptanceDateTime"))
     if not all(isinstance(column, list) for column in (forms, accessions, timestamps)):
         raise ValueError("Missing SEC filing columns")
-    primary = recent.get("primaryDocument")
-    primary = primary if isinstance(primary, list) else []
+    primary, dates, filed_dates, items = (recent.get(key) for key in ("primaryDocument", "reportDate", "filingDate", "items"))
+
+    def at(column, index):
+        return column[index] if isinstance(column, list) and index < len(column) else None
     publisher = _short_text(payload.get("name"), 120) or "SEC EDGAR"
     source = f"sec:{cik}"
     archive = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}"
@@ -357,20 +378,47 @@ def _sec_documents(body: bytes, cik: str, instruments: list[str], now: datetime)
         published = _published_at(timestamp)
         if published is None or published > now:
             continue
-        filename = primary[index] if index < len(primary) else None
+        filename = at(primary, index)
         if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}", filename):
             filename = f"{accession}-index.html"
+        report_date = _iso_date(at(dates, index))
+        title = f"{publisher} {report_date} {form}" if report_date else f"{publisher} {form}"
+        if form in ("8-K", "8-K/A") and "2.02" in str(at(items, index)).split(","):
+            title += " 业绩公告"
+        material = ResearchMaterial(accession=accession, form=form, filed=_iso_date(at(filed_dates, index)), reportDate=report_date)
         documents.append(SourceDocument(
-            id=f"{source}:{accession}", title=f"{publisher} {form}", publisher=publisher,
+            id=f"{source}:{accession}", title=title, publisher=publisher, material=material,
             url=HttpUrl(f"{archive}/{accession.replace('-', '')}/{filename}"), publishedAt=published,
             kind="official", source=source, instruments=instruments,
         ))
     return _newest_documents(documents)
 
 
-class _FeedTreeBuilder(ET.TreeBuilder):
-    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
-        raise ValueError("Feed contains a DTD")
+def _collect_mu_sec(client: httpx.Client, documents: list[SourceDocument], headers: dict[str, str]) -> None:
+    report = next((doc for doc in documents if (meta := doc.material) and meta.reportDate is not None
+                   and meta.form in ("10-Q", "10-K", "10-Q/A", "10-K/A") and not str(doc.url).endswith("-index.html")), None)
+    if report is not None:
+        url = str(report.url)
+        material = report.material
+        if material is not None and material.reportDate is not None:
+            financials = _fetch(client, url, lambda body: filing_financials(body, url, material.reportDate,
+                                annual=material.form in ("10-K", "10-K/A")), headers=headers, max_bytes=_MAX_FILING_BYTES)
+            if financials:
+                material.financials = financials
+
+    release = next((doc for doc in documents if doc.title.endswith(" 业绩公告")), None)
+    if release is not None and release.material is not None:
+        directory = str(release.url).rsplit("/", 1)[0]
+        index = f"{directory}/{release.material.accession}-index.htm"
+        exhibit = _fetch(client, index, lambda body: earnings_exhibit(body, directory), headers=headers)
+        if exhibit:
+            result = _fetch(client, exhibit, lambda body: earnings_outlook(body, exhibit), headers=headers)
+            if result:
+                release.material.outlook, release.material.excerpts = result
+                if result[0] is not None and (quarter := result[0].comparisonPeriod):
+                    pdf = _fetch(client, _MU_RESULTS, lambda body: remarks_pdf_url(body, quarter))
+                    if pdf and (reasons := _fetch(client, pdf, lambda body: prepared_remarks(body, pdf))):
+                        release.material.excerpts.extend(reasons)
 
 
 def _atom_link(entry: ET.Element) -> str | None:
@@ -382,28 +430,67 @@ def _atom_link(entry: ET.Element) -> str | None:
     return None
 
 
+def _feed_material(entry: ET.Element, feed: _Feed, *, atom: bool) -> ResearchMaterial | None:
+    tags = (f"{_ATOM}content", f"{_ATOM}summary") if atom else (_RSS_CONTENT, "description")
+    excerpts = []
+    for tag in tags:
+        element = entry.find(tag)
+        if element is None or element.get("src"):
+            continue
+        html = ET.tostring(element, encoding="unicode", method="html") if len(element) else element.text or ""
+        lines = MaterialHTML(html).lines()
+        if lines:
+            excerpts.append(MaterialExcerpt(label="订阅摘录", text=" ".join(lines)[:850]))
+            if feed.nature == "official" and "XNAS:MU" in feed.instruments:
+                excerpts.extend(memory_excerpts(lines))
+            break
+    source = entry.find(f"{_ATOM}source" if atom else "source")
+    name, url = None, None
+    if source is not None:
+        name = _short_text(source.findtext(f"{_ATOM}title") if atom else source.text, 120) or None
+        link = _atom_link(source) if atom else source.get("url")
+        if link:
+            try:
+                url = _source_url(link, original=True)
+            except ValueError:
+                pass
+    if not (excerpts or name or url) and feed.nature == "official":
+        return None
+    return ResearchMaterial(excerpts=excerpts, reportedFrom=name, reportedFromUrl=url)
+
+
+def _collect_mu_ir(client: httpx.Client, documents: list[SourceDocument]) -> None:
+    relevant = (document for document in documents if document.kind == "official" and "XNAS:MU" in document.instruments
+                and document.url.host == "investors.micron.com" and document.url.port in (80, 443, None)
+                and _MU_IR.fullmatch(document.url.path or "") and _MU_IR_TOPIC.search(document.title))
+    for document in islice(relevant, 4):
+        url = f"https://investors.micron.com{document.url.path}"
+        excerpts = _fetch(client, url, lambda body: memory_excerpts(MaterialHTML(body.decode("utf-8", errors="replace"),
+                                                                                 body_class="evergreen-news-body").lines()))
+        if excerpts:
+            material = document.material or ResearchMaterial()
+            material.excerpts = [*material.excerpts[:1], *(item.model_copy(update={"url": HttpUrl(url)}) for item in excerpts)]
+            document.material = material
+
+
 def _feed_documents(body: bytes, feed: _Feed, source: str, now: datetime) -> list[SourceDocument]:
     try:
-        root = ET.fromstring(body, parser=ET.XMLParser(target=_FeedTreeBuilder()))
+        root = ET.fromstring(body, parser=ET.XMLParser(target=NoDoctype()))
     except LookupError:
         raise ValueError("Unsupported feed encoding") from None
     if root.tag == "rss" and (channel := root.find("channel")) is not None:
-        entries = (
-            (item.findtext("title"), item.findtext("link"), item.findtext("pubDate"), True)
-            for item in channel.iterfind("item")
-        )
+        entries, atom = channel.iterfind("item"), False
     elif root.tag == f"{_ATOM}feed":
-        entries = (
-            (entry.findtext(f"{_ATOM}title"), _atom_link(entry), entry.findtext(f"{_ATOM}published"), False)
-            for entry in root.iterfind(f"{_ATOM}entry")
-        )
+        entries, atom = root.iterfind(f"{_ATOM}entry"), True
     else:
         raise ValueError("Unsupported feed format")
 
     documents = []
-    for raw_title, raw_link, timestamp, rfc2822 in islice(entries, _MAX_FEED_ENTRIES):
-        title = _short_text(raw_title)
-        published = _published_at(timestamp, rfc2822=rfc2822)
+    for entry in islice(entries, _MAX_FEED_ENTRIES):
+        title = _short_text(entry.findtext(f"{_ATOM}title" if atom else "title"))
+        raw_link = _atom_link(entry) if atom else entry.findtext("link")
+        timestamp = entry.findtext(f"{_ATOM}published" if atom else "pubDate")
+        published = _published_at(timestamp, rfc2822=not atom)
         if not title or published is None or published > now:
             continue
         try:
@@ -414,8 +501,13 @@ def _feed_documents(body: bytes, feed: _Feed, source: str, now: datetime) -> lis
         documents.append(SourceDocument(
             id=f"rss:{digest}", title=title, publisher=feed.name, url=url, publishedAt=published,
             kind=feed.nature, source=source, instruments=feed.instruments,
+            material=_feed_material(entry, feed, atom=atom),
         ))
     return _newest_documents(documents)
+
+
+def _sec_concept_url(field: str, cik: str) -> str:
+    return f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{field}.json"
 
 
 def _fundamentals(body: bytes, field: str, cik: str, cutoff: date) -> list[FundamentalFact]:
@@ -426,21 +518,26 @@ def _fundamentals(body: bytes, field: str, cik: str, cutoff: date) -> list[Funda
     rows = units.get("USD", [])
     if not isinstance(rows, list):
         return []
+    concept_url = _sec_concept_url(field, cik)
     for item in rows[:20_000]:
-        if not isinstance(item, dict) or item.get("form") not in ("10-K", "10-Q", "10-K/A", "10-Q/A"):
+        if not isinstance(item, dict) or (form := item.get("form")) not in ("10-K", "10-Q", "10-K/A", "10-Q/A"):
             continue
         start, end, filed = (_iso_date(item.get(key)) for key in ("start", "end", "filed"))
         accession = item.get("accn")
         if (end is None or filed is None or not end <= filed <= cutoff or not isinstance(accession, str)
                 or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession)):
             continue
+        if item.get("start") is not None and (start is None or start > end):
+            continue
         pair = start, end
         if pair in reported and reported[pair].filed >= filed:
             continue
         try:
             url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{accession}-index.htm"
-            reported[pair] = FundamentalFact(field=field, title=_SEC_FACT_FIELDS[field], start=start, end=end, filed=filed,
-                                             value=item.get("val"), unit="USD", url=url)
+            reported[pair] = FundamentalFact(
+                field=field, title=_SEC_FACT_FIELDS[field], start=start, end=end, filed=filed,
+                cik=cik, accession=accession, form=form, conceptUrl=concept_url, value=item.get("val"), unit="USD", url=url,
+            )
         except ValueError:
             continue
     return sorted(reported.values(), key=lambda item: (item.end, item.filed), reverse=True)[:4]
@@ -530,7 +627,7 @@ class ResearchSources:
         facts = []
         with _client() as client:
             for field in _SEC_FACT_FIELDS:
-                url = f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{field}.json"
+                url = _sec_concept_url(field, cik)
                 rows = _fetch(client, url, lambda body: _fundamentals(body, field, cik, as_of),
                               headers={"User-Agent": self._sec_user_agent})
                 if rows:
@@ -568,14 +665,19 @@ class ResearchSources:
             if self._fred_key:
                 self._collect_fred(client, batch, now.astimezone(_FRED_TIMEZONE).date())
             for cik, instruments in self._companies.items():
+                sec_headers = {"User-Agent": self._sec_user_agent}
                 documents = _fetch(
                     client, f"https://data.sec.gov/submissions/CIK{cik}.json",
                     lambda body: _sec_documents(body, cik, instruments, now),
-                    headers={"User-Agent": self._sec_user_agent},
+                    headers=sec_headers,
                 )
+                if cik == _MU_CIK and documents:
+                    _collect_mu_sec(client, documents, sec_headers)
                 _record_documents(batch, f"sec:{cik}", documents)
             for source, feed in self._feeds:
                 documents = _fetch(client, str(feed.url), lambda body: _feed_documents(body, feed, source, now))
+                if documents:
+                    _collect_mu_ir(client, documents)
                 _record_documents(batch, source, documents)
             for source, feed in self._calendars:
                 releases = _fetch(client, str(feed.url), lambda body: _ics_releases(body, feed, source, now))

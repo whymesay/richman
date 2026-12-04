@@ -1,13 +1,25 @@
-import type { LoaderFunctionArgs } from 'react-router';
+import { redirect } from 'react-router';
+import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { loadInstruments } from '../stocks/api';
-import type { FinancialEvent, Lab, MacroData, Monitor, Portfolio, Report, ReportSummary, Run, Settings, Thesis } from './contract';
+import type {
+  Claim, CounterEvidenceDecision, Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio,
+  PredictionRecord, Report, ReportClaimRef, ReportSummary, ResearchStatus, Run, Settings, Thesis, WorkspaceResult,
+} from './contract';
+import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
 export const researchApi = '/api/v1/research';
+export type ResearchReadOptions = Pick<RequestInit, 'signal' | 'cache'>;
 
-export async function readResearch<T>(path: string, request?: Request): Promise<T> {
-  const response = await fetch(`${researchApi}${path}`, { signal: request?.signal, headers: { Accept: 'application/json' } });
+async function fetchResearch(path: string, options?: ResearchReadOptions) {
+  const response = await fetch(`${researchApi}${path}`, {
+    signal: options?.signal, cache: options?.cache, headers: { Accept: 'application/json' },
+  });
   if (!response.ok) throw new Response(null, { status: response.status });
-  return response.json();
+  return response;
+}
+
+export async function readResearch<T>(path: string, options?: ResearchReadOptions): Promise<T> {
+  return (await fetchResearch(path, options)).json();
 }
 
 export async function writeResearch<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
@@ -23,53 +35,168 @@ export async function writeResearch<T>(path: string, body?: unknown, method = 'P
 }
 
 export const loadSettings = ({ request }: LoaderFunctionArgs) => readResearch<Settings>('/settings', request);
-export const loadHistory = ({ request }: LoaderFunctionArgs) => readResearch<ReportSummary[]>('/history', request);
-export const loadReport = ({ params, request }: LoaderFunctionArgs) => readResearch<Report>(`/history/${encodeURIComponent(params.reportId ?? '')}`, request);
+export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
+  const [settings, instruments] = await Promise.all([loadSettings(args), loadInstruments(args)]);
+  return { settings, instruments };
+}
+export const workspacePath = '/workspace';
+export const loadWorkspace = ({ params, request }: LoaderFunctionArgs) => params.answerId
+  ? readResearch<WorkspaceResult>(`${workspacePath}/${encodeURIComponent(params.answerId)}`, request)
+  : null;
+
+export async function submitWorkspace({ request }: ActionFunctionArgs) {
+  const question = (await request.formData()).get('question');
+  try {
+    const answer = await writeResearch<WorkspaceResult>(workspacePath, { question });
+    return redirect(`${workspacePath}/${encodeURIComponent(answer.id)}`);
+  } catch (error) {
+    return { problem: error instanceof Error && error.message === 'invalid_workspace_date_range'
+      ? '请输入有效的财报首发日期区间，开始日期需早于或等于结束日期。' : '问答生成或保存失败，请重试。' };
+  }
+}
+
+async function loadArchive<T>(path: '/history' | '/events', args: LoaderFunctionArgs) {
+  const query = new URL(args.request.url).searchParams;
+  const search = new URLSearchParams([...query].filter(([, value]) => value !== ''));
+  const [response, instruments, theses, monitors] = await Promise.all([
+    fetchResearch(`${path}?${search}`, args.request), loadInstruments(args),
+    readResearch<Thesis[]>('/theses', args.request), readResearch<Monitor[]>('/monitors', args.request),
+  ]);
+  const items: T[] = await response.json();
+  return { items, instruments, theses, monitors, previousCursor: response.headers.get('Previous-Cursor'),
+    nextCursor: response.headers.get('Next-Cursor') };
+}
+
+export const loadHistory = (args: LoaderFunctionArgs) => loadArchive<ReportSummary>('/history', args);
+const readReport = (id: string, request: Request) => readResearch<Report>(reportPath(id), request);
+export const loadReport = ({ params, request }: LoaderFunctionArgs) => readReport(params.reportId ?? '', request);
+export async function loadEvidence({ params, request }: LoaderFunctionArgs) {
+  const reportId = new URL(request.url).searchParams.get('reportId');
+  const query = reportId === null ? '' : `?reportId=${encodeURIComponent(reportId)}`;
+  const item = await readResearch<Evidence>(`/evidence/${encodeURIComponent(params.id ?? '')}${query}`, request);
+  return { item, reportId };
+}
+
+export interface ClaimSource { reference: ReportClaimRef; report: Report; claim: Claim }
+
+function archivedItem<T>(item: T | undefined): T {
+  if (!item) throw new Response(null, { status: 404 });
+  return item;
+}
+
+function archiveIndex(value: string | null) {
+  return value !== null && /^\d{1,2}$/.test(value) ? Number(value) : -1;
+}
+
+async function readClaimSource(reference: ReportClaimRef, request: Request): Promise<ClaimSource> {
+  const report = await readReport(reference.reportId, request);
+  const claim = archivedItem(report.reading[reference.section][reference.claimIndex]);
+  return { reference, report, claim };
+}
+
+function loadClaimDraft(request: Request) {
+  const query = new URL(request.url).searchParams;
+  const reportId = query.get('reportId');
+  const section = query.get('section');
+  if (!reportId) return null;
+  if (section !== 'summary' && section !== 'nextChecks') throw new Response(null, { status: 404 });
+  return readClaimSource({ reportId, section, claimIndex: archiveIndex(query.get('claim')) }, request);
+}
+
+async function loadEventDraft(request: Request, eventId: string, reportId: string | null) {
+  const event = reportId
+    ? archivedItem((await readReport(reportId, request)).events.find((item) => item.id === eventId))
+    : await readResearch<FinancialEvent>(`/events/${encodeURIComponent(eventId)}`, request);
+  return { event, reportId: reportId ?? undefined };
+}
+
+async function loadCounterEvidenceDraft(request: Request, query: URLSearchParams, thesisId: string | null) {
+  const reportId = query.get('reportId');
+  const disposition = query.get('disposition');
+  if (!reportId || !thesisId || (disposition !== 'confirmed' && disposition !== 'dismissed' && disposition !== 'deferred')) {
+    throw new Response(null, { status: 404 });
+  }
+  const hypothesisIndex = archiveIndex(query.get('hypothesis'));
+  const matchIndex = archiveIndex(query.get('match'));
+  const report = await readReport(reportId, request);
+  const review = report.theses.find((item) => item.thesisId === thesisId);
+  const hypothesis = archivedItem(review?.hypothesisReviews.find((item) => item.hypothesisIndex === hypothesisIndex));
+  const match = archivedItem(hypothesis.invalidationMatches[matchIndex]);
+  const decision: CounterEvidenceDecision = { source: { reportId, hypothesisIndex, matchIndex }, disposition };
+  return { decision, report, hypothesis, match, label: dispositionLabel[disposition] };
+}
 export async function loadMacro(args: LoaderFunctionArgs) {
   const [source, settings] = await Promise.all([
     readResearch<MacroData>('/macro', args.request), loadSettings(args).catch(() => null),
   ]);
   return { source, settings };
 }
-export const loadRadar = ({ request }: LoaderFunctionArgs) => readResearch<Report | null>('/overview', request);
+function periodQuery(period: Period | null) {
+  return period ? `?period=${encodeURIComponent(period)}` : '';
+}
 
-export async function loadOverview({ request }: LoaderFunctionArgs) {
-  const period = new URL(request.url).searchParams.get('period');
-  const [report, settings] = await Promise.all([
-    readResearch<Report | null>(period ? `/overview?period=${encodeURIComponent(period)}` : '/overview', request),
-    readResearch<Settings>('/settings', request),
-  ]);
+export const readOverview = (period: Period | null, options?: ResearchReadOptions) =>
+  readResearch<Report | null>(`/overview${periodQuery(period)}`, options);
+export const readResearchStatus = (period: Period | null, options: ResearchReadOptions) =>
+  readResearch<ResearchStatus>(`/status${periodQuery(period)}`, options);
+
+export async function loadRadar({ request }: LoaderFunctionArgs) {
+  return { report: await readOverview(null, request) };
+}
+
+export async function loadOverview(args: LoaderFunctionArgs) {
+  const period = new URL(args.request.url).searchParams.get('period') as Period | null;
+  const [report, settings] = await Promise.all([readOverview(period, args.request), loadSettings(args)]);
   return { report, settings };
 }
 
-export async function loadEvents(args: LoaderFunctionArgs) {
-  const query = new URL(args.request.url).searchParams;
-  const search = new URLSearchParams([...query].filter(([, value]) => value !== ''));
-  const [events, instruments] = await Promise.all([readResearch<FinancialEvent[]>(`/events?${search}`, args.request), loadInstruments(args)]);
-  return { events, instruments };
-}
+export const loadEvents = (args: LoaderFunctionArgs) => loadArchive<FinancialEvent>('/events', args);
 
 export async function loadTheses(args: LoaderFunctionArgs) {
-  const id = new URL(args.request.url).searchParams.get('id');
-  const [theses, instruments, latest, events] = await Promise.all([
-    readResearch<Thesis[]>('/theses', args.request), loadInstruments(args), loadRadar(args), readResearch<FinancialEvent[]>('/events', args.request),
+  const { request } = args;
+  const query = new URL(request.url).searchParams;
+  const id = query.get('id');
+  const eventId = query.get('event');
+  const [theses, instruments, latest, events, eventDraft, counterDraft] = await Promise.all([
+    readResearch<Thesis[]>('/theses', request), loadInstruments(args), readOverview(null, request),
+    readResearch<FinancialEvent[]>('/events', request),
+    eventId ? loadEventDraft(request, eventId, query.get('reportId')) : null,
+    query.has('disposition') ? loadCounterEvidenceDraft(request, query, id) : null,
   ]);
-  const selected = id ? theses.find((thesis) => thesis.id === id) : undefined;
-  const revisions = selected ? await readResearch<Thesis[]>(`/theses/${selected.id}/history`, args.request) : [];
-  return { theses, instruments, latest, selected, revisions, events };
+  const selected = theses.find((thesis) => thesis.id === id);
+  if (id && (eventDraft || counterDraft) && !selected) throw new Response(null, { status: 404 });
+  const revisions = selected ? await readResearch<Thesis[]>(`/theses/${encodeURIComponent(selected.id)}/history`, request) : [];
+  return { theses, instruments, latest, selected, revisions, events, eventDraft, counterDraft };
+}
+
+export async function readTasks(options: ResearchReadOptions) {
+  const [monitors, runs] = await Promise.all([
+    readResearch<Monitor[]>('/monitors', options), readResearch<Run[]>('/runs', options),
+  ]);
+  return { monitors, runs };
 }
 
 export async function loadMonitors(args: LoaderFunctionArgs) {
-  const [monitors, runs, instruments, theses, settings] = await Promise.all([
-    readResearch<Monitor[]>('/monitors', args.request), readResearch<Run[]>('/runs', args.request), loadInstruments(args),
-    readResearch<Thesis[]>('/theses', args.request), loadSettings(args),
+  const [tasks, instruments, theses, settings, source] = await Promise.all([
+    readTasks(args.request), loadInstruments(args), readResearch<Thesis[]>('/theses', args.request), loadSettings(args),
+    loadClaimDraft(args.request),
   ]);
-  return { monitors, runs, instruments, theses, settings };
+  return { tasks, instruments, theses, settings, source };
 }
 
 export async function loadLab(args: LoaderFunctionArgs) {
-  const [lab, instruments, latest] = await Promise.all([readResearch<Lab>('/lab', args.request), loadInstruments(args), loadRadar(args)]);
-  return { lab, instruments, latest };
+  const [lab, instruments, latest, source] = await Promise.all([
+    readResearch<Lab>('/lab', args.request), loadInstruments(args), readOverview(null, args.request), loadClaimDraft(args.request),
+  ]);
+  return { lab, instruments, latest, source };
+}
+
+export async function loadPrediction({ params, request }: LoaderFunctionArgs) {
+  const record = await readResearch<PredictionRecord>(predictionPath(params.predictionId ?? ''), request);
+  const { sourceClaim, evidenceReportId } = record.prediction;
+  const source = sourceClaim ? await readClaimSource(sourceClaim, request) : null;
+  const report = source?.report ?? (evidenceReportId ? await readReport(evidenceReportId, request) : null);
+  return { record, source, evidence: report?.evidence ?? [] };
 }
 
 export async function loadPortfolio(args: LoaderFunctionArgs) {

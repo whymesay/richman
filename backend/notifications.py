@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from apprise import Apprise, AppriseResultStatus
 
+from .research_materials import FinancialMetric
 from .research_models import ResearchReport, Signal
 
 
@@ -55,21 +56,55 @@ def research_report_base_url() -> str:
     raise ValueError("Invalid RICHMAN_RESEARCH_APP_URL")
 
 
+def _financial_change(metric: FinancialMetric) -> str:
+    unit = "%" if metric.unit == "%" else f" {metric.unit}"
+    current = f"本期 {metric.value:,.2f}{unit}"
+    if metric.previousValue is None:
+        return f"{metric.label}（{current}，缺少对照值）"
+    direction = metric.direction_statement() or f"{metric.label}持平"
+    return f"{direction}（{current}，对照 {metric.previousValue:,.2f}{unit}）"
+
+
 def research_notification_body(report: ResearchReport, signal: Signal, thesis_id: str | None, base_url: str) -> str:
     refs = set(signal.evidenceIds)
+    events = [event for event in report.events if any(item.id in refs for item in event.evidence)]
     topics = dict.fromkeys([
         *(review.title for review in report.theses if review.thesisId == thesis_id or not refs.isdisjoint(review.evidenceIds)),
-        *(topic for event in report.events if any(item.id in refs for item in event.evidence) for topic in event.topics),
+        *(topic for event in events for topic in event.topics),
     ])
     if signal.kind == "probability" and signal.instruments:
         current = next((item for item in report.evidence if item.id == signal.evidenceIds[0]), None)
         association = current.polymarket.association if current and current.polymarket else None
         if association and association.topic:
             topics[association.topic] = None
-    assets = "、".join(signal.instruments) or "未确认"
+    instruments = signal.instruments
+    detail = signal.detail
+    affected = ""
+    if signal.kind in ("event", "thesis"):
+        cited = [item for item in report.evidence if item.id in refs]
+        if not instruments:
+            instruments = list(dict.fromkeys(asset for item in cited for asset in item.instruments))
+        if not instruments:
+            instruments = list(dict.fromkeys(asset for event in events for asset in event.instruments))
+        changes = dict.fromkeys(_financial_change(metric) for item in cited if item.material
+                                for metric in item.material.financials)
+        if changes:
+            detail = "。".join([*changes, detail])
+
+        hypotheses = {}
+        for review in report.theses:
+            for hypothesis in review.hypothesisReviews:
+                if any(not refs.isdisjoint(match.evidenceIds) for match in hypothesis.invalidationMatches):
+                    hypotheses[f"「{hypothesis.text}」的挑战线索"] = None
+                if not refs.isdisjoint(hypothesis.supportEvidenceIds):
+                    hypotheses[f"「{hypothesis.text}」的支持线索"] = None
+        if hypotheses:
+            affected = f"受影响的假设 · {'、'.join(hypotheses)}\n"
+
+    assets = "、".join(instruments) or "未确认"
     themes = "、".join(topics) or "暂无明确关联"
-    return (f"Richman · {signal.title}\n标的 · {assets}\n变化与关注理由 · {signal.detail}\n"
-            f"相关主题 · {themes}\n报告 · {base_url}/history/{report.id}")
+    return (f"Richman · {signal.title}\n标的 · {assets}\n变化与关注理由 · {detail}\n"
+            f"{affected}相关主题 · {themes}\n报告 · {base_url}/history/{report.id}")
 
 
 async def send_research_notification(notifier: Apprise, body: str) -> bool:

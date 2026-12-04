@@ -317,7 +317,7 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
       {loadedOutcomes?.length === 0 && <p className="research-muted" role="status">合约结果暂无法刷新，表单保留已保存的结果。</p>}
       {tracking && <label className="research-field"><span>变动比较方式</span><select value={mode} onChange={(event) => setMode(event.target.value as keyof typeof probabilityModeLabel)}>
         {Object.entries(probabilityModeLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
-      {tracking && mode === 'rolling_hour' && <p className="research-muted">与最近一小时内最早的合格报价比较。检查间隔为 15 至 60 分钟。</p>}
+      {tracking && mode === 'rolling_hour' && <p className="research-muted">与最近一小时内最早的合格报价比较。可填写 15 至 60 分钟，后端按不超过 30 分钟的间隔安排采样。</p>}
     </fieldset>}
     {tracking && <fieldset className="research-fieldset"><legend>关注标的</legend>
       <div className="research-actions">

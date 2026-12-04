@@ -16,6 +16,7 @@ from backend.crypto import CryptoMarketProvider, CryptoSource
 from backend.polymarket import PredictionMarkets, get_prediction_markets
 from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket, UpstreamUnavailable
 from backend.research_analysis import BTC_ID
+from backend.research_models import MonitorDraft, PolymarketTracking
 from backend.research_store import ResearchStore
 
 
@@ -32,15 +33,16 @@ class BtcPriceBook(DemoPolymarket):
     offline = False
     market_requests = 0
 
-    def __init__(self, clock):
+    def __init__(self, clock, *, end=END):
         self.clock = clock
+        self.end = end
 
     async def markets(self, condition_id=None):
         self.market_requests += 1
         if self.offline:
             raise UpstreamUnavailable
         row, = await super().markets(condition_id)
-        return [{**row, "question": "Will BTC/USD reach 100 at expiry?", "description": RULES, "endDate": END.isoformat()}]
+        return [{**row, "question": "Will BTC/USD reach 100 at expiry?", "description": RULES, "endDate": self.end.isoformat()}]
 
     async def book(self, condition_id, asset_id):
         return Book(self.midpoint - Decimal("0.02"), self.midpoint + Decimal("0.02"),
@@ -190,3 +192,73 @@ class TrackingLifecycleTest(TestCase):
             self.assertEqual((state["enabled"], state["nextRetryAt"]), (False, None))
             self.assertEqual(sent.call_count, 2)
             self.assertEqual(len(client.get(f"{ROOT}/history", params={"task": rolling}).raise_for_status().json()), 2)
+
+    def test_hourly_rolling_monitor_keeps_a_baseline_with_scheduler_jitter(self):
+        self.enterContext(patch.dict("os.environ", {
+            "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_RESEARCH_NOTIFICATION_URLS": "json://127.0.0.1/tracking-qa",
+        }, clear=True))
+        self.enterContext(patch.object(logging.getLogger("apprise"), "disabled"))
+        sent = self.enterContext(patch("backend.research.send_research_notification", return_value=True))
+        now = BASELINE
+        quote_delay = timedelta(seconds=7)
+        end = BASELINE + timedelta(hours=6)
+        source = BtcPriceBook(lambda: now - quote_delay, end=end)
+        markets = PredictionMarkets(source, now=lambda: now, elapsed=lambda: now.timestamp())
+        database = Path(self.enterContext(TemporaryDirectory())) / "hourly.sqlite3"
+        monitor = ResearchStore(database).save_monitor(MonitorDraft(
+            name="每小时滚动观察", trigger="probability", conditionId=DEMO_OPEN, intervalMinutes=60, notify=True,
+            polymarketTracking=PolymarketTracking(mode="rolling_hour", marketEndUtc=end),
+        ), BASELINE)
+        app = create_app(research_store=ResearchStore(database))
+        engine = app.state.research
+        engine.now = lambda: now
+        engine.assets = []
+
+        with TestClient(app) as client:
+            def tick(minutes, midpoint, *, seconds=0):
+                nonlocal now
+                now = BASELINE + timedelta(minutes=minutes, seconds=seconds)
+                source.midpoint = Decimal(midpoint)
+                client.portal.call(engine._run_due_monitors, markets)
+                client.portal.call(engine.deliver_notifications)
+                return client.get(f"{ROOT}/runs").raise_for_status().json()[0]
+
+            def check_alert(count, delta, previous_at):
+                reports = client.get(f"{ROOT}/history", params={"task": monitor.id}).raise_for_status().json()
+                self.assertEqual(len(reports), count)
+                self.assertEqual(sent.await_count, count)
+                report_id = reports[0]["id"]
+                report = client.get(f"{ROOT}/history/{report_id}").raise_for_status().json()
+                change, = report["changes"]
+                self.assertEqual(change["delta"], delta)
+                for ref, stamp in ((change["previousEvidenceId"], previous_at), (change["evidenceId"], now)):
+                    item = client.get(f"{ROOT}/evidence/{ref}", params={"reportId": report_id}).raise_for_status().json()
+                    self.assertEqual(datetime.fromisoformat(item["observedAt"]), stamp - quote_delay)
+
+            self.assertEqual(tick(0, "0.50")["reason"], "probability_baseline_initialized")
+            tick(30, "0.50")
+            tick(60, "0.62")
+            check_alert(1, 12, BASELINE)
+
+            same_direction = tick(90, "0.62")
+            tick(120, "0.47", seconds=1)
+            check_alert(2, -15, BASELINE + timedelta(minutes=90))
+            self.assertEqual(same_direction["reason"], "probability_window_already_alerted")
+            tick(150, "0.47", seconds=1)
+            tick(180, "0.64", seconds=2)
+            check_alert(3, 17, BASELINE + timedelta(minutes=150, seconds=1))
+
+            source.offline = True
+            for attempt, minutes in enumerate((210, 215, 220, 225)):
+                failed = tick(minutes, "0.80", seconds=2)
+                self.assertEqual((failed["reason"], failed["retryAttempt"]), ("probability_upstream_unavailable", attempt))
+            state, = client.get(f"{ROOT}/monitors").raise_for_status().json()
+            self.assertEqual((state["intervalMinutes"], state["nextRetryAt"]), (60, None))
+            self.assertEqual(sent.await_count, 3)
+
+            source.offline = False
+            self.assertEqual(tick(260, "0.80", seconds=3)["reason"], "probability_baseline_initialized")
+            self.assertEqual(sent.await_count, 3)
+            tick(290, "0.72", seconds=3)
+            check_alert(4, -8, BASELINE + timedelta(minutes=260, seconds=3))

@@ -47,6 +47,7 @@ from .vendor_config import vendor_order
 LOGGER = logging.getLogger("uvicorn.error.richman.research")
 WATCH_CONDITION = re.compile(r"0x[0-9a-f]{64}", re.IGNORECASE)
 DEFAULT_DB = Path.home() / ".cache/richman/research.sqlite3"
+_ROLLING_PROBABILITY_WINDOW = timedelta(hours=1)
 
 
 def research_database_path() -> Path:
@@ -55,8 +56,13 @@ def research_database_path() -> Path:
 
 def next_run(task: MonitorDraft, now: datetime) -> datetime:
     if task.trigger not in ("premarket", "close", "weekly"):
-        regular = now + timedelta(minutes=task.intervalMinutes)
-        deadline = task.polymarketTracking.marketEndUtc if task.polymarketTracking else None
+        tracking = task.polymarketTracking
+        interval = timedelta(minutes=task.intervalMinutes)
+        if tracking and tracking.mode == "rolling_hour":
+            # Keep spare time for scheduler and upstream latency before the last quote leaves the window.
+            interval = min(interval, _ROLLING_PROBABILITY_WINDOW / 2)
+        regular = now + interval
+        deadline = tracking.marketEndUtc if tracking else None
         return min(regular, deadline) if deadline else regular
     local_day = now.astimezone(NEW_YORK).date()
     calendar = get_calendar("XNYS")
@@ -368,7 +374,7 @@ class ResearchEngine:
         recent = []
         previous = latest
         if rolling:
-            cutoff = stamp - timedelta(hours=1)
+            cutoff = stamp - _ROLLING_PROBABILITY_WINDOW
             recent = [row for row in window.marks if row.asOf and row.asOf >= cutoff] if window else []
             previous = recent[0] if recent else None
         change = compare([mark], [previous]) if previous else []

@@ -15,9 +15,11 @@ from backend.market import US_EQUITY_INSTRUMENTS
 from backend.polymarket import PredictionMarkets
 from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket
 from backend.research import ResearchEngine, next_run
+from backend.research_materials import ResearchMaterial, filing_financials
 from backend.research_models import MonitorDraft, ThesisDraft, ThesisHypothesis
-from backend.research_sources import SourceBatch
+from backend.research_sources import SourceBatch, SourceDocument
 from backend.research_store import ResearchStore
+from backend.tests.test_research_materials import CIK, QUARTER, QUARTER_URL, quarter_html
 from backend.tests.test_research_terminal import timing_snapshot
 
 
@@ -204,3 +206,100 @@ class ResearchRecoveryTest(IsolatedAsyncioTestCase):
             self.assertEqual((row.id, row.status), (report.id, "completed"))
             self.assertCountEqual([(item.channel, item.status, item.attempts, item.nextAttemptAt) for item in row.deliveries],
                                   [("Telegram", "sent", 1, None), ("Feishu", "sent", 2, None)])
+
+    async def test_disclosure_notifications_keep_first_body_after_source_revision(self):
+        self.now = datetime(2026, 12, 2, 13, tzinfo=UTC)
+        published_at = self.now + timedelta(minutes=10)
+        filing_date = date(2026, 11, 27)
+        filing_title = "Micron Technology, Inc. 2026-11-27 10-Q"
+        topic = "存储行业供需"
+        hypothesis = "美光 GAAP 毛利率同比上升"
+        base_url = "https://richman.example.test"
+        primary, secondary = "primary.example.test", "secondary.example.test"
+        self.enterContext(patch.dict("os.environ", {
+            "RICHMAN_RESEARCH_NOTIFICATION_URLS": f"json://{primary} json://{secondary}",
+            "RICHMAN_RESEARCH_APP_URL": base_url,
+        }))
+        self.enterContext(patch.object(logging.getLogger("apprise"), "disabled"))
+        instrument, = (item for item in US_EQUITY_INSTRUMENTS if item.id == MU)
+        gross = 740
+        reject_secondary = True
+        calls = []
+
+        def collect(_now):
+            metrics = filing_financials(quarter_html(gross).encode(), QUARTER_URL, filing_date, annual=False)
+            return SourceBatch(documents=[SourceDocument(
+                id=QUARTER, title=filing_title, publisher="SEC EDGAR", url=QUARTER_URL, publishedAt=published_at,
+                source=f"sec:{CIK}", kind="official", instruments=[MU],
+                material=ResearchMaterial(accession=QUARTER, form="10-Q", reportDate=filing_date, financials=metrics),
+            )])
+
+        def create_engine():
+            return ResearchEngine(ResearchStore(self.database), {MU: instrument}, lambda _: None,
+                                  sources=Mock(collect=collect), clock=lambda: self.now)
+
+        def respond(_session, request, **_options):
+            host = urlsplit(request.url).hostname
+            calls.append((host, json.loads(request.body)["message"]))
+            response = Response()
+            response.status_code = 503 if host == secondary and reject_secondary else 200
+            response._content = b"{}"
+            return response
+
+        with patch("requests.sessions.Session.send", autospec=True, side_effect=respond):
+            engine = create_engine()
+            thesis = engine.store.save_thesis(ThesisDraft(title=topic, instruments=[MU], hypotheses=[ThesisHypothesis(
+                text=hypothesis, invalidation=["美光 GAAP 毛利率同比下降"],
+            )]), self.now)
+            draft = MonitorDraft(name="美光披露监控", period="intraday", trigger="interval", intervalMinutes=15,
+                                 instruments=[MU], thesisId=thesis.id, notify=True)
+            monitor = engine.store.save_monitor(draft, next_run(draft, self.now))
+            self.now = monitor.nextRunAt
+            await engine._run_due_monitors(self.markets)
+            original = engine.store.latest(task_id=monitor.id)
+            await engine.deliver_notifications()
+            initial_bodies = [body for channel, body in calls if channel == primary]
+            self.assertCountEqual([body.splitlines()[0] for body in initial_bodies], [
+                f"Richman · {filing_title}", f"Richman · {topic} 有待核对的新证据",
+            ])
+            self.assertCountEqual(calls, [(channel, body) for channel in (primary, secondary) for body in initial_bodies])
+            for body in initial_bodies:
+                for text in (f"标的 · {MU}", "GAAP 毛利率同比下降（本期 37.00%，对照 40.00%）",
+                             f"受影响的假设 · 「{hypothesis}」的挑战线索", f"相关主题 · {topic}",
+                             f"报告 · {base_url}/history/{original.id}"):
+                    self.assertIn(text, body)
+            primary_id, secondary_id = engine.notification_channels
+            initial_runs = engine.store.runs()
+            self.assertCountEqual([(d.channelId, d.status, d.attempts) for d in initial_runs[0].deliveries],
+                                  [(primary_id, "sent", 1), (secondary_id, "retry", 1)] * 2)
+            engine.store.close()
+
+            gross = 960
+            reject_secondary = False
+            self.now += timedelta(minutes=15)
+            restarted = create_engine()
+            await restarted._run_due_monitors(self.markets)
+            revised = restarted.store.latest(task_id=monitor.id)
+            self.assertNotEqual(revised.id, original.id)
+            self.assertEqual(restarted.store.report(original.id), original)
+            review, = revised.theses[0].hypothesisReviews
+            new_ref, = review.supportEvidenceIds
+            updated, = restarted.store.evidence([new_ref], report_id=revised.id)
+            margin = next(metric for metric in updated.material.financials if metric.label == "GAAP 毛利率")
+            self.assertEqual((margin.value, margin.previousValue), (48, 40))
+
+            await restarted.deliver_notifications()
+            retried = [(channel, body) for channel, body in calls[4:] if body.endswith(f"/history/{original.id}")]
+            self.assertCountEqual(retried, [(secondary, body) for body in initial_bodies])
+            revised_calls = [(channel, body) for channel, body in calls[4:] if body.endswith(f"/history/{revised.id}")]
+            revised_bodies = [body for channel, body in revised_calls if channel == primary]
+            self.assertEqual(len(revised_bodies), 2)
+            self.assertCountEqual(revised_calls, [(channel, body) for channel in (primary, secondary) for body in revised_bodies])
+            for body in revised_bodies:
+                self.assertIn("GAAP 毛利率同比上升（本期 48.00%，对照 40.00%）", body)
+                self.assertIn(f"受影响的假设 · 「{hypothesis}」的支持线索", body)
+            self.assertEqual(len(calls), 10)
+            revised_run, original_run = restarted.store.runs()
+            self.assertEqual((revised_run.id, original_run.id), (revised.id, original.id))
+            self.assertCountEqual([(d.channelId, d.status, d.attempts) for d in original_run.deliveries],
+                                  [(primary_id, "sent", 1), (secondary_id, "sent", 2)] * 2)

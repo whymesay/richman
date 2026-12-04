@@ -558,6 +558,16 @@ class ResearchStore:
                 """, (report_id, *ids)), EvidenceItem)
             return _rows(db.execute(f"SELECT data FROM research_evidence WHERE id IN ({placeholders})", ids), EvidenceItem)
 
+    def official_news(self, instrument: str) -> list[EvidenceItem]:
+        with self.connect() as db:
+            return _rows(db.execute("""
+                SELECT data FROM research_evidence
+                WHERE json_extract(data, '$.kind') = 'news' AND json_extract(data, '$.nature') = 'official'
+                  AND json_extract(data, '$.source') != 'demo'
+                  AND (coalesce(json_array_length(data, '$.instruments'), 0) = 0
+                       OR EXISTS (SELECT 1 FROM json_each(data, '$.instruments') WHERE value = ?))
+            """, (instrument,)), EvidenceItem)
+
     def event_candidates(self, news: list[EvidenceItem], archived: list[EvidenceItem]) -> list[StoredFinancialEvent]:
         published = [item.publishedAt for item in news if item.publishedAt is not None]
         if not published:

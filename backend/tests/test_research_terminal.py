@@ -229,10 +229,13 @@ class ResearchTerminalTest(TestCase):
         with TestClient(self.make_app()) as client:
             answer = client.post(f"{ROOT}/workspace", json={"question": "QQQ 收盘价"}).raise_for_status().json()
             self.assertIsNone(answer["reportId"])
+            self.assertEqual((answer["plan"]["kind"], answer["plan"]["instruments"]), ("evidence_review", ["XNAS:QQQ"]))
+            with client.app.state.research.store.connect() as db:
+                db.execute("UPDATE workspace_answer SET data = json_remove(data, '$.plan') WHERE id = ?", (answer["id"],))
             client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
         with TestClient(self.make_app()) as restarted:
             archived = restarted.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json()
-            self.assertEqual(archived, answer)
+            self.assertEqual(archived, {**answer, "plan": None})
             missing = restarted.get(f"{ROOT}/workspace/{'0' * 32}")
             self.assertEqual((missing.status_code, missing.json()), (404, {"detail": "workspace_answer_not_found"}))
 

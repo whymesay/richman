@@ -1,12 +1,75 @@
 import re
-from datetime import datetime
+from datetime import date, datetime
 from math import isfinite
+from statistics import fmean
+from unicodedata import normalize
 
-from .research_analysis import BENCHMARK_ID, MACRO_NAMES, key, relationships
-from .research_metrics import analyze_portfolio, event_study, summarize_predictions
-from .research_models import CalculationTrace, EvidenceItem, ResearchReport, ToolFinding
+from .market import NEW_YORK
+from .models import Instrument
+from .research_analysis import BENCHMARK_ID, MACRO_NAMES, assets_for, key, relationships
+from .research_metrics import analyze_portfolio, earnings_windows, event_study, summarize_predictions
+from .research_models import CalculationTrace, EvidenceItem, ResearchReport, ToolFinding, WorkspacePlan
 from .research_sources import FundamentalFact
 from .research_store import ResearchStore
+
+
+_COUNT = r"(\d+|[一二三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])"
+_DIGITS = {digit: number for number, digit in enumerate("零一二三四五六七八九")} | {"两": 2}
+_HORIZON = re.compile(rf"{_COUNT}\s*(?:个\s*)?交易日")
+_LOOKBACK = re.compile(rf"连续\s*{_COUNT}\s*(?:个\s*)?(?:交易日|日|天)")
+_OCCURRENCES = re.compile(rf"(?:最近|近|过去|前)\s*{_COUNT}\s*次")
+_EARNINGS_TOPIC = re.compile(r"财报|业绩(?:公告|公布|发布|披露)|财务业绩|\bearnings\b", re.I)
+_EARNINGS_RELEASE = re.compile(
+    r"\b(?:reports?|announces?|releases?)\s+(?:its\s+)?(?:record\s+)?"
+    r"(?:(?:financial\s+|quarterly\s+)?results|(?:first|second|third|fourth|fiscal)\b[^.!?]*\bresults)\b"
+    r"|(?:发布|披露|公布)[^。！？]*(?:财报|财务业绩|季度业绩)|(?:季度|年度)?(?:财报|业绩)公告", re.I,
+)
+_EARNINGS_NOTICE = re.compile(r"将于|定于|预告|日程|\b(?:to|will)\s+(?:report|announce|release)\b", re.I)
+_MACRO_TERMS = (("CPIAUCSL", ("cpi", "通胀")), ("UNRATE", ("失业率", "就业")),
+                ("DGS10", ("十年期", "10 年期", "10年期")), ("DTWEXBGS", ("广义美元指数", "dtwexbgs")))
+
+
+def _count(match: re.Match[str] | None, default: int, limit: int) -> int:
+    if match is None:
+        return default
+    raw = match[1]
+    if raw.isdecimal():
+        value = int(raw)
+    elif "十" in raw:
+        tens, ones = raw.split("十")
+        value = 10 * _DIGITS.get(tens, 1) + _DIGITS.get(ones, 0)
+    else:
+        value = _DIGITS[raw]
+    return min(limit, max(1, value))
+
+
+def plan_workspace(question: str, instruments: dict[str, Instrument]) -> WorkspacePlan:
+    question = normalize("NFKC", question)
+    assets = assets_for(question, {asset: instrument.name for asset, instrument in instruments.items()})
+    earnings_topic = _EARNINGS_TOPIC.search(question)
+    if earnings_topic and any(term in question for term in (
+        "后", "历史表现", "回测", "股价", "涨跌", "收益", "走势",
+    )):
+        return WorkspacePlan(kind="earnings_event_study", instruments=[asset for asset in assets
+                             if instruments[asset].assetClass == "equity"][:3],
+                             dataNeeds=["已归档的官方业绩公告", "完整的美股日线"],
+                             horizon=_count(_HORIZON.search(question), 5, 60),
+                             eventCount=_count(_OCCURRENCES.search(question), 4, 12))
+    lower = question.lower()
+    series = next((series for series, terms in _MACRO_TERMS if any(term in lower for term in terms)), None)
+    if series and any(term in question for term in ("回测", "历史", "表现", "影响")):
+        needs = (["公告前已归档的市场一致预期", "完整日线"] if any(term in question for term in ("超预期", "低于预期", "预期差"))
+                 else ["已归档的宏观观测更新", "完整日线"])
+        return WorkspacePlan(kind="macro_event_study", instruments=assets[:3], dataNeeds=needs,
+                             horizon=_count(_HORIZON.search(question), 5, 60), series=series)
+    lookback = _LOOKBACK.search(question)
+    price_sequence = lookback is not None and any(term in question for term in ("同向", "涨", "跌", "收盘", "价格", "表现"))
+    if not earnings_topic and ("回测" in question or "历史表现" in question or price_sequence):
+        if lookback:
+            question = question[:lookback.start()] + " " + question[lookback.end():]
+        return WorkspacePlan(kind="price_replay", instruments=assets[:3], dataNeeds=["完整日线", "时点行情归档"],
+                             horizon=_count(_HORIZON.search(question), 5, 60), lookback=_count(lookback, 3, 30))
+    return WorkspacePlan(kind="evidence_review", instruments=assets, dataNeeds=["本地研究证据"])
 
 
 def _percent(value: float | None) -> str:
@@ -74,9 +137,50 @@ def sec_findings(
     return findings, evidence
 
 
-def research_tools(
-    question: str, assets: list[str], report: ResearchReport, store: ResearchStore, *, now: datetime,
+def _earnings_findings(
+    assets: list[str], store: ResearchStore, horizon: int, count: int, *, now: datetime,
 ) -> list[ToolFinding]:
+    findings = []
+    for asset in assets:
+        snapshot = store.snapshot(asset)
+        names = {asset: snapshot.instrument.name if snapshot else asset}
+        ranked: list[tuple[datetime, bool, bool, str, date]] = []
+        for item in store.official_news(asset):
+            released, material = item.publishedAt, item.material
+            if released is None or released > now or (item.observedAt is not None and item.observedAt > now) or not item.url:
+                continue
+            if not item.instruments and not assets_for(item.title, names, include_sector_aliases=False):
+                continue
+            if material and material.form:
+                if material.form != "8-K" or not item.title.endswith("业绩公告"):
+                    continue
+            elif _EARNINGS_NOTICE.search(item.title) or not _EARNINGS_RELEASE.search(item.title):
+                continue
+            disclosed_date = (material.reportDate if material else None) or released.astimezone(NEW_YORK).date()
+            ranked.append((released, item.source.startswith("sec:"), not (material and material.has_original_detail),
+                           item.id, disclosed_date))
+        releases = ((evidence_id, released, disclosed_date) for released, _, _, evidence_id, disclosed_date in sorted(ranked))
+        windows = earnings_windows(snapshot, releases, horizon, count, now=now)
+        returns = [window.returnRatio for window in windows if window.returnRatio is not None]
+        source = snapshot.marketMeta.source if snapshot else None
+        source_note = f"日线来源 {source}。" if source and source != "demo" else "缺少可与公告匹配的实际日线归档。"
+        text = (f"请求最近 {count} 次，归档找到 {len(windows)} 次，有效样本 {len(returns)} 个。"
+                f"{horizon} 个交易日平均收益 {_percent(fmean(returns) if returns else None)}。"
+                f"公告后的首个完整交易日为第 1 日，以其前一交易日收盘为基准，第 {horizon} 日收盘为终点。{source_note}")
+        if len(windows) > len(returns):
+            text += f"{len(windows) - len(returns)} 次缺少完整日线，未纳入平均收益。"
+        findings.append(ToolFinding(title=f"{asset} · 财报事件研究", text=text, tool="earnings_event_study",
+                                    sampleCount=len(returns), earningsWindows=windows,
+                                    evidenceIds=[window.evidenceId for window in windows]))
+    return findings
+
+
+def research_tools(
+    question: str, plan: WorkspacePlan, report: ResearchReport, store: ResearchStore, *, now: datetime,
+) -> list[ToolFinding]:
+    assets = plan.instruments
+    if plan.kind == "earnings_event_study" and plan.horizon is not None and plan.eventCount is not None:
+        return _earnings_findings(assets, store, plan.horizon, plan.eventCount, now=now)
     findings = []
     by_id = {mark.id: mark for mark in report.marks}
     if any(term in question for term in ("相关", "分化", "背离", "联动")):
@@ -104,31 +208,29 @@ def research_tools(
             findings.append(ToolFinding(title=f"{thesis.title} · 反证与失效条件",
                                         text=f"已记录 {len(opposition)} 条反证。" + ("失效条件包括" + "、".join(conditions[:4]) + "。" if conditions else "尚无已登记的失效条件。"),
                                         evidenceIds=[item.evidenceId for item in opposition[:8]]))
-    macro_terms = (("CPIAUCSL", ("cpi", "通胀")), ("UNRATE", ("失业率", "就业")),
-                   ("DGS10", ("十年期", "10 年期", "10年期")), ("DTWEXBGS", ("广义美元指数", "dtwexbgs")))
+    series, horizon = plan.series, plan.horizon
     lower = question.lower()
-    series = next((key for key, terms in macro_terms if any(term in lower for term in terms)), None)
-    duration = re.search(r"(\d+)\s*(?:个)?交易日", question)
-    horizon = min(60, max(1, int(duration.group(1)))) if duration else 5
-    if series and any(term in question for term in ("回测", "历史", "表现", "影响")):
+    if plan.kind == "macro_event_study" and series is not None and horizon is not None:
         if any(term in question for term in ("超预期", "低于预期", "预期差")):
             findings.append(ToolFinding(title=f"{MACRO_NAMES[series]} · 预期差样本", text="这项研究需要公布前已归档的市场一致预期。当前资料中没有这些样本。"))
         else:
             updates = store.macro_updates(series)
-            for asset in assets[:3]:
+            for asset in assets:
                 snapshot = store.snapshot(asset)
                 if snapshot and snapshot.marketMeta.source != "demo":
                     result = event_study(snapshot, horizon, updates, macro=True)
                     findings.append(ToolFinding(title=f"{snapshot.instrument.symbol} · {MACRO_NAMES[series]} 观测更新",
                                                 text=f"本地捕获的历史更新中有 {result.sampleCount} 个可验证样本，{horizon} 个交易日平均标的收益 {_percent(result.meanReturnRatio)}。",
+                                                tool="macro_event_study", sampleCount=result.sampleCount,
                                                 evidenceIds=[sample.evidenceId for sample in result.samples[:5]]))
-    elif "回测" in question or "历史表现" in question:
-        for asset in assets[:3]:
+    elif plan.kind == "price_replay" and horizon is not None and plan.lookback is not None:
+        for asset in assets:
             snapshot = store.snapshot(asset)
             if snapshot:
-                result = store.price_replay(snapshot, horizon, 3)
+                result = store.price_replay(snapshot, horizon, plan.lookback)
                 findings.append(ToolFinding(title=f"{snapshot.instrument.symbol} · 连续同向价格规则",
                                             text=f"{result.sampleCount} 个样本，{horizon} 个交易日方向命中率 {_percent(result.hitRate)}。来源 {result.source}。{result.limitations[0]}",
+                                            tool="price_replay", sampleCount=result.sampleCount,
                                             evidenceIds=[by_id[asset].evidenceId] if asset in by_id else []))
     if "预测" in question and any(term in question for term in ("验证", "表现", "命中", "准确", "校准")):
         predictions, evaluations = store.predictions()

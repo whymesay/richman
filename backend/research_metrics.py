@@ -1,5 +1,5 @@
 from bisect import bisect_right
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -12,9 +12,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, validate_call
 
 from .demo import DEMO_SOURCE
-from .market import current_price_session, equity_calendar
+from .market import NEW_YORK, current_price_session, equity_calendar
 from .models import DailyBar, Overview, UtcDatetime
-from .research_models import ReportClaimRef
+from .research_models import EarningsWindow, ReportClaimRef
 
 
 _MIN_PRICE, _MAX_PRICE = 1e-12, 1e12
@@ -510,6 +510,46 @@ def event_study(
                           if macro else "新闻样本使用原始发布时间和本地实际采集时间中的较晚者，再从首个完整交易日收盘开始观察。",
                           "使用可获得且连续的历史日线。事件窗口可能重叠，缺少完整样本时不报告平均值。",
                       ])
+
+
+def earnings_windows(
+    snapshot: Overview | None, releases: Iterable[tuple[str, datetime, date]], horizon: int, count: int, *, now: datetime,
+) -> list[EarningsWindow]:
+    closes = {}
+    if snapshot is not None and snapshot.marketMeta.source != DEMO_SOURCE:
+        closes = {row.bar.sessionDate: row.bar.close for row in _observations(snapshot) if row.close_at <= now}
+
+    candidates = deque(maxlen=count)
+    seen_dates, seen_sessions = set(), set()
+    for evidence_id, released, disclosed_date in releases:
+        day = released.astimezone(NEW_YORK).date()
+        try:
+            calendar = equity_calendar(day.year)
+            first = calendar.date_to_session(day, direction="next")
+            if calendar.session_open(first) < released:
+                first = calendar.next_session(first)
+        except (ValueError, OverflowError):
+            continue
+        if disclosed_date in seen_dates or first in seen_sessions:
+            continue
+        seen_dates.add(disclosed_date)
+        seen_sessions.add(first)
+        candidates.append((evidence_id, calendar, first))
+
+    windows = []
+    for evidence_id, calendar, session in reversed(candidates):
+        dates = [calendar.previous_session(session).date(), session.date()]
+        for _ in range(horizon - 1):
+            if session == calendar.last_session:
+                calendar = equity_calendar(session.year)
+            session = calendar.next_session(session)
+            dates.append(session.date())
+        missing = [day for day in dates if day not in closes]
+        baseline, end = closes.get(dates[0]), closes.get(dates[-1])
+        windows.append(EarningsWindow(evidenceId=evidence_id, sessionDates=dates, baselineClose=baseline,
+                                     endClose=end, missingSessions=missing,
+                                     returnRatio=None if missing else _return_ratio(closes[dates[0]], closes[dates[-1]])))
+    return windows
 
 
 def _position_analysis(

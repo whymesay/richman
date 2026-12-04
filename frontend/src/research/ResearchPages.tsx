@@ -420,8 +420,8 @@ export function WorkspacePage() {
 }
 
 const workspacePlanLabel = {
-  earnings_event_study: '财报事件研究', price_replay: '连续同向价格回测',
-  macro_event_study: '宏观事件研究', evidence_review: '本地证据检索',
+  earnings_event_study: '财报事件研究', price_replay: '价格回测',
+  macro_event_study: '宏观事件研究', evidence_review: '本地证据检索', correlation: '日收益相关性',
 };
 
 function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {

@@ -389,6 +389,144 @@ class ResearchTerminalTest(TestCase):
                         "conceptUrl": f"https://data.sec.gov{concept_path}{field}.json",
                     })
 
+    def test_workspace_uses_the_requested_disclosure_cutoff_in_the_answer_and_model(self):
+        cases = json.loads(Path(__file__).with_name("sec_workbench_cases.json").read_text(encoding="utf-8"))
+        app = self.make_app()
+        engine = app.state.research
+        engine.assets = ["XNAS:MU"]
+        requests = []
+
+        def sec_response(request):
+            return httpx.Response(200, json=cases.get(request.url.path.split("/")[-1].removesuffix(".json"), {"units": {}}))
+
+        def model_response(request):
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            requests.append(payload)
+            calculation, = [item for item in payload["evidence"] if item["kind"] == "calculation"]
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"reading": {
+                "headline": "财报核对", "summary": [{"text": f"净利率 {calculation['value']}%", "evidenceIds": [calculation["ref"]]}],
+                "risks": [], "nextChecks": [],
+            }})}}]})
+
+        with TestClient(app) as client:
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            with patch.dict("os.environ", {"RICHMAN_SEC_USER_AGENT": "Richman test contact@example.com",
+                                          "RICHMAN_SEC_CIKS": '{"XNAS:MU":"723125"}'}):
+                engine.sources = ResearchSources.from_env()
+            engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+            factory = httpx.AsyncClient
+            with (
+                patch("backend.research_sources._client", side_effect=lambda: httpx.Client(transport=httpx.MockTransport(sec_response))),
+                patch("backend.research_model.httpx.AsyncClient",
+                      side_effect=lambda **kwargs: factory(transport=httpx.MockTransport(model_response), **kwargs)),
+            ):
+                empty = client.post(f"{ROOT}/workspace", json={
+                    "question": "截至 2023-12-31，美光最新财报的净利率是多少？",
+                }).raise_for_status().json()
+                self.assertEqual((empty["reportId"], empty["evidence"]), (None, []))
+                self.assertIn("截至 2023-12-31 缺少可用披露", empty["tools"][0]["text"])
+                self.assertEqual(empty["reading"]["summary"], [])
+                self.assertEqual(requests, [])
+
+                engine.now = lambda: NOW + timedelta(days=1)
+                for cutoff, expected in (("2026-11-05", None), ("2026-11-06", 25), ("2026-12-01", 25), ("2026-12-02", 30)):
+                    with self.subTest(cutoff=cutoff):
+                        result = client.post(f"{ROOT}/workspace", json={
+                            "question": f"截至 {cutoff}，美光会计期末 2026-09-30 的净利率是多少？",
+                        }).raise_for_status().json()
+                        self.assertEqual((result["plan"]["asOf"], result["plan"]["periodEnd"]), (cutoff, "2026-09-30"))
+                        items = {item["id"]: item for item in result["evidence"]}
+                        if expected is None:
+                            self.assertEqual(items, {})
+                            self.assertEqual(requests, [])
+                            continue
+                        ref, = result["tools"][0]["evidenceIds"]
+                        calculation = items[ref]
+                        self.assertEqual(calculation["value"], expected)
+                        filings = [items[operand]["filing"] for operand in calculation["calculation"]["inputEvidenceIds"]]
+                        self.assertEqual([filing["end"] for filing in filings], ["2026-09-30"] * 2)
+                        self.assertEqual(filings[0]["filed"], "2026-12-02" if expected == 30 else "2026-11-06")
+                        self.assertEqual(requests[-1]["plan"]["asOf"], cutoff)
+                        self.assertTrue(all(item["filing"]["filed"] <= cutoff for item in requests[-1]["evidence"] if "filing" in item))
+                        self.assertEqual(client.get(f"{ROOT}/workspace/{result['id']}").raise_for_status().json(), result)
+                engine.local_model = None
+                period_answer = client.post(f"{ROOT}/workspace", json={
+                    "question": "截至 2026年12月2日，美光会计期间 2026-01-01 至 2026-09-30 的收入是多少？",
+                }).raise_for_status().json()
+                self.assertEqual((period_answer["plan"]["asOf"], period_answer["plan"]["periodStart"], period_answer["plan"]["periodEnd"]),
+                                 ("2026-12-02", "2026-01-01", "2026-09-30"))
+                revenue, = period_answer["evidence"]
+                self.assertEqual((revenue["value"], revenue["filing"]["start"], revenue["filing"]["end"]),
+                                 (1_800_000_000, "2026-01-01", "2026-09-30"))
+                for wording in ("截至 2026-02-30", "截至 2026-12-03"):
+                    rejected = client.post(f"{ROOT}/workspace", json={"question": f"{wording}，美光净利率？"})
+                    self.assertEqual((rejected.status_code, rejected.json()), (422, {"detail": "invalid_workspace_date_range"}))
+
+    def test_workspace_historical_evidence_uses_the_archived_version(self):
+        app = self.make_app()
+        engine = app.state.research
+        engine.assets = ["XNAS:MU"]
+        with TestClient(app) as client:
+            older = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
+            price = next(item for item in older["evidence"] if item["kind"] == "price")
+            engine.now = lambda: NOW + timedelta(days=1)
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            with engine.store.connect() as db:
+                db.execute("UPDATE research_evidence SET data = json_set(data, '$.detail', '后续版本') WHERE id = ?", (price["id"],))
+            answer = client.post(f"{ROOT}/workspace", json={"question": "截至 2026-12-02，MU 收盘价？"}).raise_for_status().json()
+            self.assertEqual(answer["reportId"], older["id"])
+            cited = next(item for item in answer["evidence"] if item["id"] == price["id"])
+            self.assertEqual(cited, price)
+            self.assertTrue(all((item["observedAt"] or "") < "2026-12-03T05:00:00Z" for item in answer["evidence"]))
+
+    def test_workspace_correlates_only_the_requested_pair_and_persists_the_calculation(self):
+        with TestClient(self.make_app()) as client:
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            answer = client.post(f"{ROOT}/workspace", json={
+                "question": "MU 和 BTC 最近 30 天的相关性如何？",
+            }).raise_for_status().json()
+            finding, = answer["tools"]
+            self.assertEqual((finding["title"], finding["tool"]), ("XNAS:MU / CRYPTO:BTC-USD", "correlation"))
+            plan = answer["plan"]
+            self.assertEqual((plan["kind"], plan["instruments"], plan["metric"], plan["windowDays"]),
+                             ("correlation", ["XNAS:MU", "CRYPTO:BTC-USD"], "pearson_daily_returns", 30))
+            ref, = finding["evidenceIds"]
+            cited, = answer["evidence"]
+            self.assertEqual(client.get(f"{ROOT}/evidence/{ref}").raise_for_status().json(), cited)
+            self.assertIsNotNone(cited["value"])
+            window = cited["calculation"]["window"]
+            self.assertEqual(window["sources"], {"XNAS:MU": "demo", "CRYPTO:BTC-USD": "demo"})
+            self.assertEqual((date.fromisoformat(window["endDate"]) - date.fromisoformat(window["startDate"])).days, 29)
+            self.assertGreaterEqual(window["sampleCount"], 5)
+            self.assertEqual(window["sampleCount"], finding["sampleCount"])
+            for fragment in ("美股", "UTC", "sessionDate"):
+                self.assertIn(fragment, window["alignment"])
+            self.assertEqual(client.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json(), answer)
+
+            before_archive = client.post(f"{ROOT}/workspace", json={
+                "question": "截至 2026-12-01，MU 和 BTC 最近 30 天的相关性变化？",
+            }).raise_for_status().json()
+            self.assertIsNone(before_archive["reportId"])
+            self.assertTrue(before_archive["plan"]["comparePrevious"])
+            current, previous = [item["calculation"]["window"] for item in before_archive["evidence"]]
+            self.assertEqual((current["endDate"], previous["endDate"], current["sampleCount"], previous["sampleCount"]),
+                             ("2026-12-01", "2026-11-01", 0, 0))
+
+    def test_workspace_explains_an_unsupported_trigger_without_running_a_replay(self):
+        app = self.make_app()
+        with TestClient(app) as client:
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            with patch.object(app.state.research.store, "price_replay", side_effect=AssertionError("wrong trigger executed")):
+                for question in ("MU 跌破 50 日均线后 5 个交易日的表现", "回测 MU 跌破 50 日均线后 5 个交易日的历史表现"):
+                    with self.subTest(question=question):
+                        answer = client.post(f"{ROOT}/workspace", json={"question": question}).raise_for_status().json()
+                        plan = answer["plan"]
+                        self.assertEqual((plan["instruments"], plan["trigger"], plan["horizon"], plan["lookback"]),
+                                         (["XNAS:MU"], "跌破 50 日均线", 5, None))
+                        self.assertIn("尚未支持", plan["unsupportedReason"])
+                        self.assertEqual(answer["tools"], [])
+                        self.assertEqual(client.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json(), answer)
+
     def test_report_reviews_hypotheses_with_citations_and_preserves_thesis_revisions(self):
         instant = NOW
         condition = "官方公告确认产能翻倍"

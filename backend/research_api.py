@@ -16,7 +16,7 @@ from .market import NEW_YORK
 from .models import ApiError, Overview, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .research import ResearchEngine, next_run
-from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for, current_mark_status, news_available_at
+from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, current_mark_status
 from .research_cpi import CpiStudyResult
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
@@ -464,20 +464,14 @@ def backtest(engine: Engine, instrument: str, horizon: Annotated[int, Query(ge=1
 def historical_events(
     engine: Engine, instrument: str, q: Annotated[str, Query(max_length=120)] = "",
     horizon: Annotated[int, Query(ge=1, le=60)] = 5,
+    start: Annotated[date | None, Query(description="First UTC date of event availability, inclusive")] = None,
+    end: Annotated[date | None, Query(description="Last UTC date of event availability, inclusive")] = None,
 ) -> EventStudy:
     _instrument(engine, instrument)
+    if start is not None and end is not None and start > end:
+        raise HTTPException(422, "invalid_archive_date_range")
     snapshot = engine.store.snapshot(instrument) or engine.overview(instrument)
-    names = {instrument: engine.instruments[instrument].name}
-    evidence = []
-    for event in engine.store.events(250):
-        sources = [(max(available, item.observedAt), item.id, item.title) for item in event.evidence
-                   if (available := news_available_at(item)) is not None and item.observedAt is not None
-                   and (not q or q.casefold() in item.title.casefold())
-                   and (item.source == "demo") == (snapshot.marketMeta.source == "demo")
-                   and (instrument in item.instruments or assets_for(item.title, names))]
-        if sources:
-            available, evidence_id, title = min(sources)
-            evidence.append((title, evidence_id, available))
+    evidence = engine.store.replay_evidence(snapshot.instrument, snapshot.marketMeta.source == "demo", q, start, end)
     return event_study(snapshot, horizon, evidence)
 
 
@@ -519,11 +513,11 @@ def portfolio(engine: Engine) -> Portfolio:
     analysis = analyze_portfolio(positions, snapshots, engine.store.snapshot(BENCHMARK_ID), now=now)
     ids = {position.instrumentId for position in positions}
     thesis_ids = {position.thesisId for position in positions if position.thesisId}
-    relevant = [event for event in engine.store.events() if ids.intersection(event.instruments) or thesis_ids.intersection(event.thesisIds)]
+    relevant = engine.store.search_events(16, instruments=ids, thesis_ids=thesis_ids).items if ids else []
     today = now.astimezone(NEW_YORK).date()
     calendar = [release for release in engine.store.source_batch().calendar
                 if release.date >= today and (not release.instruments or ids.intersection(release.instruments))]
-    return Portfolio(positions=positions, analysis=analysis, calendar=calendar[:24], events=relevant[:16], freshnessCheckedAt=now)
+    return Portfolio(positions=positions, analysis=analysis, calendar=calendar[:24], events=relevant, freshnessCheckedAt=now)
 
 
 def _check_position(position: PortfolioPosition, engine: ResearchEngine) -> None:

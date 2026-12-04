@@ -8,7 +8,7 @@ from typing import Annotated, Self
 import httpx
 from pydantic import Field, ValidationError
 
-from .research_models import EvidenceItem, Input, ModelStatus, Reading, Text, ToolFinding
+from .research_models import EvidenceItem, Input, ModelStatus, Reading, Text, ToolFinding, WorkspacePlan
 
 DEFAULT_TIMEOUT = 25.0
 DEFAULT_MAX_TOKENS = 1400
@@ -98,6 +98,7 @@ class LocalResearchModel:
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
         *, findings: list[ToolFinding] | None = None,
         hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
+        plan: WorkspacePlan | None = None,
     ) -> ModelReading:
         if not evidence:
             raise ModelReadError("no_evidence")
@@ -113,6 +114,8 @@ class LocalResearchModel:
             if item.calculation is not None:
                 row.update(formula=item.calculation.formula,
                            inputRefs=[alias_by_id[ref] for ref in item.calculation.inputEvidenceIds if ref in alias_by_id])
+                if item.calculation.window is not None:
+                    row["window"] = item.calculation.window.model_dump(mode="json")
             if item.material is not None:
                 row.update(material=item.material.model_dump(mode="json", exclude_none=True), url=item.url)
             model_evidence.append(row)
@@ -138,6 +141,9 @@ class LocalResearchModel:
             '"horizon":"…","reasoning":"…","counterpoint":"…","expectation":"…",'
             '"nextCheck":"…","evidenceIds":["E1"]}]}。event 只能使用输入中的事件 ID 和同事件证据。'
         )
+        if plan is not None:
+            payload["plan"] = plan.model_dump(mode="json", exclude_none=True)
+            system += "遵守研究计划的指标、触发条件、期间和信息截止日。只使用输入的证据及后端计算。"
         if statements:
             payload["hypothesisStatements"] = statements
             system += (

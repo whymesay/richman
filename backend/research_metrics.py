@@ -175,13 +175,25 @@ class EventStudySample(_MetricsModel):
     returnRatio: float
 
 
+class EventStudyExclusion(_MetricsModel):
+    title: str
+    evidenceId: str
+    availableAt: UtcDatetime
+    entryDate: date | None
+    endDate: date | None
+    reason: Literal["missing_sessions", "calendar_unavailable"]
+    missingSessions: list[date]
+
+
 class EventStudy(_MetricsModel):
     instrumentId: str
     source: str
     horizon: int
+    candidateCount: int
     sampleCount: int
     meanReturnRatio: float | None
     samples: list[EventStudySample]
+    exclusions: list[EventStudyExclusion]
     limitations: list[str]
 
 
@@ -340,6 +352,12 @@ def _observations(overview: Overview, *, close_only: bool = False) -> list[_Obse
         if closes <= cutoff:
             observations.append(_Observation(bar, opens, closes, previous))
     return observations
+
+
+def session_returns(overview: Overview) -> dict[date, float]:
+    return {current.bar.sessionDate: _return_ratio(previous.bar.close, current.bar.close)
+            for previous, current in pairwise(_observations(overview, close_only=True))
+            if current.previous_date == previous.bar.sessionDate}
 
 
 def _contiguous(window: list[_Observation]) -> bool:
@@ -664,25 +682,45 @@ def backtest_direction(
     )
 
 
+def _study_sessions(asset_class: _AssetClass, available: datetime, count: int) -> list[date]:
+    window = prediction_window(asset_class, available, count, legacy=True)
+    if asset_class == "crypto":
+        return [window.firstDate + timedelta(days=offset) for offset in range(count)]
+    calendar = equity_calendar(window.firstDate.year)
+    first = calendar.date_to_session(window.firstDate)
+    days = calendar.sessions_in_range(first, min(window.endDate, calendar.last_session.date()))
+    dates = [day.date() for day in days]
+    if dates[-1] < window.endDate:
+        following = equity_calendar(window.endDate.year)
+        dates.extend(day.date() for day in following.sessions_in_range(dates[-1] + _DAY, window.endDate))
+    return dates
+
+
 def event_study(
-    overview: Overview, horizon: _Horizon, events: list[tuple[str, str, datetime]], *, macro: bool = False,
+    overview: Overview, horizon: _Horizon, events: Iterable[tuple[str, str, datetime]], *, macro: bool = False,
 ) -> EventStudy:
-    history = _observations(overview)
-    samples = []
+    closes = {row.bar.sessionDate: row.bar.close for row in _observations(overview)}
+    samples, exclusions = [], []
     for title, evidence_id, available in events:
-        # 使用实际获知时间之后的第一个完整交易日，保留事件入库延迟。
-        start = next((index for index, row in enumerate(history) if row.open_at >= available), None)
-        if start is None or available < history[0].open_at:
+        try:
+            dates = _study_sessions(overview.instrument.assetClass, available, horizon + 1)
+        except (ValueError, OverflowError):
+            exclusions.append(EventStudyExclusion(title=title, evidenceId=evidence_id, availableAt=available,
+                                                  entryDate=None, endDate=None, reason="calendar_unavailable", missingSessions=[]))
             continue
-        window = history[start:start + horizon + 1]
-        if len(window) != horizon + 1 or not _contiguous(window):
+        entry, end = dates[0], dates[-1]
+        missing = [day for day in dates if day not in closes]
+        if missing:
+            exclusions.append(EventStudyExclusion(title=title, evidenceId=evidence_id, availableAt=available,
+                                                  entryDate=entry, endDate=end, reason="missing_sessions", missingSessions=missing))
             continue
-        samples.append(EventStudySample(title=title, evidenceId=evidence_id, availableAt=available,
-                                        entryDate=window[0].bar.sessionDate, endDate=window[-1].bar.sessionDate,
-                                        returnRatio=_return_ratio(window[0].bar.close, window[-1].bar.close)))
+        samples.append(EventStudySample(title=title, evidenceId=evidence_id, availableAt=available, entryDate=entry,
+                                        endDate=end, returnRatio=_return_ratio(closes[entry], closes[end])))
     return EventStudy(instrumentId=overview.instrument.id, source=overview.marketMeta.source, horizon=horizon,
-                      sampleCount=len(samples), meanReturnRatio=_mean(sample.returnRatio for sample in samples),
-                      samples=sorted(samples, key=lambda item: item.availableAt, reverse=True), limitations=[
+                      candidateCount=len(samples) + len(exclusions), sampleCount=len(samples),
+                      meanReturnRatio=_mean(sample.returnRatio for sample in samples),
+                      samples=sorted(samples, key=lambda item: item.availableAt, reverse=True),
+                      exclusions=sorted(exclusions, key=lambda item: item.availableAt, reverse=True), limitations=[
                           "宏观样本使用本地报告首次捕获的宏观观测更新，再从首个完整交易日收盘开始观察。"
                           if macro else "新闻样本使用原始发布时间和本地实际采集时间中的较晚者，再从首个完整交易日收盘开始观察。",
                           "使用可获得且连续的历史日线。事件窗口可能重叠，缺少完整样本时不报告平均值。",
@@ -698,20 +736,12 @@ def earnings_windows(
 
     windows = []
     for evidence_id, released in releases:
-        day = released.astimezone(NEW_YORK).date()
         try:
-            calendar = equity_calendar(day.year)
-            session = calendar.date_to_session(day, direction="next")
-            if calendar.session_open(session) < released:
-                session = calendar.next_session(session)
+            dates = _study_sessions("equity", released, horizon)
+            calendar = equity_calendar(dates[0].year)
+            dates.insert(0, calendar.previous_session(dates[0]).date())
         except (ValueError, OverflowError):
             continue
-        dates = [calendar.previous_session(session).date(), session.date()]
-        for _ in range(horizon - 1):
-            if session == calendar.last_session:
-                calendar = equity_calendar(session.year)
-            session = calendar.next_session(session)
-            dates.append(session.date())
         missing = [day for day in dates if day not in closes]
         baseline, end = closes.get(dates[0]), closes.get(dates[-1])
         windows.append(EarningsWindow(evidenceId=evidence_id, sessionDates=dates, baselineClose=baseline,

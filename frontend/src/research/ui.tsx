@@ -214,6 +214,21 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
   );
 }
 
+function ClaimContent({ item, evidence, reportId, evidenceLink }: {
+  item: Claim; evidence: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
+}) {
+  const { startDate, endDate, startAt, endAt } = item.numericFact ?? {};
+  return <>
+    {item.numericFact && <><span className="research-tag">可核验数字</span>{' '}</>}
+    {item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} />
+    {(startDate || endDate || startAt || endAt) && <span className="research-meta">
+      {(startDate || endDate) && <span>数据日期 {[startDate, endDate].filter(Boolean).join(' 至 ')}</span>}
+      {(startAt || endAt) && <span>{startAt && endAt ? '观测时段' : '观测时点'} <UtcTime value={startAt ?? endAt ?? null} />
+        {startAt && endAt && <> 至 <UtcTime value={endAt} /></>}</span>}
+    </span>}
+  </>;
+}
+
 export function Claims({ items, evidence, reportId, evidenceLink, section }: {
   items: Claim[]; evidence: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor; section?: ReportClaimRef['section'];
 }) {
@@ -221,7 +236,7 @@ export function Claims({ items, evidence, reportId, evidenceLink, section }: {
   return <ul className="research-claims">{items.map((item, claimIndex) => {
     const reference = reportId && section ? { reportId, section, claimIndex } : null;
     return <li key={claimIndex} id={section && claimAnchor(section, claimIndex)} tabIndex={section ? -1 : undefined}>
-      {item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} />
+      <ClaimContent item={item} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} />
       {reference && item.evidenceIds.length > 0 && <div className="research-actions research-claim-actions">
         <Link className="text-link" to={claimDraftPath('/agents', reference)}>建立监控</Link>
         {citedInstruments(evidence, item.evidenceIds).length > 0 &&
@@ -233,7 +248,7 @@ export function Claims({ items, evidence, reportId, evidenceLink, section }: {
 
 export function ArchivedClaim({ source }: { source: ClaimSource }) {
   return <div className="research-origin">
-    <p><span>{source.claim.text}</span><EvidenceLinks ids={source.claim.evidenceIds} evidence={source.report.evidence} reportId={source.report.id} /></p>
+    <p><ClaimContent item={source.claim} evidence={source.report.evidence} reportId={source.report.id} /></p>
     <div className="research-actions"><MethodLabel method={source.report.method} />
       <Link className="text-link" to={claimPath(source.reference)}>查看原报告中的判断</Link></div>
   </div>;

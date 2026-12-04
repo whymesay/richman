@@ -80,6 +80,10 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 例如，BTC 价格条件可配置 `{"instruments":["CRYPTO:BTC-USD"],"topic":"加密货币","reason":"以 Coinbase BTC-USD 的指定时点价格结算","status":"confirmed"}`，用该市场的完整条件 ID 作键。利率决议可填写利率主题和选定的标的，公司监管审批可填写相关公司及行业。报价证据保存配置依据、确认状态、市场截止时间及判定规则。
 
+跟踪指定合约时，任务接口可用 `polymarketTracking` 保存合约截止时间和用户确认的关联依据，或只跟踪合约。滚动一小时模式使用一小时内最早的合格盘口作基线。同方向持续越过阈值只提醒一次，直到回到阈值内或反向越过阈值。合约关闭或到达截止时间后，任务自动停用。
+
+关联 BTC/USD 时，通知和报告引用同一盘口窗口内、两个时点之前最近已完成的 Coinbase Exchange 分钟收盘价。通过 `RICHMAN_CRYPTO_VENDORS` 或 `RICHMAN_CRYPTO_SOURCES` 启用 `coinbase` 可读取分钟线。端点缺失时标明同窗口行情缺失。
+
 跟踪美光存储供需时，在「投资主题」选择 `XNAS:MU`，添加如「美光 GAAP 毛利率同比上升」的假设，并记录下次要核对的 DRAM／NAND 售价、出货量和成本。启用 SEC 后，研究报告从最近一份美光 10-Q／10-K 归档收入、GAAP 毛利率、期末库存和购置固定资产支出。从主题假设的引用可打开披露值、报表对照期间及 SEC 原文位置。业绩 8-K 的 Exhibit 99.1 提供管理层指引区间、点估计及公告所列对照财季。美光官网有同季电话会讲稿时，归档同时摘录管理层列出的原因并链接相应页码。
 
 可在 `RICHMAN_RESEARCH_RSS` 配置 `[{"name":"Micron IR","url":"https://investors.micron.com/rss/pressrelease.aspx","nature":"official","instruments":["XNAS:MU"]}]`。订阅中已有的正文或摘要会作为摘录保存。美光 IR 订阅只有标题时，会从美光官网补采最近相关公告，保留涉及产能、产品、客户和供需的段落。媒体与传闻摘录保留订阅出处及所声明的转述来源，读者可据此交叉核对。材料修订生成新的证据引用，历史报告仍显示当时归档的版本。

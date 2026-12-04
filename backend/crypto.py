@@ -2,6 +2,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
+from math import isfinite
 from os import getenv
 from threading import Lock
 from typing import Self
@@ -20,6 +21,7 @@ from .vendor_config import vendor_order
 
 DAY = timedelta(days=1)
 DAY_MS = 86_400_000
+MINUTE_MS = 60_000
 HISTORY_DAYS = 365
 RETRY_DELAY = timedelta(minutes=1)
 CRYPTO_INSTRUMENTS = tuple(
@@ -42,6 +44,7 @@ class CryptoSource:
     name: str
     venue: str
     load: Callable[[Instrument, date, date], Iterable[Candle]]
+    minute_close: Callable[[Instrument, datetime], float | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,17 @@ def _exchange_candles(
         start = page_end
 
 
+def _exchange_minute_close(exchange: ccxt.Exchange, instrument: Instrument, boundary: datetime) -> float | None:
+    end = int(boundary.timestamp()) * 1000
+    start = end - MINUTE_MS
+    for candle in exchange.fetch_ohlcv(instrument.symbol, "1m", since=start, limit=1, params={"until": end}):
+        if len(candle) >= 5 and candle[0] == start:
+            close = candle[4]
+            if type(close) in (int, float) and isfinite(close) and close > 0:
+                return float(close)
+    return None
+
+
 def _exchange_source(name: str) -> CryptoSource:
     exchange_type, venue, page_size, params = {
         "coinbase": (ccxt.coinbaseexchange, "Coinbase Exchange", 299, {}),
@@ -101,7 +115,8 @@ def _exchange_source(name: str) -> CryptoSource:
     exchange.has["fetchCurrencies"] = False
     if name == "binance":
         exchange.urls["api"]["public"] = "https://data-api.binance.vision/api/v3"
-    return CryptoSource(name, venue, partial(_exchange_candles, exchange, page_size, params))
+    minute_close = partial(_exchange_minute_close, exchange) if name == "coinbase" else None
+    return CryptoSource(name, venue, partial(_exchange_candles, exchange, page_size, params), minute_close)
 
 
 def _normalize(candles: Iterable[Candle], start: date, end: date) -> list[DailyBar]:
@@ -215,6 +230,32 @@ class CryptoMarketProvider:
     def _disallow(self, name: str, now: datetime) -> None:
         self._history = {key: value for key, value in self._history.items() if key[1] != name}
         self._denied_until[name] = now + RETRY_DELAY
+
+    def minute_closes(self, instrument_id: str, start: datetime, end: datetime) -> tuple[str, float, float] | None:
+        if instrument_id != "CRYPTO:BTC-USD" or start.utcoffset() is None or end.utcoffset() is None:
+            return None
+        start, end = start.astimezone(UTC), end.astimezone(UTC)
+        if start >= end or any(at.second or at.microsecond for at in (start, end)):
+            return None
+        instrument = INSTRUMENTS_BY_ID[instrument_id]
+        with self._lock:
+            now = self._clock().astimezone(UTC)
+            if end > now:
+                return None
+            for source in self._sources[instrument.currency]:
+                lookup = source.minute_close
+                if lookup is None or now < self._denied_until.get(source.name, now):
+                    continue
+                try:
+                    first = lookup(instrument, start)
+                    if first is None:
+                        continue
+                    last = lookup(instrument, end)
+                except (ccxt.BaseError, HTTPError, *FEED_ERRORS):
+                    continue
+                if last is not None:
+                    return source.name, first, last
+        return None
 
     def snapshot_from(self, instrument_id: str, vendor: str) -> MarketData | None:
         data = self.snapshot(instrument_id, vendor=vendor)

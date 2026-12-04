@@ -64,6 +64,9 @@ CREATE INDEX IF NOT EXISTS macro_replay ON macro_vintage(series, observed DESC, 
 CREATE TABLE IF NOT EXISTS prediction_observation (
     series TEXT NOT NULL, mark_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(series, mark_id)
 );
+CREATE TABLE IF NOT EXISTS prediction_window (
+    series TEXT NOT NULL, mark_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(series, mark_id)
+);
 CREATE TABLE IF NOT EXISTS financial_event (id TEXT PRIMARY KEY, published TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS event_published ON financial_event(published DESC);
 CREATE TABLE IF NOT EXISTS financial_event_analysis (
@@ -102,6 +105,20 @@ MONITOR_SELECT = """
                     '$.lastError', r.last_error, '$.lastSuccessAt', r.last_success)
     FROM monitor_rule AS m LEFT JOIN monitor_recovery AS r ON r.monitor_id = m.id AND r.revision = m.revision
 """
+
+
+class ProbabilityWindow(BaseModel):
+    marks: list[MarketMark]
+    alerted_direction: Literal[-1, 0, 1] = 0
+
+
+@dataclass(frozen=True)
+class ProbabilityObservation:
+    series: str
+    mark: MarketMark
+    evidence: EvidenceItem
+    tracked: bool
+    window: ProbabilityWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -239,13 +256,21 @@ def _complete_run(db: sqlite3.Connection, run: StoredRun, now: datetime, status:
                         (done.status, done.model_dump_json(), done.id))
     if cursor.rowcount != 1:
         raise ResearchConflict("run_expired")
-    if run.monitorRevision is None or (not run.scheduled and success_at is None):
+    market_closed = reason == "probability_market_closed"
+    if run.monitorRevision is None or (not run.scheduled and success_at is None and not market_closed):
         return
     monitor = _row(db.execute(MONITOR_SELECT + "WHERE m.id = ? AND m.revision = ?",
                               (run.taskId, run.monitorRevision)).fetchone(), Monitor)
     if monitor is None:
         return
-    if run.scheduled:
+    if market_closed and monitor.polymarketTracking is not None:
+        monitor.enabled = False
+        monitor.retryCount = 0
+        monitor.nextRetryAt = None
+        monitor.lastError = None
+        db.execute("UPDATE monitor_rule SET enabled = 0, data = ? WHERE id = ?",
+                   (monitor.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS), monitor.id))
+    elif run.scheduled:
         failed = status == "failed"
         retry_at = now + RETRY_DELAY
         monitor.retryCount = run.retryAttempt if failed else 0
@@ -377,20 +402,27 @@ class ResearchStore:
         snapshots: dict[str, Overview] | None = None, batch: SourceBatch | None = None,
         events: list[StoredFinancialEvent] | None = None, event_analyses: dict[str, StoredEventAnalysis] | None = None,
         evaluations: list[PredictionEvaluation] | None = None,
-        observation: tuple[str, MarketMark, EvidenceItem] | None = None,
+        observation: ProbabilityObservation | None = None,
         notifications: list[tuple[str, str, str, str]] | None = None,
         status: str = "completed", reason: str | None = None,
     ) -> None:
         with self.connect() as db:
             _complete_run(db, run, now, status, reason, report.createdAt if report else None)
-            if observation:
-                series, mark, item = observation
-                if mark.quality == "midpoint":
+            if observation is not None:
+                series, mark = observation.series, observation.mark
+                if observation.tracked and db.execute("SELECT 1 FROM monitor_rule WHERE id = ? AND revision = ?",
+                                                      (series, run.monitorRevision)).fetchone() is None:
+                    raise ResearchConflict("monitor_changed")
+                db.execute("""
+                    INSERT INTO prediction_observation VALUES (?, ?, ?) ON CONFLICT(series, mark_id) DO UPDATE SET
+                    data = excluded.data
+                """, (series, mark.id, mark.model_dump_json()))
+                if observation.window is not None:
                     db.execute("""
-                        INSERT INTO prediction_observation VALUES (?, ?, ?) ON CONFLICT(series, mark_id) DO UPDATE SET
+                        INSERT INTO prediction_window VALUES (?, ?, ?) ON CONFLICT(series, mark_id) DO UPDATE SET
                         data = excluded.data
-                    """, (series, mark.id, mark.model_dump_json()))
-                    _archive_evidence(db, [item])
+                    """, (series, mark.id, observation.window.model_dump_json()))
+                _archive_evidence(db, [observation.evidence])
             if report is not None and batch is not None:
                 db.execute("INSERT INTO research_report VALUES (?, ?, ?, ?, ?)",
                            (report.id, report.period, _iso(report.createdAt), report.model_dump_json(), batch.model_dump_json()))
@@ -454,6 +486,11 @@ class ResearchStore:
         with self.connect() as db:
             return _row(db.execute("SELECT data FROM prediction_observation WHERE series = ? AND mark_id = ?",
                                    (series, mark_id)).fetchone(), MarketMark)
+
+    def probability_window(self, series: str, mark_id: str) -> ProbabilityWindow | None:
+        with self.connect() as db:
+            return _row(db.execute("SELECT data FROM prediction_window WHERE series = ? AND mark_id = ?",
+                                   (series, mark_id)).fetchone(), ProbabilityWindow)
 
     def claim_delivery(self, now: datetime, channels: tuple[str, ...]) -> tuple[str, str, str, str] | None:
         due = _iso(now)
@@ -811,6 +848,11 @@ class ResearchStore:
             monitor = Monitor(**fields, id=monitor_id or uuid4().hex,
                               revision=current.revision + 1 if current else 1, nextRunAt=next_at,
                               lastRunAt=current.lastRunAt if current else None, lastSuccessAt=current.lastSuccessAt if current else None)
+            if current is not None and (current.polymarketTracking or monitor.polymarketTracking):
+                settings = {"conditionId", "probabilityOutcome", "thresholdPp", "instruments", "polymarketTracking"}
+                if current.model_dump(include=settings) != monitor.model_dump(include=settings):
+                    db.execute("DELETE FROM prediction_window WHERE series = ?", (monitor.id,))
+                    db.execute("DELETE FROM prediction_observation WHERE series = ?", (monitor.id,))
             db.execute("""
                 INSERT INTO monitor_rule VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                 enabled = excluded.enabled, next_run = excluded.next_run, revision = excluded.revision, data = excluded.data

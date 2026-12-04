@@ -137,7 +137,8 @@ def create_app(
     intraday = getattr(market_provider, "intraday_price", None)
     app.state.research = ResearchEngine(research_store or ResearchStore(),
                                         {item.id: item for item, _ in instruments.values()},
-                                        current_overview, automatic=research_automatic, intraday=intraday, overview_from=overview_from)
+                                        current_overview, automatic=research_automatic, intraday=intraday, overview_from=overview_from,
+                                        minute_closes=getattr(crypto_provider, "minute_closes", None))
     app.include_router(prediction_router)
     app.include_router(research_router)
     return app

@@ -4980,12 +4980,20 @@
           },
           "probabilityOutcome": {
             "type": "string",
-            "enum": [
-              "Yes",
-              "No"
-            ],
+            "maxLength": 240,
+            "minLength": 1,
             "title": "Probabilityoutcome",
             "default": "Yes"
+          },
+          "polymarketTracking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketTracking"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "thresholdPp": {
             "type": "number",
@@ -5177,12 +5185,20 @@
           },
           "probabilityOutcome": {
             "type": "string",
-            "enum": [
-              "Yes",
-              "No"
-            ],
+            "maxLength": 240,
+            "minLength": 1,
             "title": "Probabilityoutcome",
             "default": "Yes"
+          },
+          "polymarketTracking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketTracking"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "thresholdPp": {
             "type": "number",
@@ -5306,12 +5322,20 @@
           },
           "probabilityOutcome": {
             "type": "string",
-            "enum": [
-              "Yes",
-              "No"
-            ],
+            "maxLength": 240,
+            "minLength": 1,
             "title": "Probabilityoutcome",
             "default": "Yes"
+          },
+          "polymarketTracking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketTracking"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "thresholdPp": {
             "type": "number",
@@ -5531,7 +5555,8 @@
               "intraday_return",
               "mean_event_return",
               "implied_probability",
-              "probability_change"
+              "probability_change",
+              "btc_window_return"
             ],
             "title": "Metric"
           },
@@ -5972,6 +5997,47 @@
           "association"
         ],
         "title": "PolymarketEvidence"
+      },
+      "PolymarketTracking": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "adjacent",
+              "rolling_hour"
+            ],
+            "title": "Mode",
+            "default": "adjacent"
+          },
+          "marketEndUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketendutc"
+          },
+          "associationReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Associationreason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PolymarketTracking"
       },
       "Portfolio": {
         "properties": {

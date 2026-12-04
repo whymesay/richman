@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -75,6 +76,35 @@ class PredictionExecutionTest(TestCase):
         self.prices.mu_quote = IntradayPrice(quoted_at, price)
         report = client.post(f"{ROOT}/run", json={"period": "intraday"}).raise_for_status().json()
         return next(mark["evidenceId"] for mark in report["marks"] if mark["id"] == f"{MU}:intraday")
+
+    def test_provider_recovery_keeps_original_prediction_source_and_intraday_baseline(self):
+        original = self.prices.snapshot
+        recovered = False
+        source_reads = []
+
+        def current(asset):
+            data = original(asset)
+            if recovered:
+                return replace(data, market_meta=data.market_meta.model_copy(update={"source": "yfinance"}))
+            return data
+
+        def snapshot_from(asset, vendor):
+            source_reads.append((asset, vendor))
+            return original(asset) if vendor == "alpaca" else None
+
+        self.prices.snapshot = current
+        self.prices.snapshot_from = snapshot_from
+        with TestClient(self.app()) as client:
+            prediction = self.predict(client)
+            recovered = True
+            evidence_id = self.archive_quote(client, october(9, 16, 21), october(9, 16, 5), 116)
+            self.assertEqual(client.get(f"{ROOT}/evidence/{evidence_id}").json()["source"], "alpaca")
+            self.prices.now = october(9, 21)
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            result = client.get(f"{PREDICTIONS}/{prediction['id']}").raise_for_status().json()
+        self.assertEqual(result["status"], "evaluated")
+        self.assertEqual((result["evaluation"]["source"], result["evaluation"]["endClose"]), ("alpaca", 114))
+        self.assertEqual(source_reads, [(MU, "alpaca"), (MU, "alpaca")])
 
     def test_first_quote_and_specified_close_use_archived_entry_and_keep_target(self):
         with TestClient(self.app()) as client:

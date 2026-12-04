@@ -13,13 +13,15 @@ from exchange_calendars import get_calendar
 from fastapi.concurrency import run_in_threadpool
 from pydantic import TypeAdapter, ValidationError
 
+from .crypto import CRYPTO_VENDORS, SOURCE_ORDER
 from .market import NEW_YORK, IntradayPrice
+from .market_vendors import EQUITY_VENDORS, NEWS_VENDORS
 from .models import Instrument, Overview, SourceMeta
 from .notifications import (
     research_notification_body, research_notifiers_from_env, research_report_base_url, send_research_notification,
 )
-from .polymarket import PredictionDetail, PredictionMarkets
-from .polymarket_source import DEMO_OPEN, PublicPolymarket, UpstreamUnavailable
+from .polymarket import PREDICTION_VENDORS, PredictionDetail, PredictionMarkets
+from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
 from .research_analysis import (
     BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, assets_for, collect_news, compare, current_mark_status,
     event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks, material_claims,
@@ -28,7 +30,7 @@ from .research_analysis import (
 )
 from .research_cpi import CpiReplay
 from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
-from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction
+from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction, pending_prediction_status
 from .research_model import LocalResearchModel, ModelReadError, ModelReading
 from .research_models import (
     Claim, ConditionId, EventConclusion, EvidenceItem, MarketMark, ModelDiagnostic, Monitor, MonitorDraft,
@@ -36,8 +38,9 @@ from .research_models import (
     StoredRun, ToolFinding, WorkspaceResult,
 )
 from .research_query import plan_workspace, research_tools, sec_findings
-from .research_sources import ResearchSources, SourceBatch
+from .research_sources import ResearchSources, SourceBatch, _FRED_TIMEZONE
 from .research_store import ResearchConflict, ResearchStore
+from .vendor_config import vendor_order
 
 
 LOGGER = logging.getLogger("uvicorn.error.richman.research")
@@ -69,11 +72,16 @@ def next_run(task: MonitorDraft, now: datetime) -> datetime:
 def _with_fallback(batch: SourceBatch, prior: SourceBatch, now: datetime) -> SourceBatch:
     failed = {status.source for status in batch.statuses if status.status == "unavailable"}
     recovered = set()
+    present = {series.id for series in batch.macro}
+    today = now.astimezone(_FRED_TIMEZONE).date()
     for series in prior.macro:
-        source = f"fred:{series.id}"
-        if source in failed:
+        status = prior.macro_status(series.id)
+        source = status.source if status else f"fred:{series.id}"
+        if (series.id not in present and source in failed
+                and all(point.date < today and point.vintageDate < today for point in series.observations)):
             recovered.add(source)
             batch.macro.append(series)
+            present.add(series.id)
     for event in prior.calendar:
         if event.source in failed and event.date >= now.astimezone(NEW_YORK).date():
             recovered.add(event.source)
@@ -98,10 +106,12 @@ class ResearchEngine:
         self, store: ResearchStore, instruments: dict[str, Instrument], overview: Callable[[str], Overview], *,
         automatic: bool = False, sources: ResearchSources | None = None, clock: Callable[[], datetime] | None = None,
         intraday: Callable[[str], IntradayPrice | None] | None = None,
+        overview_from: Callable[[str, str], Overview | None] | None = None,
     ):
         self.store = store
         self.instruments = instruments
         self.overview = overview
+        self.overview_from = overview_from
         self.intraday = intraday
         self.automatic = automatic
         self.sources = sources or ResearchSources.from_env()
@@ -130,12 +140,30 @@ class ResearchEngine:
         return list(dict.fromkeys((*self.assets, *self.store.watched_instruments())))
 
     def settings(self) -> SourceSettings:
+        equity = vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
+        crypto = vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
+        news = vendor_order("RICHMAN_NEWS_VENDORS", NEWS_VENDORS)
+        prediction = vendor_order("RICHMAN_PREDICTION_VENDORS", PREDICTION_VENDORS)
+        exchanges = (*SOURCE_ORDER["USD"], *SOURCE_ORDER["USDT"])
+        if not crypto:
+            crypto = vendor_order("RICHMAN_CRYPTO_SOURCES", exchanges)
+        market_vendors = set(equity).union(crypto, news)
+        skewtape = "skewtape" in prediction and bool(getenv("SKEWTAPE_API_KEY", "").strip())
         channels = {
-            "Alpaca": bool(getenv("APCA_API_KEY_ID") and getenv("APCA_API_SECRET_KEY")), "Massive": bool(getenv("MASSIVE_API_KEY")),
-            "交易所现货": bool(getenv("RICHMAN_CRYPTO_SOURCES")), "Polymarket": getenv("RICHMAN_POLYMARKET_MODE") == "live",
-            "AIHOT": bool(getenv("RICHMAN_AIHOT_URL") and getenv("RICHMAN_AIHOT_QUERIES")), "FRED / ALFRED": bool(getenv("FRED_API_KEY")),
-            "SEC EDGAR": bool(getenv("RICHMAN_SEC_USER_AGENT")), "RSS / Atom": bool(getenv("RICHMAN_RESEARCH_RSS")),
-            "Binance USDⓈ-M 衍生品": self.use_derivatives, "官方发布日历": bool(getenv("RICHMAN_RESEARCH_CALENDARS")),
+            "Yahoo Finance": "yfinance" in market_vendors,
+            "Alpha Vantage": "alpha_vantage" in market_vendors and bool(getenv("ALPHA_VANTAGE_API_KEY", "").strip()),
+            "Alpaca": (not equity or "alpaca" in equity) and bool(getenv("APCA_API_KEY_ID") and getenv("APCA_API_SECRET_KEY")),
+            "Massive": (not equity or not news or "massive" in market_vendors) and bool(getenv("MASSIVE_API_KEY")),
+            "交易所现货": any(name in crypto for name in ("coinbase", "binance", "okx", "massive")),
+            "Polymarket": "polymarket" in prediction or (not prediction and getenv("RICHMAN_POLYMARKET_MODE") == "live"),
+            "Skewtape": skewtape,
+            "AIHOT": (not news or "aihot" in news) and bool(getenv("RICHMAN_AIHOT_URL") and getenv("RICHMAN_AIHOT_QUERIES")),
+            "FRED / ALFRED": "fred" in self.sources.macro_vendors,
+            "SEC EDGAR": "sec_edgar" in self.sources.filing_vendors,
+            "GDELT Cloud（宏观）": "gdelt_cloud" in self.sources.macro_vendors,
+            "GDELT Cloud（财报）": "gdelt_cloud" in self.sources.filing_vendors,
+            "RSS / Atom": bool(getenv("RICHMAN_RESEARCH_RSS")), "Binance USDⓈ-M 衍生品": self.use_derivatives,
+            "官方发布日历": bool(getenv("RICHMAN_RESEARCH_CALENDARS")),
         }
         latest = self.store.latest()
         watched = self._watched_assets()
@@ -245,8 +273,10 @@ class ResearchEngine:
             draft = MonitorDraft(name=name, trigger=trigger, period=period)
             self.store.seed_monitor(Monitor(**draft.model_dump(), id=f"sys-{period}", revision=1, nextRunAt=next_run(draft, self.now())))
 
-    def _snapshot(self, asset: str) -> Overview | None:
+    def _snapshot(self, asset: str, vendor: str | None = None) -> Overview | None:
         try:
+            if vendor is not None:
+                return self.overview_from(asset, vendor) if self.overview_from else None
             return self.overview(asset)
         except (OSError, UpstreamUnavailable, ValueError):
             LOGGER.warning("Research instrument unavailable")
@@ -269,7 +299,7 @@ class ResearchEngine:
     async def _quote(self, markets: PredictionMarkets, condition: str, outcome: str) -> tuple[MarketMark, EvidenceItem, PredictionDetail] | None:
         try:
             async with asyncio.timeout(12):
-                detail = await markets.detail(condition)
+                detail = await markets.probability_detail(condition, outcome)
         except (UpstreamUnavailable, TimeoutError):
             return None
         if detail is not None:
@@ -355,8 +385,8 @@ class ResearchEngine:
         now = self.now()
         batch = _with_fallback(fresh_sources, old_batch, now)
         extras = await derivatives(now) if self.use_derivatives else ([], [])
-        arb = (await complete_set_signal(markets.source, probability[2], self.now)
-               if probability and isinstance(markets.source, PublicPolymarket) else None)
+        official = probability[2]._official_source if probability else None
+        arb = await complete_set_signal(official, probability[2], self.now) if official is not None and probability else None
         return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
                                    (quote_mark, quote_evidence) if probability else None, quote_previous, observation, extras, arb,
                                    watched=watched)
@@ -382,7 +412,9 @@ class ResearchEngine:
         marks.extend(other_marks)
         evidence.extend(other_evidence)
         if period == "intraday" and self.intraday is not None:
-            minutes, price_evidence = await run_in_threadpool(intraday_marks, snapshots, self.intraday, self.now)
+            minutes, price_evidence = await run_in_threadpool(
+                intraday_marks, snapshots, self.intraday, self.now, self._snapshot,
+            )
             marks.extend(minutes)
             evidence.extend(price_evidence)
         marks.extend(extras[0])
@@ -450,7 +482,7 @@ class ResearchEngine:
         limits = ["美股日线在实际收盘满 20 分钟后更新。盘中报告有可用的 Alpaca 延迟分钟线时同时显示，相关性和历史对照仍以完整日线计算。",
                   "跨市场比较使用共同交易日期，各市场收盘时点不同。相似日期按同方向及涨跌幅接近程度匹配，因果关系待验证。"]
         if not batch.macro:
-            limits.append("宏观观测暂缺。配置 FRED 后可核对利率、美元、通胀和就业数据。")
+            limits.append("宏观观测暂缺。可配置宏观数据来源以核对利率、美元、通胀和就业数据。")
         if any(mark.source == "demo" for mark in marks) or any(item.source == "demo" for item in evidence):
             limits.append("部分来源是本地合成样例。仅使用同类来源比较样例与样例、真实行情与真实行情。")
         if probability:
@@ -579,8 +611,18 @@ class ResearchEngine:
 
     def _evaluate(self, pending: list[Prediction], snapshots: dict[str, Overview], now: datetime) -> list[PredictionEvaluation]:
         evaluations = []
+        original_sources = {}
         for prediction in pending:
-            overview = snapshots.get(prediction.instrumentId)
+            asset = prediction.instrumentId
+            overview = snapshots.get(asset)
+            if self.overview_from and asset in self.instruments and (overview is None or overview.marketMeta.source != prediction.source):
+                status = pending_prediction_status(prediction, self.instruments[asset].assetClass, now, snapshots.get)
+                if status == "pending":
+                    continue
+                key = (asset, prediction.source)
+                if key not in original_sources:
+                    original_sources[key] = self._snapshot(*key)
+                overview = original_sources[key] or overview
             if overview is not None:
                 evaluation = evaluate_prediction(prediction, overview, snapshots.get(prediction.benchmarkId), now=now,
                                                  quotes=self.store.prediction_quotes)

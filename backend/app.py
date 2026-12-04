@@ -9,11 +9,13 @@ from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
 
 from .aihot import AIHotNews
-from .alpaca_stocks import AlpacaUsEquityProvider, us_equity_provider_from_env
+from .alpaca_stocks import AlpacaUsEquityProvider
 from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
 from .crypto import CryptoMarketProvider
 from .demo import DemoUsEquityProvider, demo_brief
 from .market import MarketDataProvider, overview_for
+from .market_vendors import NewsVendors, equity_and_news_from_env
+from .massive_stocks import MassiveUsEquityProvider
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, Overview
 from .notifications import brief_notifier_from_env, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
@@ -34,6 +36,7 @@ def create_app(
     brief_notifier: Apprise | None = None,
     research_store: ResearchStore | None = None,
     research_automatic: bool = False,
+    news_vendors: NewsVendors | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -53,7 +56,7 @@ def create_app(
     interpreter = interpret if interpret is not None else OpenAIBrief.from_env() or demo_brief
     providers = (market_provider,) if crypto_provider is None else (market_provider, crypto_provider)
     instruments = {instrument.id: (instrument, feed) for feed in providers for instrument in feed.instruments()}
-    aihot = AIHotNews.from_env()
+    aihot = AIHotNews.from_env() if news_vendors is None else None
     not_found = {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."}
 
     def current_overview(instrument_id: str) -> Overview:
@@ -61,10 +64,22 @@ def create_app(
         if entry is None:
             raise HTTPException(status_code=404, detail="instrument_not_found")
         instrument, feed = entry
+        if news_vendors is not None:
+            if isinstance(feed, (AlpacaUsEquityProvider, MassiveUsEquityProvider)):
+                data = feed.snapshot(instrument_id, include_news=False)
+            else:
+                data = feed.snapshot(instrument_id)
+            return overview_for(instrument, news_vendors.apply(instrument, data))
         data = feed.snapshot(instrument_id)
         if aihot is not None:
             data = aihot.apply(instrument_id, data)
         return overview_for(instrument, data)
+
+    def overview_from(instrument_id: str, vendor: str) -> Overview | None:
+        instrument, feed = instruments[instrument_id]
+        load = getattr(feed, "snapshot_from", None)
+        data = load(instrument_id, vendor) if load else None
+        return overview_for(instrument, data) if data is not None else None
 
     @app.get("/api/v1/instruments", tags=["Research"], summary="List supported instruments")
     def list_instruments() -> list[Instrument]:
@@ -119,19 +134,25 @@ def create_app(
         news = article.news
         return f"{news.title}\n{news.publisher} · {news.publishedAt.isoformat()}\n\n{article.body}\n"
 
-    intraday = market_provider.intraday_price if isinstance(market_provider, AlpacaUsEquityProvider) else None
+    intraday = getattr(market_provider, "intraday_price", None)
     app.state.research = ResearchEngine(research_store or ResearchStore(),
                                         {item.id: item for item, _ in instruments.values()},
-                                        current_overview, automatic=research_automatic, intraday=intraday)
+                                        current_overview, automatic=research_automatic, intraday=intraday, overview_from=overview_from)
     app.include_router(prediction_router)
     app.include_router(research_router)
     return app
 
 
-app = create_app(
-    provider=us_equity_provider_from_env(),
-    crypto_provider=CryptoMarketProvider.from_env(),
-    brief_notifier=brief_notifier_from_env(),
-    research_store=ResearchStore(research_database_path()),
-    research_automatic=getenv("RICHMAN_RESEARCH_AUTO", "1") == "1",
-)
+def create_app_from_env() -> FastAPI:
+    provider, news_vendors = equity_and_news_from_env()
+    return create_app(
+        provider=provider,
+        crypto_provider=CryptoMarketProvider.from_env(),
+        brief_notifier=brief_notifier_from_env(),
+        research_store=ResearchStore(research_database_path()),
+        research_automatic=getenv("RICHMAN_RESEARCH_AUTO", "1") == "1",
+        news_vendors=news_vendors,
+    )
+
+
+app = create_app_from_env()

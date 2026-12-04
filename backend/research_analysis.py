@@ -18,7 +18,7 @@ from .research_models import (
     Nature, PolymarketAssociation, PolymarketEvidence, Reading, Relationship, ResearchPeriod, Signal, StoredEventAnalysis,
     StoredFinancialEvent, Thesis, ThesisReview,
 )
-from .research_sources import MacroPoint, MacroSeries, SourceBatch
+from .research_sources import GDELT_FILINGS_SOURCE, GDELT_MACRO_SOURCE, MacroPoint, MacroSeries, SourceBatch, filing_available_at
 
 
 INDEX_ID = "XNAS:QQQ"
@@ -80,6 +80,22 @@ def _news_evidence(overview: Overview, now: datetime) -> list[EvidenceItem]:
     ) for article in overview.news if article.publishedAt <= now]
 
 
+def news_available_at(item: EvidenceItem) -> datetime | None:
+    if item.eventDate is not None and item.source.startswith(GDELT_FILINGS_SOURCE):
+        return filing_available_at(item.eventDate)
+    return item.publishedAt
+
+
+def filing_archive(item: EvidenceItem) -> str | None:
+    if item.url is None or not item.source.startswith(("sec:", GDELT_FILINGS_SOURCE)):
+        return None
+    parts = urlsplit(item.url)
+    match = re.fullmatch(r"/Archives/edgar/data/([0-9]+)/([0-9]{18})/[^/]+", parts.path)
+    if parts.hostname == "www.sec.gov" and match:
+        return f"https://www.sec.gov/Archives/edgar/data/{int(match[1])}/{match[2]}/"
+    return None
+
+
 def collect_news(snapshots: dict[str, Overview], batch: SourceBatch, now: datetime) -> list[EvidenceItem]:
     news = {}
     for overview in snapshots.values():
@@ -91,7 +107,14 @@ def collect_news(snapshots: dict[str, Overview], batch: SourceBatch, now: dateti
     for document in batch.documents:
         if document.publishedAt > now:
             continue
-        doc_id = key("article", _canonical_url(str(document.url)), document.publishedAt, document.title, False)
+        day = None
+        detail = document.publisher
+        if document.source.startswith(GDELT_FILINGS_SOURCE):
+            doc_id = key("filing", document.id)
+            day = document.publishedAt.astimezone(NEW_YORK).date() - timedelta(days=1)
+            detail += " · 仅有申报日期，按纽约时间次日零点计入研究。"
+        else:
+            doc_id = key("article", _canonical_url(str(document.url)), document.publishedAt, document.title, False)
         previous = news.get(doc_id)
         instruments = sorted(set(document.instruments + (previous.instruments if previous else [])))
         if previous and (_NEWS_NATURE_RANK[previous.nature] < _NEWS_NATURE_RANK[document.kind]
@@ -102,10 +125,11 @@ def collect_news(snapshots: dict[str, Overview], batch: SourceBatch, now: dateti
         news[doc_id] = EvidenceItem(
             id=key(doc_id, str(document.url), document.material.model_dump_json()) if document.material else doc_id,
             kind="news", title=document.title, source=document.source, url=str(document.url), material=document.material,
-            publishedAt=document.publishedAt, observedAt=now, nature=document.kind, detail=document.publisher,
+            eventDate=day, publishedAt=document.publishedAt if day is None else None,
+            observedAt=now, nature=document.kind, detail=detail,
             instruments=instruments,
         )
-    return sorted(news.values(), key=lambda article: article.publishedAt or now, reverse=True)
+    return sorted(news.values(), key=lambda article: news_available_at(article) or now, reverse=True)
 
 
 def _title_key(title: str) -> str:
@@ -143,30 +167,42 @@ def event_groups(
 ) -> list[StoredFinancialEvent]:
     cache = {event.id: event for event in existing}
     owners = {item.id: event.id for event in existing for item in event.evidence}
+    filings = {}
+    filing_owners = {}
+    for event in existing:
+        filings[event.id] = {archive for item in event.evidence if (archive := filing_archive(item))}
+        for archive in filings[event.id]:
+            filing_owners.setdefault(archive, event.id)
     earliest = {
-        event.id: event.firstPublishedAt or min((item.publishedAt for item in event.evidence if item.publishedAt is not None),
+        event.id: event.firstPublishedAt or min((at for item in event.evidence if (at := news_available_at(item)) is not None),
                                                default=event.publishedAt)
         for event in existing
     }
     for article in news:
-        published = article.publishedAt
+        published = news_available_at(article)
         if published is None:
             continue
         title = _title_key(article.title)
         if not title:
             continue
-        event_id = owners.get(article.id) or key("event", article.id)
+        archive = filing_archive(article)
+        filing_owner = filing_owners.get(archive) if archive else None
+        event_id = owners.get(article.id) or filing_owner or key("event", archive or article.id)
         similar = cache.get(event_id)
         if similar is None:
             link = _canonical_url(article.url) if article.url else None
             similar = next((event for event in cache.values()
                             if (event.evidence[0].source == "demo") == (article.source == "demo")
+                            and (archive is None or not filings.get(event.id) or archive in filings[event.id])
                             and event.publishedAt - EVENT_WINDOW <= published <= earliest[event.id] + EVENT_WINDOW
                             and (_title_key(event.title) == title
                                  or link and any(item.url and _canonical_url(item.url) == link for item in event.evidence)
                                  or len(title) >= 26 and SequenceMatcher(None, _title_key(event.title), title, autojunk=False).ratio() >= 0.91)), None)
             if similar is not None:
                 event_id = similar.id
+        if archive:
+            filing_owners.setdefault(archive, event_id)
+            filings.setdefault(event_id, set()).add(archive)
         previous = {item.id: item for item in similar.evidence} if similar else {}
         member = previous.get(article.id)
         if original := archived.get(article.id) or member:
@@ -175,8 +211,10 @@ def event_groups(
         previous[article.id] = article
         # 同一原文由多个源转报时只保留一条，优先保留明确的官方来源。
         by_link = {}
-        for item in sorted(previous.values(), key=lambda entry: _NEWS_NATURE_RANK[entry.nature]):
+        for item in sorted(previous.values(), key=lambda entry: (_NEWS_NATURE_RANK[entry.nature], entry.source.startswith(GDELT_FILINGS_SOURCE))):
             link = _canonical_url(item.url) if item.url else item.id
+            if item.source.startswith(GDELT_FILINGS_SOURCE):
+                link = (link, item.source)
             if link in by_link:
                 merged = by_link[link]
                 instruments = sorted(set(merged.instruments + item.instruments))
@@ -289,17 +327,25 @@ def current_mark_status(mark: MarketMark, now: datetime, *, completed_equity: bo
 
 def intraday_marks(
     snapshots: dict[str, Overview], load: Callable[[str], IntradayPrice | None], clock: Callable[[], datetime],
+    overview_from: Callable[[str, str], Overview | None] | None = None,
 ) -> tuple[list[MarketMark], list[EvidenceItem]]:
     marks, evidence = [], []
     for asset, snapshot in snapshots.items():
-        meta = snapshot.marketMeta
-        if snapshot.instrument.assetClass != "equity" or meta.source != "alpaca" or meta.status != "fresh" or not snapshot.bars:
+        if snapshot.instrument.assetClass != "equity":
+            continue
+        if snapshot.marketMeta.source != "alpaca" and overview_from is None:
             continue
         quote = load(asset)
         if quote is None or not _current_delayed_quote(quote.through, clock()):
             continue
+        daily = snapshot
+        if snapshot.marketMeta.source != "alpaca" and overview_from:
+            daily = overview_from(asset, "alpaca")
+        if daily is None or daily.marketMeta.source != "alpaca" or daily.marketMeta.status != "fresh" or not daily.bars:
+            continue
+        meta = daily.marketMeta
         session = quote.through.astimezone(NEW_YORK).date()
-        baseline = snapshot.bars[-1]
+        baseline = daily.bars[-1]
         if baseline.sessionDate != equity_calendar(session.year).previous_session(session.isoformat()).date():
             continue
         move = (quote.price / baseline.close - 1) * 100
@@ -319,25 +365,26 @@ def intraday_marks(
     return marks, evidence
 
 
-def macro_evidence(series: MacroSeries, point: MacroPoint, observed_at: datetime | None) -> EvidenceItem:
+def macro_evidence(series: MacroSeries, point: MacroPoint, observed_at: datetime | None, source: str) -> EvidenceItem:
+    identity = ("macro", series.id, point.date, point.vintageDate, point.value)
+    gdelt = source.startswith(GDELT_MACRO_SOURCE)
     return EvidenceItem(
-        id=key("macro", series.id, point.date, point.vintageDate, point.value), kind="macro",
-        title=MACRO_NAMES.get(series.id, series.title), source=f"fred:{series.id}", eventDate=point.date,
+        id=key(*identity, source) if gdelt else key(*identity), kind="macro",
+        title=MACRO_NAMES.get(series.id, series.title), source=source, eventDate=point.date,
         observedAt=observed_at, url=str(series.url), value=point.value, unit="%" if series.unit == "Percent" else "指数点",
-        detail=f"ALFRED 查询版本 {point.vintageDate.isoformat()}。",
+        detail=f"GDELT Cloud 版本 {point.vintageDate.isoformat()}。" if gdelt else f"ALFRED 查询版本 {point.vintageDate.isoformat()}。",
     )
 
 
 def macro_marks(batch: SourceBatch, now: datetime) -> tuple[list[MarketMark], list[EvidenceItem]]:
     marks, evidence = [], []
-    statuses = {status.source: status for status in batch.statuses}
     for series in batch.macro:
         if not series.observations:
             continue
         newest = series.observations[-1]
         movement = newest.value - series.observations[-2].value if len(series.observations) > 1 else None
-        state = statuses.get(f"fred:{series.id}")
-        item = macro_evidence(series, newest, state.fetchedAt if state else now)
+        state = batch.macro_status(series.id)
+        item = macro_evidence(series, newest, state.fetchedAt if state else now, state.source if state else f"fred:{series.id}")
         evidence.append(item)
         marks.append(MarketMark(id=series.id, name=item.title, category="macro", value=newest.value, unit=item.unit,
                                 move=movement, moveUnit="pp" if item.unit == "%" else "points", date=newest.date,

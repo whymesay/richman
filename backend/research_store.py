@@ -13,7 +13,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from .models import Overview
-from .research_analysis import EVENT_WINDOW, event_evidence_versions, macro_evidence, with_event_analysis
+from .research_analysis import EVENT_WINDOW, event_evidence_versions, filing_archive, macro_evidence, news_available_at, with_event_analysis
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
@@ -57,7 +57,8 @@ CREATE INDEX IF NOT EXISTS instrument_snapshots ON report_snapshot(instrument_id
 CREATE TABLE IF NOT EXISTS research_evidence (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS macro_vintage (
     series TEXT NOT NULL, period TEXT NOT NULL, observed TEXT NOT NULL, value REAL NOT NULL,
-    evidence_id TEXT REFERENCES research_evidence(id), PRIMARY KEY(series, period, observed)
+    evidence_id TEXT REFERENCES research_evidence(id), vendor TEXT NOT NULL DEFAULT 'fred', vintage TEXT,
+    PRIMARY KEY(series, period, observed)
 );
 CREATE INDEX IF NOT EXISTS macro_replay ON macro_vintage(series, observed DESC, period DESC) WHERE evidence_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS prediction_observation (
@@ -179,25 +180,39 @@ def _archive_evidence(db: sqlite3.Connection, items: list[EvidenceItem]) -> None
 
 def _archive_macro(db: sqlite3.Connection, batch: SourceBatch, at: datetime) -> None:
     observed = _iso(at)
-    statuses = {status.source: status.status for status in batch.statuses}
     for series in batch.macro:
-        if statuses.get(f"fred:{series.id}", "fresh") != "fresh":
+        status = batch.macro_status(series.id)
+        if status and status.status != "fresh":
             continue
-        # 每个观察期内的 observed 唯一。SQLite 取 MAX 所在行的 value。
-        known = {period: value for period, value, _ in db.execute("""
-            SELECT period, value, MAX(observed) FROM macro_vintage WHERE series = ? GROUP BY period
-        """, (series.id,))}
+        source = status.source if status else f"fred:{series.id}"
+        vendor = source.split(":", 1)[0]
+        # 每个观察期内的 observed 唯一。SQLite 取 MAX 所在行的值和版本。
+        known = {period: (value, vintage, last_seen) for period, value, vintage, last_seen in db.execute("""
+            SELECT period, value, vintage, MAX(observed) FROM macro_vintage
+            WHERE series = ? AND vendor = ? GROUP BY period
+        """, (series.id, vendor))}
+        seen_periods = {period for period, in db.execute("SELECT DISTINCT period FROM macro_vintage WHERE series = ?", (series.id,))}
         for point in series.observations:
-            period = point.date.isoformat()
-            if known.get(period) == point.value:
-                continue
+            period, vintage = point.date.isoformat(), point.vintageDate.isoformat()
+            previous = known.get(period)
+            if previous is not None:
+                old_value, old_vintage, last_seen = previous
+                if old_vintage and vintage < old_vintage:
+                    continue
+                if old_value == point.value:
+                    if vendor != "fred" and (old_vintage is None or vintage > old_vintage):
+                        db.execute("UPDATE macro_vintage SET vintage = ? WHERE series = ? AND period = ? AND observed = ?",
+                                   (vintage, series.id, period, last_seen))
+                    continue
             evidence_id = None
-            if known:
-                item = macro_evidence(series, point, at)
+            if previous is not None or (known and period not in seen_periods):
+                item = macro_evidence(series, point, at, source)
                 evidence_id = item.id
                 db.execute("INSERT OR IGNORE INTO research_evidence VALUES (?, ?)", (item.id, item.model_dump_json()))
-            db.execute("INSERT OR IGNORE INTO macro_vintage VALUES (?, ?, ?, ?, ?)",
-                       (series.id, period, observed, point.value, evidence_id))
+            db.execute("""
+                INSERT OR IGNORE INTO macro_vintage(series, period, observed, value, evidence_id, vendor, vintage)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (series.id, period, observed, point.value, evidence_id, vendor, vintage))
 
 
 class ResearchConflict(Exception):
@@ -287,6 +302,10 @@ class ResearchStore:
                 db.executescript(SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    macro_columns = {row[1] for row in db.execute("PRAGMA table_info(macro_vintage)")}
+                    if "vendor" not in macro_columns:
+                        db.execute("ALTER TABLE macro_vintage ADD COLUMN vendor TEXT NOT NULL DEFAULT 'fred'")
+                        db.execute("ALTER TABLE macro_vintage ADD COLUMN vintage TEXT")
                     if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                         reports = db.execute("""
                             SELECT sources, created FROM research_report WHERE json_array_length(sources, '$.macro') > 0
@@ -569,7 +588,7 @@ class ResearchStore:
             """, (instrument,)), EvidenceItem)
 
     def event_candidates(self, news: list[EvidenceItem], archived: list[EvidenceItem]) -> list[StoredFinancialEvent]:
-        published = [item.publishedAt for item in news if item.publishedAt is not None]
+        published = [at for item in news if (at := news_available_at(item)) is not None]
         if not published:
             return []
         start, end = _iso(min(published) - EVENT_WINDOW), _iso(max(published) + EVENT_WINDOW)
@@ -577,17 +596,21 @@ class ResearchStore:
             candidates = _rows(db.execute("""
                 SELECT data FROM financial_event WHERE published BETWEEN ? AND ? ORDER BY published DESC, id
             """, (start, end)), StoredFinancialEvent)
-            if archived:
-                nearby_ids = {item.id for event in candidates for item in event.evidence}
-                missing_ids = [item.id for item in archived if item.id not in nearby_ids]
-                if missing_ids:
-                    candidates.extend(_rows(db.execute("""
-                        SELECT event.data FROM financial_event AS event
-                        WHERE (event.published < ? OR event.published > ?) AND EXISTS (
-                            SELECT 1 FROM json_each(event.data, '$.evidence') AS member
-                            WHERE json_extract(member.value, '$.id') IN (SELECT value FROM json_each(?))
-                        ) ORDER BY event.published DESC, event.id
-                    """, (start, end, dumps(missing_ids))), StoredFinancialEvent))
+            nearby_ids = {item.id for event in candidates for item in event.evidence}
+            missing_ids = [item.id for item in archived if item.id not in nearby_ids]
+            nearby_filings = {archive for event in candidates for item in event.evidence if (archive := filing_archive(item))}
+            missing_filings = {archive for item in news if (archive := filing_archive(item))} - nearby_filings
+            if missing_ids or missing_filings:
+                candidates.extend(_rows(db.execute("""
+                    SELECT event.data FROM financial_event AS event
+                    WHERE (event.published < ? OR event.published > ?) AND EXISTS (
+                        SELECT 1 FROM json_each(event.data, '$.evidence') AS member
+                        WHERE json_extract(member.value, '$.id') IN (SELECT value FROM json_each(?)) OR EXISTS (
+                            SELECT 1 FROM json_each(?) AS filing
+                            WHERE instr(json_extract(member.value, '$.url'), filing.value) = 1
+                        )
+                    ) ORDER BY event.published DESC, event.id
+                """, (start, end, dumps(missing_ids), dumps(sorted(missing_filings)))), StoredFinancialEvent))
             return candidates
 
     def event_analyses(self, event_ids: list[str]) -> dict[str, StoredEventAnalysis]:

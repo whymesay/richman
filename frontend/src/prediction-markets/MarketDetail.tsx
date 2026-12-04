@@ -66,8 +66,8 @@ function SettlementPanel({ result }: { result: MarketDetail['settlementResult'] 
       <h2 id="settlement-title">结算结果</h2>
       {result ? (
         <>
-          <p className="settlement-winner">官方结果 <strong>{result.winningOutcome ?? '按公布比例兑付'}</strong></p>
-          <dl className="outcome-grid" aria-label="各结果兑付比例">
+          {result.winningOutcome && <p className="settlement-winner">获胜结果 <strong>{result.winningOutcome}</strong></p>}
+          {result.payouts ? <dl className="outcome-grid" aria-label="各结果兑付比例">
             {result.payouts.map(({ label, fraction }) => (
               <div className="outcome-card" key={label}>
                 <dt>{label}</dt>
@@ -77,7 +77,7 @@ function SettlementPanel({ result }: { result: MarketDetail['settlementResult'] 
                 </dd>
               </div>
             ))}
-          </dl>
+          </dl> : <p className="panel-note">官方兑付数据暂不可用。</p>}
           {result.resolvedAt && <p className="panel-note settlement-time">结算时间 <MarketTime value={result.resolvedAt} /></p>}
         </>
       ) : <p className="panel-note">官方兑付数据暂不可用。</p>}

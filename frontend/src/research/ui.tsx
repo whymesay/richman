@@ -39,6 +39,13 @@ const errorLabel: Record<string, string> = {
   counter_evidence_not_found: '找不到这条归档反证。', research_claim_not_found: '找不到这条归档判断。',
   prediction_evidence_report_mismatch: '预测证据与原判断来自不同报告，请重新从原报告打开草稿。',
   unknown_research_evidence: '找不到所选版本的证据，请刷新引用后重试。', probability_market_required: '隐含概率监控需要填写 Polymarket 条件 ID。',
+  probability_market_not_found: '找不到该 Polymarket 合约，请返回市场详情核对。',
+  probability_market_closed: '合约已关闭或到期，请选择仍可交易的合约。',
+  probability_outcome_unavailable: '所选结果已不可用，请重新打开合约详情核对。',
+  probability_upstream_unavailable: 'Polymarket 数据暂不可用，请稍后重试。',
+  polymarket_association_reason_required: '请填写并确认所选标的与合约的关联依据。',
+  polymarket_association_instruments_required: '请为这条关联依据选择标的。',
+  polymarket_rolling_interval_too_long: '滚动一小时模式的检查间隔为 15 至 60 分钟。',
   prediction_execution_close_invalid: '请选择有效的交易日收盘。',
   prediction_execution_close_outside_window: '指定收盘须晚于发布时间，并在预测到期收盘或之前。',
   prediction_execution_close_unexpected: '指定收盘规则才需要填写收盘日。',
@@ -413,7 +420,7 @@ export function useResearchAction() {
       setBusy(false);
     }
   }
-  return { busy, message, problem, execute, refresh: revalidator.revalidate };
+  return { busy, message, problem, execute, clearProblem: () => setProblem(''), refresh: revalidator.revalidate };
 }
 
 export function Feedback({ message, problem }: { message?: string; problem?: string }) {

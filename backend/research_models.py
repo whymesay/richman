@@ -387,11 +387,38 @@ class ResearchQuery(Input):
     question: Text
 
 
+WorkspaceTool = Literal["earnings_event_study", "price_replay", "macro_event_study"]
+
+
+class WorkspacePlan(BaseModel):
+    kind: WorkspaceTool | Literal["evidence_review"]
+    instruments: list[str]
+    dataNeeds: list[str]
+    horizon: int | None = None
+    eventCount: int | None = None
+    lookback: int | None = None
+    series: str | None = None
+    startDate: Date | None = None
+    endDate: Date | None = None
+
+
+class EarningsWindow(BaseModel):
+    evidenceId: str
+    sessionDates: list[Date]
+    baselineClose: FiniteFloat | None
+    endClose: FiniteFloat | None
+    returnRatio: FiniteFloat | None
+    missingSessions: list[Date]
+
+
 class ToolFinding(BaseModel):
     title: str
     text: str
     evidenceIds: list[str] = Field(default_factory=list)
     url: str | None = None
+    tool: WorkspaceTool | None = None
+    sampleCount: int | None = None
+    earningsWindows: list[EarningsWindow] = Field(default_factory=list)
 
 
 class WorkspaceResult(BaseModel):
@@ -403,4 +430,5 @@ class WorkspaceResult(BaseModel):
     reading: Reading
     evidence: list[EvidenceItem]
     tools: list[ToolFinding] = Field(default_factory=list)
+    plan: WorkspacePlan | None = None
     limitations: list[str]

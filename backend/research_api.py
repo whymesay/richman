@@ -25,6 +25,7 @@ from .research_models import (
     Nature, PlanInput, ReportClaimRef, ReportSummary, ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest,
     SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
 )
+from .research_query import InvalidWorkspaceDateRange
 from .research_sources import CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ArchiveFilters, ArchivePage, ResearchConflict
 
@@ -349,7 +350,10 @@ def filings(instrument: str, engine: Engine, asOf: date | None = None) -> list[F
 
 @router.post("/workspace")
 async def workspace(query: ResearchQuery, engine: Engine) -> WorkspaceResult:
-    answer = await engine.query(query.question)
+    try:
+        answer = await engine.query(query.question)
+    except InvalidWorkspaceDateRange as exc:
+        raise HTTPException(422, "invalid_workspace_date_range") from exc
     await run_in_threadpool(engine.store.save_workspace_answer, answer)
     return answer
 

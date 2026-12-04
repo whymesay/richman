@@ -127,8 +127,20 @@ export interface Settings {
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
 export interface MacroData { macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
+type WorkspaceTool = 'earnings_event_study' | 'price_replay' | 'macro_event_study';
+interface WorkspacePlan {
+  kind: WorkspaceTool | 'evidence_review'; instruments: string[]; dataNeeds: string[];
+  horizon: number | null; eventCount: number | null; lookback: number | null; series: string | null;
+  startDate: string | null; endDate: string | null;
+}
+interface EarningsWindow {
+  evidenceId: string; sessionDates: string[]; baselineClose: number | null; endClose: number | null;
+  returnRatio: number | null; missingSessions: string[];
+}
 export interface WorkspaceResult { id: string; createdAt: string; question: string; reportId: string | null; method: Method; reading: Reading; evidence: Evidence[];
-  tools: { title: string; text: string; evidenceIds: string[]; url: string | null }[]; limitations: string[] }
+  tools: { title: string; text: string; evidenceIds: string[]; url: string | null; tool: WorkspaceTool | null;
+    sampleCount: number | null; earningsWindows: EarningsWindow[] }[];
+  plan: WorkspacePlan | null; limitations: string[] }
 
 export interface PredictionDraft {
   instrumentId: string; horizon: number; direction: 'bullish' | 'bearish'; probability: number;

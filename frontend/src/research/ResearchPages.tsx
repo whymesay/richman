@@ -412,12 +412,17 @@ export function WorkspacePage() {
   const busy = useNavigation().formMethod === 'POST';
   return <><PageHeading title="AI 研究工作台" />
     <Panel title="向本地研究资料提问"><Form className="research-form" method="post">
-      <label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240} placeholder="例如：BTC 与 QQQ 近期是否分化？哪些材料挑战了存储芯片主题？" /></label>
+      <label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240} placeholder="例如：MU 最近四次财报发布后三个交易日的表现" /></label>
       <div><button className="research-primary" type="submit" disabled={busy}>{busy ? '正在检索…' : '开始研究'}</button></div>
     </Form><Feedback problem={feedback?.problem} /></Panel>
     {result && <WorkspaceAnswer key={result.id} result={result} />}
   </>;
 }
+
+const workspacePlanLabel = {
+  earnings_event_study: '财报事件研究', price_replay: '连续同向价格回测',
+  macro_event_study: '宏观事件研究', evidence_review: '本地证据检索',
+};
 
 function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
   const location = useLocation();
@@ -450,14 +455,36 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
     else void navigate({ search: location.search }, { replace: true, preventScrollReset: true });
   }
 
+  const plan = result.plan;
+  const evidenceTitles = new Map(result.evidence.map(({ id, title }) => [id, title]));
   return <div className="research-subsection">
     <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}>
       <p className="research-meta">保存于 <UtcTime value={result.createdAt} /></p>
       <p className="research-note">{result.question}</p>
+      {plan && <p className="research-meta">研究计划 · {workspacePlanLabel[plan.kind]}
+        {plan.instruments.length > 0 && ` · ${plan.instruments.join('、')}`}
+        {plan.startDate && plan.endDate && ` · 美东首发日期 ${plan.startDate} 至 ${plan.endDate}`}
+        {plan.eventCount !== null && ` · 最近 ${plan.eventCount} 次`}
+        {plan.lookback !== null && ` · 连续 ${plan.lookback} 个交易日`}
+        {plan.horizon !== null && ` · 观察 ${plan.horizon} 个交易日`}
+        {' · 所需数据为 '}{plan.dataNeeds.join('、')}
+      </p>}
       <Claims items={result.reading.summary} evidence={result.evidence} evidenceLink={evidenceLink} />
       {result.tools.length > 0 && <div className="research-subsection"><h3>本地工具结果</h3><ul className="research-list">
         {result.tools.map((finding, index) => <li className="research-list-item" key={`${finding.title}-${index}`}>
-          <strong>{finding.title}</strong><p>{finding.text}<EvidenceLinks ids={finding.evidenceIds} evidence={result.evidence} evidenceLink={evidenceLink} /></p>
+          <strong>{finding.title}</strong><p>{finding.text}{!finding.earningsWindows.length &&
+            <EvidenceLinks ids={finding.evidenceIds} evidence={result.evidence} evidenceLink={evidenceLink} />}</p>
+          {finding.earningsWindows.length > 0 && <DataTable labels={['公告', '基准收盘', '首个完整交易日', '结束收盘', '收益与数据缺口']}
+            caption={`${finding.title}样本`}>
+            {finding.earningsWindows.map((row) => <tr key={row.evidenceId}>
+              <th scope="row"><Link className="text-link" {...evidenceLink(row.evidenceId)}>
+                {evidenceTitles.get(row.evidenceId) ?? '查看公告'}</Link></th>
+              <td>{row.sessionDates[0]} · {formatNumber(row.baselineClose)}</td>
+              <td>{row.sessionDates[1]}</td>
+              <td>{row.sessionDates.at(-1)} · {formatNumber(row.endClose)}</td>
+              <td>{row.returnRatio === null ? `缺少 ${row.missingSessions.join('、')} 日线` : `${(row.returnRatio * 100).toFixed(2)}%`}</td>
+            </tr>)}
+          </DataTable>}
           {finding.url && /^\/history\/[a-f0-9]{32}$/.test(finding.url) && <Link className="text-link" to={finding.url}>查看报告 ↗</Link>}
           {safeSourceUrl(finding.url) && <a className="text-link" href={safeSourceUrl(finding.url) ?? undefined} target="_blank" rel="noreferrer">打开官方来源 ↗</a>}
         </li>)}

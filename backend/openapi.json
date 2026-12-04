@@ -3359,6 +3359,73 @@
         ],
         "title": "EarningsOutlook"
       },
+      "EarningsWindow": {
+        "properties": {
+          "evidenceId": {
+            "type": "string",
+            "title": "Evidenceid"
+          },
+          "sessionDates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Sessiondates"
+          },
+          "baselineClose": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baselineclose"
+          },
+          "endClose": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endclose"
+          },
+          "returnRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnratio"
+          },
+          "missingSessions": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Missingsessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "evidenceId",
+          "sessionDates",
+          "baselineClose",
+          "endClose",
+          "returnRatio",
+          "missingSessions"
+        ],
+        "title": "EarningsWindow"
+      },
       "EventAnalysis": {
         "properties": {
           "revision": {
@@ -8560,6 +8627,40 @@
               }
             ],
             "title": "Url"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "earnings_event_study",
+                  "price_replay",
+                  "macro_event_study"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          },
+          "sampleCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Samplecount"
+          },
+          "earningsWindows": {
+            "items": {
+              "$ref": "#/components/schemas/EarningsWindow"
+            },
+            "type": "array",
+            "title": "Earningswindows"
           }
         },
         "type": "object",
@@ -8618,6 +8719,116 @@
         ],
         "title": "WatchlistEntry"
       },
+      "WorkspacePlan": {
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "earnings_event_study",
+                  "price_replay",
+                  "macro_event_study"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "evidence_review"
+              }
+            ],
+            "title": "Kind"
+          },
+          "instruments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Instruments"
+          },
+          "dataNeeds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dataneeds"
+          },
+          "horizon": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizon"
+          },
+          "eventCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eventcount"
+          },
+          "lookback": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lookback"
+          },
+          "series": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series"
+          },
+          "startDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startdate"
+          },
+          "endDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enddate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "instruments",
+          "dataNeeds"
+        ],
+        "title": "WorkspacePlan"
+      },
       "WorkspaceResult": {
         "properties": {
           "id": {
@@ -8668,6 +8879,16 @@
             },
             "type": "array",
             "title": "Tools"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspacePlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "limitations": {
             "items": {

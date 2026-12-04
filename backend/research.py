@@ -35,7 +35,7 @@ from .research_models import (
     PolymarketAssociation, Reading, ResearchPeriod, ResearchReport, Signal, SourceSettings, StoredEventAnalysis,
     StoredRun, ToolFinding, WorkspaceResult,
 )
-from .research_query import research_tools, sec_findings
+from .research_query import plan_workspace, research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch
 from .research_store import ResearchConflict, ResearchStore
 
@@ -588,22 +588,25 @@ class ResearchEngine:
         return evaluations
 
     async def query(self, question: str) -> WorkspaceResult:
+        now = self.now()
+        plan = plan_workspace(question, self.instruments)
         report = await run_in_threadpool(self.store.latest)
         if report is None:
-            return WorkspaceResult(id=uuid4().hex, createdAt=self.now(), question=question, reportId=None, method="rules", evidence=[],
+            return WorkspaceResult(id=uuid4().hex, createdAt=now, question=question, reportId=None, method="rules", evidence=[], plan=plan,
                                    reading=Reading(headline="等待第一份研究报告", summary=[], risks=[], nextChecks=[]),
                                    limitations=["生成市场研究后可从工作台检索本地证据。"])
-        events = await run_in_threadpool(self.store.events)
-        known = {item.id: item for event in events for item in event.evidence}
-        known.update({item.id: item for item in report.evidence})
-        matched_assets = assets_for(question, {asset: instrument.name for asset, instrument in self.instruments.items()})
-        tools = await run_in_threadpool(research_tools, question, matched_assets, report, self.store, now=self.now())
+        known: dict[str, EvidenceItem] = {}
+        if plan.kind != "earnings_event_study":
+            events = await run_in_threadpool(self.store.events)
+            known = {item.id: item for event in events for item in event.evidence}
+            known.update({item.id: item for item in report.evidence})
+        matched_assets = plan.instruments
+        tools = await run_in_threadpool(research_tools, question, plan, report, self.store, now=now)
         sec_tools: list[ToolFinding] = []
         sec_evidence: dict[str, EvidenceItem] = {}
         wants_margin = any(term in question for term in ("净利率", "净利润率"))
         financial_question = any(term in question for term in ("基本面", "财报", "存货", "库存", "资本开支", "收入", "净利润"))
-        if matched_assets and (wants_margin or financial_question):
-            now = self.now()
+        if plan.kind != "earnings_event_study" and matched_assets and (wants_margin or financial_question):
             as_of = now.astimezone(NEW_YORK).date() - timedelta(days=1)
             for asset in matched_assets[:3]:
                 facts = await run_in_threadpool(self.sources.fundamentals_at, asset, as_of)
@@ -619,17 +622,22 @@ class ResearchEngine:
         tools = sec_tools + tools
         missing = [ref for ref in tool_refs if ref not in known]
         known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, missing)})
-        assets = set(matched_assets)
-        terms = re.findall(r"[A-Za-z0-9]+|[㐀-鿿]{2,}", question.lower())
-        terms.extend(question[index:index + 2] for index in range(len(question) - 1) if re.fullmatch(r"[㐀-鿿]{2}", question[index:index + 2]))
-        def relevance(item: EvidenceItem) -> int:
-            text = item.title.lower() + " " + (item.detail or "").lower()
-            return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in set(terms))
         tool_items = {ref: known[ref] for ref in tool_refs if ref in known}
-        relevant = sorted((item for item in known.values() if item.id not in tool_items and relevance(item)), key=relevance, reverse=True)
-        matches = list(islice(chain(tool_items.values(), relevant), 36 if sec_evidence else 22))
-        if not matches:
-            matches = [item for item in report.evidence if item.kind != "news"][:8]
+        if plan.kind == "earnings_event_study":
+            matches = list(islice(tool_items.values(), 22))
+        else:
+            assets = set(matched_assets)
+            terms = set(re.findall(r"[A-Za-z0-9]+|[㐀-鿿]{2,}", question.lower()))
+            terms.update(question[index:index + 2] for index in range(len(question) - 1) if re.fullmatch(r"[㐀-鿿]{2}", question[index:index + 2]))
+
+            def relevance(item: EvidenceItem) -> int:
+                text = item.title.lower() + " " + (item.detail or "").lower()
+                return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in terms)
+
+            relevant = sorted((item for item in known.values() if item.id not in tool_items and relevance(item)), key=relevance, reverse=True)
+            matches = list(islice(chain(tool_items.values(), relevant), 36 if sec_evidence else 22))
+            if not matches:
+                matches = [item for item in report.evidence if item.kind != "news"][:8]
         synthesis, _ = await self._synthesize(matches, question, findings=tools)
         reading = synthesis.reading if synthesis else Reading(
             headline="与问题相关的本地证据", risks=[], nextChecks=[],
@@ -638,7 +646,12 @@ class ResearchEngine:
         )
         # Keep tool citations and calculation inputs beyond the evidence window sent to the model.
         tool_items.update((item.id, item) for item in matches)
+        limitations = (["检索范围为已入库的研究快照和情报。"] if synthesis else
+                       ["目前使用本地证据检索。可配置本地模型生成引用驱动的综合解读。"])
+        if plan.kind == "earnings_event_study" and not matched_assets:
+            limitations.append("财报事件研究需要指定已注册的美股标的。")
+        elif plan.kind == "price_replay" and not any(item.tool == "price_replay" for item in tools):
+            limitations.append("价格回测需要已归档的标的日线。")
         return WorkspaceResult(id=uuid4().hex, createdAt=self.now(), question=question,
                                reportId=report.id, method="local_model" if synthesis else "rules", reading=reading,
-                               evidence=list(tool_items.values()), tools=tools, limitations=["检索范围为已入库的研究快照和情报。"] if synthesis else
-                               ["目前使用本地证据检索。可配置本地模型生成引用驱动的综合解读。"])
+                               evidence=list(tool_items.values()), tools=tools, plan=plan, limitations=limitations)

@@ -29,7 +29,11 @@ const stanceLabel: Record<Stance, string> = { support: '支持证据', oppose: '
 const emptyMonitor: MonitorDraft = { name: '', prompt: null, trigger: 'interval', period: 'intraday', intervalMinutes: 240, instruments: [],
   conditionId: null, probabilityOutcome: 'Yes', thresholdPp: 8, thesisId: null, notify: false, enabled: true };
 const runReason: Record<string, string> = {
-  probability_unavailable: '暂无可用报价', probability_below_threshold: '等待可比报价或达到阈值',
+  probability_upstream_unavailable: '盘口上游暂时不可用',
+  probability_baseline_initialized: '首次建立盘口基线',
+  probability_below_threshold: '盘口变动未达阈值',
+  probability_market_closed: '合约已关闭',
+  probability_unavailable: '暂无合格盘口',
   no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败',
 };
 const deliveryLabel = { pending: '待发送', sent: '已送达', retry: '待重试' };
@@ -507,10 +511,14 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
               <td>{row.returnRatio === null ? `缺少 ${row.missingSessions.join('、')} 日线` : `${(row.returnRatio * 100).toFixed(2)}%`}</td>
             </tr>)}
           </DataTable>}
+          {!!finding.numericClaims?.length && <Claims items={finding.numericClaims} evidence={result.evidence} evidenceLink={evidenceLink} />}
           {finding.url && /^\/history\/[a-f0-9]{32}$/.test(finding.url) && <Link className="text-link" to={finding.url}>查看报告 ↗</Link>}
           {safeSourceUrl(finding.url) && <a className="text-link" href={safeSourceUrl(finding.url) ?? undefined} target="_blank" rel="noreferrer">打开官方来源 ↗</a>}
         </li>)}
       </ul></div>}
+      {!!result.reading.pendingJudgments?.length && <section className="research-subsection">
+        <h3>待验证判断</h3><Claims items={result.reading.pendingJudgments} evidence={result.evidence} evidenceLink={evidenceLink} />
+      </section>}
       {result.reading.risks.length > 0 && <div className="research-subsection"><h3>风险</h3><Claims items={result.reading.risks} evidence={result.evidence} evidenceLink={evidenceLink} /></div>}
       {result.reading.nextChecks.length > 0 && <div className="research-subsection"><h3>下一步核对</h3><Claims items={result.reading.nextChecks} evidence={result.evidence} evidenceLink={evidenceLink} /></div>}
       {result.limitations.map((item) => <p key={item} className="research-muted">{item}</p>)}

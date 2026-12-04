@@ -24,7 +24,7 @@ from .research_metrics import (
     prediction_close_at, prediction_window, summarize_predictions,
 )
 from .research_models import (
-    Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit,
+    Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, MarkStatus, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit,
     Nature, PlanInput, ReportClaimRef, ReportSummary, ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest,
     SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
 )
@@ -110,11 +110,16 @@ def _claim(engine: ResearchEngine, source: ReportClaimRef) -> Claim:
 
 class ResearchStatus(BaseModel):
     reportId: str | None
+    freshnessCheckedAt: UtcDatetime
+    markStatuses: dict[str, MarkStatus]
 
 
 @router.get("/status")
 def research_status(engine: Engine, period: ResearchPeriod | None = None) -> ResearchStatus:
-    return ResearchStatus(reportId=engine.store.latest_report_id(period))
+    report_id, marks = engine.store.latest_report_marks(period)
+    now = engine.now().astimezone(UTC)
+    statuses = {mark.id: current for mark in marks if (current := current_mark_status(mark, now)) is not None}
+    return ResearchStatus(reportId=report_id, freshnessCheckedAt=now, markStatuses=statuses)
 
 
 @router.get("/overview")

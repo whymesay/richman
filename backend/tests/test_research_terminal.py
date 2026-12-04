@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import Mock, call, patch
 
@@ -314,9 +315,10 @@ class ResearchTerminalTest(TestCase):
             self.assertEqual(findings["XNAS:MU · 净利润"]["url"], by_ref[income_ref]["url"])
             self.assertTrue(by_ref[income_ref]["url"].startswith(filing_root + "/"))
             self.assertEqual(by_ref[income_ref]["filing"]["filed"], "2026-11-06")
+            margin = next(row for row in payload["numericFacts"] if row["metric"] == "net_margin")
             reading = {"headline": "财报核对", "summary": [
                 {"text": "净利润 150,000,000 USD。", "evidenceIds": [income_ref]},
-                {"text": "同期净利率 25%。", "evidenceIds": [margin_ref]},
+                {"factRef": margin["ref"], "evidenceIds": [margin_ref]},
             ], "risks": [], "nextChecks": []}
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"reading": reading})}}]})
 
@@ -338,6 +340,10 @@ class ResearchTerminalTest(TestCase):
                 result = response.json()
                 self.assertEqual(result["method"], "local_model")
                 income_claim, margin_claim = result["reading"]["summary"]
+                self.assertEqual(margin_claim["numericFact"], {
+                    "subject": "XNAS:MU", "metric": "net_margin", "value": 25, "unit": "%",
+                    "startDate": "2026-07-01", "endDate": "2026-09-30", "startAt": None, "endAt": None,
+                })
                 income_ref, = income_claim["evidenceIds"]
                 margin_ref, = margin_claim["evidenceIds"]
                 by_id = {item["id"]: item for item in result["evidence"]}
@@ -402,11 +408,13 @@ class ResearchTerminalTest(TestCase):
         def model_response(request):
             payload = json.loads(json.loads(request.content)["messages"][1]["content"])
             requests.append(payload)
-            calculation, = [item for item in payload["evidence"] if item["kind"] == "calculation"]
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"reading": {
-                "headline": "财报核对", "summary": [{"text": f"净利率 {calculation['value']}%", "evidenceIds": [calculation["ref"]]}],
-                "risks": [], "nextChecks": [],
-            }})}}]})
+            margin, = payload["numericFacts"]
+            summary = [{"text": text, "evidenceIds": margin["refs"]} for text in (
+                "Yes 盘口中点上升了 99 pp。", "Yes 盘口中点上升了 99 个百分点。", "Yes 盘口中点有 99ＰＰ的涨幅。",
+            )]
+            summary.append({"factRef": margin["ref"], "evidenceIds": margin["refs"]})
+            reading = {"headline": "财报核对", "summary": summary, "risks": [], "nextChecks": []}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"reading": reading})}}]})
 
         with TestClient(app) as client:
             client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
@@ -455,6 +463,10 @@ class ResearchTerminalTest(TestCase):
                         finding, = result["tools"]
                         self.assertEqual((finding["title"], finding["earningsWindows"]), ("XNAS:MU · 净利率", []))
                         ref, = finding["evidenceIds"]
+                        self.assertEqual(result["method"], "local_model")
+                        claim, = result["reading"]["summary"]
+                        self.assertEqual(claim["evidenceIds"], [ref])
+                        self.assertEqual((claim["numericFact"]["metric"], claim["numericFact"]["value"]), ("net_margin", expected))
                         calculation = items[ref]
                         self.assertEqual(calculation["value"], expected)
                         filings = [items[operand]["filing"] for operand in calculation["calculation"]["inputEvidenceIds"]]
@@ -1329,7 +1341,8 @@ class ResearchTerminalTest(TestCase):
         app = self.make_app()
         store = app.state.research.store
         with TestClient(app) as client:
-            self.assertEqual(client.get(f"{ROOT}/status").json(), {"reportId": None})
+            empty = {"reportId": None, "freshnessCheckedAt": "2026-12-02T16:00:00Z", "markStatuses": {}}
+            self.assertEqual(client.get(f"{ROOT}/status").json(), empty)
             self.assertEqual(client.get(f"{ROOT}/status?period=unknown").status_code, 422)
 
             ids = {}
@@ -1337,18 +1350,53 @@ class ResearchTerminalTest(TestCase):
                 response = client.post(f"{ROOT}/run", json={"period": period})
                 self.assertEqual(response.status_code, 201, response.text)
                 ids[period] = response.json()["id"]
-                self.assertEqual(client.get(f"{ROOT}/status").json(), {"reportId": ids[period]})
+                self.assertEqual(client.get(f"{ROOT}/status").json(), {**empty, "reportId": ids[period]})
 
             failed = store.claim("close", NOW, None, None)
             store.finish(failed, NOW + timedelta(minutes=1), status="failed", reason="research_failed")
             runs = client.get(f"{ROOT}/runs").json()
             self.assertEqual((runs[0]["id"], runs[0]["status"]), (failed.id, "failed"))
             self.assertEqual(runs[1]["id"], ids["close"])
-            self.assertEqual(client.get(f"{ROOT}/status").json(), {"reportId": ids["close"]})
+            self.assertEqual(client.get(f"{ROOT}/status").json(), {**empty, "reportId": ids["close"]})
             for period, report_id in ids.items():
-                self.assertEqual(client.get(f"{ROOT}/status", params={"period": period}).json(), {"reportId": report_id})
+                self.assertEqual(client.get(f"{ROOT}/status", params={"period": period}).json(), {**empty, "reportId": report_id})
                 self.assertEqual(client.get(f"{ROOT}/overview", params={"period": period}).json()["id"], report_id)
-            self.assertEqual(client.get(f"{ROOT}/status?period=weekly").json(), {"reportId": None})
+            self.assertEqual(client.get(f"{ROOT}/status?period=weekly").json(), empty)
+
+    def test_lightweight_status_updates_a_live_book_without_mutating_history(self):
+        instant = NOW
+
+        class Source(DemoPolymarket):
+            name = "polymarket"
+
+            async def markets(self, condition_id=None):
+                row, = await super().markets(condition_id)
+                return [{**row, "endDate": "2026-12-05T21:00:00Z"}]
+
+            async def book(self, condition_id, asset_id):
+                return Book(Decimal("0.45"), Decimal("0.55"), instant, Decimal(10), Decimal(10))
+
+        app = self.make_app()
+        engine = app.state.research
+        engine.now = lambda: instant
+        engine.condition = DEMO_OPEN
+        markets = PredictionMarkets(Source(), now=engine.now, elapsed=lambda: instant.timestamp())
+        app.dependency_overrides[get_prediction_markets] = lambda: markets
+
+        with TestClient(app) as client:
+            report = client.post(f"{ROOT}/run", json={"period": "intraday"}).raise_for_status().json()
+            quote, = (mark for mark in report["marks"] if mark["category"] == "probability")
+            self.assertEqual((quote["status"], quote["currentStatus"]), ("fresh", None))
+            for instant, status in ((NOW, "fresh"), (NOW + timedelta(minutes=2), "fresh"),
+                                    (NOW + timedelta(minutes=2, microseconds=1), "stale")):
+                with self.subTest(instant=instant):
+                    lightweight = client.get(f"{ROOT}/status", params={"period": "intraday"}).raise_for_status().json()
+                    self.assertEqual(lightweight["reportId"], report["id"])
+                    self.assertEqual(lightweight["markStatuses"], {quote["id"]: status})
+                    self.assertEqual(datetime.fromisoformat(lightweight["freshnessCheckedAt"]), instant)
+                    now = client.get(f"{ROOT}/overview").raise_for_status().json()
+                    self.assertIn({**quote, "currentStatus": status}, now["marks"])
+                    self.assertEqual(client.get(f"{ROOT}/history/{report['id']}").raise_for_status().json(), report)
 
     def test_overview_portfolio_and_history_show_same_close_across_holiday_and_next_open(self):
         qqq = "XNAS:QQQ"
@@ -1409,6 +1457,47 @@ class ResearchTerminalTest(TestCase):
                     self.assertEqual(displayed, {**minute, "currentStatus": status})
                     self.assertEqual(client.get(opening_url).json(), opening)
             self.assertEqual(client.get(history_url).json(), archived)
+
+    def test_model_publishes_only_evidence_backed_percentages_and_separates_judgments(self):
+        app = self.make_app()
+        engine = app.state.research
+        asset = "XNAS:QQQ"
+        engine.assets = [asset]
+        engine.overview = lambda _: timing_snapshot(engine.instruments[asset], "alpaca", datetime(2026, 12, 1, 21, tzinfo=UTC),
+                                                     [(date(2026, 11, 30), 100), (date(2026, 12, 1), 106)])
+        engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+        app.dependency_overrides[get_prediction_markets] = lambda: PredictionMarkets(SimpleNamespace(name="polymarket"))
+        wrong = "美光毛利率提高十个百分点。"
+        judgment = "因市场风险偏好改善，QQQ 可能继续走强。"
+        valid = "QQQ 有一笔完整收盘证据。"
+
+        def respond(request):
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            price, = payload["evidence"]
+            refs = [price["ref"]]
+            facts = payload.get("numericFacts", [])
+            selected = {"text": "QQQ 单日收益 6%。", "evidenceIds": refs, "factRef": facts[0]["ref"]} if facts else None
+            summary = [{"text": text, "evidenceIds": refs} for text in (wrong, valid, judgment)]
+            if selected:
+                summary.append(selected)
+            answer = {"reading": {"headline": wrong, "summary": summary, "risks": [], "nextChecks": []}}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
+
+        factory = httpx.AsyncClient
+        with (patch("backend.research_model.httpx.AsyncClient",
+                    side_effect=lambda **kw: factory(transport=httpx.MockTransport(respond), **kw)), TestClient(app) as client):
+            report = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
+            self.assertNotIn(wrong, json.dumps(report["reading"], ensure_ascii=False))
+            self.assertEqual(report["method"], "local_model")
+            self.assertEqual([row["text"] for row in report["reading"]["pendingJudgments"]], [judgment])
+            plain, numeric = report["reading"]["summary"]
+            self.assertEqual(plain["text"], valid)
+            fact = numeric["numericFact"]
+            self.assertEqual((fact["subject"], fact["metric"], fact["unit"], fact["endDate"]),
+                             (asset, "daily_return", "%", "2026-12-01"))
+            self.assertAlmostEqual(fact["value"], 6)
+            self.assertEqual(numeric["evidenceIds"], [report["marks"][0]["evidenceId"]])
+            self.assertEqual(client.get(f"{ROOT}/history/{report['id']}").raise_for_status().json(), report)
 
     def test_model_overview_anchors_intraday_state_to_the_delayed_quote(self):
         app = self.make_app()
@@ -1609,8 +1698,11 @@ class ResearchTerminalTest(TestCase):
             payload = json.loads(json.loads(request.content)["messages"][1]["content"])
             quote = next(item for item in payload["evidence"]
                          if item["kind"] == "probability" and item["observedDate"] == str(collected_at))
+            fact = next(item for item in payload["numericFacts"] if item["metric"] == "probability_change")
             answer = {"reading": {"headline": "盘口观察", "summary": [
                 {"text": "盘口中点上升。", "evidenceIds": [quote["ref"]]},
+                {"factRef": fact["ref"], "evidenceIds": [quote["ref"]]},
+                {"factRef": fact["ref"], "evidenceIds": fact["refs"], "text": "隐含概率上涨 99 个百分点。"},
             ], "risks": [], "nextChecks": []}}
             instant = generated_at
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
@@ -1660,7 +1752,15 @@ class ResearchTerminalTest(TestCase):
                     change, = (change for change in report["changes"] if change["id"] == f"{condition}:Yes")
                     self.assertAlmostEqual(change["delta"], 15)
                     self.assertEqual(signal["evidenceIds"], [change["evidenceId"], older_mark["evidenceId"]])
-                    self.assertEqual(report["reading"]["summary"][0]["evidenceIds"], [change["evidenceId"]])
+                    plain, numeric = report["reading"]["summary"]
+                    self.assertEqual(plain["evidenceIds"], [change["evidenceId"]])
+                    self.assertEqual(numeric["evidenceIds"], signal["evidenceIds"])
+                    fact = numeric["numericFact"]
+                    self.assertEqual((fact["subject"], fact["metric"], fact["unit"]), (change["id"], "probability_change", "pp"))
+                    self.assertAlmostEqual(fact["value"], 15)
+                    self.assertEqual((datetime.fromisoformat(fact["startAt"]), datetime.fromisoformat(fact["endAt"])),
+                                     (older_at, collected_at))
+                    self.assertNotIn("99", numeric["text"].split(" · ")[-1])
                     archive = client.get(f"{ROOT}/history/{report['id']}").json()
                     self.assertIn(signal, archive["signals"])
                     expected = {"conditionId": condition, "marketEndUtc": expires,
@@ -1703,6 +1803,10 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
     async def test_probability_monitor_compares_two_persisted_observations(self):
         class Source(DemoPolymarket):
             midpoint = 0
+
+            async def markets(self, condition_id=None):
+                row, = await super().markets(condition_id)
+                return [{**row, "endDate": "2026-12-05T21:00:00Z"}]
 
             async def book(self, condition_id, asset_id):
                 initial = await super().book(condition_id, asset_id)

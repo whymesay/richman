@@ -11,6 +11,7 @@ from .models import Instrument
 from .research_analysis import BENCHMARK_ID, COMPANY_ALIASES, MACRO_NAMES, assets_for, key, news_available_at
 from .research_metrics import analyze_portfolio, earnings_windows, event_study, session_returns, summarize_predictions
 from .research_models import CalculationTrace, CalculationWindow, EvidenceItem, ResearchReport, ToolFinding, WorkspacePlan
+from .research_numbers import numeric_claim
 from .research_sources import GDELT_FILINGS_SOURCE, FundamentalFact
 from .research_store import ResearchStore
 
@@ -256,8 +257,9 @@ def sec_findings(
                 observedAt=now, eventDate=income.end, instruments=[asset], detail=f"会计期间 {_fiscal_period(income)}",
                 calculation=CalculationTrace(formula=formula, inputEvidenceIds=inputs),
             )
+            claim = numeric_claim(asset, "net_margin", value, [evidence_id], start_date=income.start, end_date=income.end)
             findings.append(ToolFinding(title=title, text=f"{_fiscal_period(income)}，净利率 {value:.2f}%。",
-                                        evidenceIds=[evidence_id]))
+                                        evidenceIds=[evidence_id], numericClaims=[claim]))
         else:
             findings.append(ToolFinding(title=title, text="缺少同一会计期间、同币种的净利润和正数营业收入。"))
 
@@ -354,17 +356,21 @@ def _earnings_findings(
         selected = [row for row in _first_earnings_releases(releases)
                     if (start is None or start <= row.day) and (end is None or row.day <= end)][-count:]
         windows = earnings_windows(snapshot, ((row.item.id, row.published) for row in reversed(selected)), horizon, now=now)
-        returns = [window.returnRatio for window in windows if window.returnRatio is not None]
+        valid_windows = [window for window in windows if window.returnRatio is not None]
+        mean = fmean(window.returnRatio for window in valid_windows) if valid_windows else None
         source = snapshot.marketMeta.source if snapshot else None
         source_note = f"日线来源 {source}。" if source and source != "demo" else "缺少可与公告匹配的实际日线归档。"
-        text = (f"请求最近 {count} 次，归档找到 {len(windows)} 次，有效样本 {len(returns)} 个。"
-                f"{horizon} 个交易日平均收益 {_percent(fmean(returns) if returns else None)}。"
+        text = (f"请求最近 {count} 次，归档找到 {len(windows)} 次，有效样本 {len(valid_windows)} 个。"
+                f"{horizon} 个交易日平均收益 {_percent(mean)}。"
                 f"公告后的首个完整交易日为第 1 日，以其前一交易日收盘为基准，第 {horizon} 日收盘为终点。{source_note}")
-        if len(windows) > len(returns):
-            text += f"{len(windows) - len(returns)} 次缺少完整日线，未纳入平均收益。"
+        if len(windows) > len(valid_windows):
+            text += f"{len(windows) - len(valid_windows)} 次缺少完整日线，未纳入平均收益。"
+        claims = [numeric_claim(asset, "mean_event_return", mean * 100, [row.evidenceId for row in valid_windows],
+                                start_date=min(row.sessionDates[0] for row in valid_windows),
+                                end_date=max(row.sessionDates[-1] for row in valid_windows))] if mean is not None else []
         findings.append(ToolFinding(title=f"{asset} · 财报事件研究", text=text, tool="earnings_event_study",
-                                    sampleCount=len(returns), earningsWindows=windows,
-                                    evidenceIds=[window.evidenceId for window in windows]))
+                                    sampleCount=len(valid_windows), earningsWindows=windows,
+                                    evidenceIds=[window.evidenceId for window in windows], numericClaims=claims))
     return findings
 
 

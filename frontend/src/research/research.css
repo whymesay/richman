@@ -74,7 +74,7 @@
 .research-row-title { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; }
 .research-row-title h3 { color: var(--ink); font-size: .95rem; line-height: 1.4; }
 .research-list-item p:not(:first-child) { margin-block-start: 4px; }
-.research-claims { margin: 0; padding-inline-start: 1.1rem; font-size: .89rem; }
+.research-claims { margin: 0; padding-inline-start: 1.1rem; font-size: .89rem; overflow-wrap: anywhere; }
 .research-claims > li + li { margin-block-start: 5px; }
 .research-claim-actions { margin-block: 3px 8px; }
 .research-event-action { display: inline-block; margin-block-start: 5px; }

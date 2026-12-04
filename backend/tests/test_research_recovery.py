@@ -13,7 +13,7 @@ from requests import Response
 
 from backend.market import US_EQUITY_INSTRUMENTS
 from backend.polymarket import PredictionMarkets
-from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket
+from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket, UpstreamUnavailable
 from backend.research import ResearchEngine, next_run
 from backend.research_materials import ResearchMaterial, filing_financials
 from backend.research_models import MonitorDraft, ThesisDraft, ThesisHypothesis
@@ -134,6 +134,111 @@ class ResearchRecoveryTest(IsolatedAsyncioTestCase):
         signal, = (item for item in report.signals if item.kind == "probability")
         self.assertEqual(signal.evidenceIds[1], baseline.evidenceId)
         self.assertAlmostEqual(report.changes[0].delta, 15)
+
+    async def test_probability_outages_retry_and_recovery_uses_last_qualified_book(self):
+        def clock():
+            return self.now
+
+        class Source(DemoPolymarket):
+            name = "polymarket"
+            failure = None
+            prices = Decimal("0.48"), Decimal("0.52")
+            end = CLOSE + timedelta(hours=12)
+
+            async def markets(self, condition_id=None):
+                if self.failure == "metadata":
+                    raise UpstreamUnavailable
+                row, = await super().markets(condition_id)
+                return [{**row, "endDate": self.end.isoformat()}]
+
+            async def book(self, condition_id, asset_id):
+                if self.failure == "book":
+                    raise UpstreamUnavailable
+                if self.failure == "timeout":
+                    raise TimeoutError
+                return Book(*self.prices, clock(), Decimal(10), Decimal(10))
+
+        source = Source()
+        markets = PredictionMarkets(source, now=clock, elapsed=lambda: clock().timestamp())
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_RESEARCH_NOTIFICATION_URLS": "json://127.0.0.1/research"}))
+        self.enterContext(patch.object(logging.getLogger("apprise"), "disabled"))
+        acknowledgment = Response()
+        acknowledgment.status_code = 200
+        acknowledgment._content = b"{}"
+        sent = self.enterContext(patch("requests.sessions.Session.send", autospec=True, return_value=acknowledgment))
+        engine = self.make_engine()
+        monitor = engine.store.save_monitor(MonitorDraft(name="四小时盘口观察", trigger="probability", conditionId=DEMO_OPEN,
+                                                         intervalMinutes=240, notify=True), self.now)
+        mark_id = f"{DEMO_OPEN}:Yes"
+        await engine._run_due_monitors(markets)
+        run, = engine.store.runs()
+        self.assertEqual((run.status, run.reason), ("skipped", "probability_baseline_initialized"))
+        baseline = engine.store.probability_observation(monitor.id, mark_id)
+        self.assertEqual(baseline.value, 50)
+
+        self.now = CLOSE + timedelta(hours=4)
+        for attempt, failure in enumerate(("metadata", "book", "timeout")):
+            source.failure = failure
+            await engine._run_due_monitors(markets)
+            failed = engine.store.runs()[0]
+            self.assertEqual((failed.status, failed.reason, failed.retryAttempt), ("failed", "probability_upstream_unavailable", attempt))
+            state = engine.store.monitor(monitor.id)
+            self.assertEqual((state.lastError, state.nextRetryAt, state.nextRunAt),
+                             (failed.reason, self.now + timedelta(minutes=5), CLOSE + timedelta(hours=8)))
+            self.assertEqual(engine.store.probability_observation(monitor.id, mark_id), baseline)
+            self.assertEqual(engine.store.history(10), [])
+            self.now = state.nextRetryAt
+            engine.store.close()
+            engine = self.make_engine()
+
+        source.failure = None
+        source.prices = Decimal("0.56"), Decimal("0.60")
+        await engine._run_due_monitors(markets)
+        report = engine.store.latest(task_id=monitor.id)
+        self.assertIsNotNone(report)
+        signal, = (item for item in report.signals if item.kind == "probability")
+        self.assertEqual(signal.evidenceIds[1], baseline.evidenceId)
+        change, = report.changes
+        self.assertEqual((change.previousValue, change.delta, change.unit), (50, 8, "pp"))
+        completed = engine.store.runs()[0]
+        self.assertEqual((completed.status, completed.retryAttempt), ("completed", 3))
+        state = engine.store.monitor(monitor.id)
+        self.assertEqual((state.lastSuccessAt, state.lastError, state.nextRetryAt), (self.now, None, None))
+        delivery, = completed.deliveries
+        self.assertEqual((delivery.signalId, delivery.status), (signal.id, "pending"))
+        await engine.deliver_notifications()
+        await engine.deliver_notifications()
+        sent.assert_called_once()
+        body = json.loads(sent.call_args.args[1].body)["message"]
+        self.assertIn("+8.00 个百分点", body)
+        self.assertIn(f"/history/{report.id}", body)
+        delivery, = engine.store.runs()[0].deliveries
+        self.assertEqual((delivery.status, delivery.attempts), ("sent", 1))
+
+        self.now = CLOSE + timedelta(hours=8)
+        source.failure = "metadata"
+        await engine._run_due_monitors(markets)
+        waiting = engine.store.monitor(monitor.id)
+        self.assertEqual(waiting.nextRetryAt, self.now + timedelta(minutes=5))
+        self.now = waiting.nextRetryAt
+        source.failure = None
+        source.prices = Decimal("0.6399"), Decimal("0.6800")
+        await engine._run_due_monitors(markets)
+        below = engine.store.runs()[0]
+        state = engine.store.monitor(monitor.id)
+        self.assertEqual((below.status, below.reason, below.retryAttempt, below.deliveries),
+                         ("skipped", "probability_below_threshold", 1, []))
+        self.assertEqual((state.lastError, state.nextRetryAt), (None, None))
+        self.assertAlmostEqual(engine.store.probability_observation(monitor.id, mark_id).value, 65.995)
+        await engine.deliver_notifications()
+        sent.assert_called_once()
+
+        self.now = source.end
+        await engine._run_due_monitors(markets)
+        closed = engine.store.runs()[0]
+        self.assertEqual((closed.status, closed.reason), ("skipped", "probability_market_closed"))
+        self.assertIsNone(engine.store.monitor(monitor.id).nextRetryAt)
+        self.assertEqual([item.id for item in engine.store.history(10)], [report.id])
 
     async def test_restart_retries_only_rejected_channel_using_original_report(self):
         telegram = "tgram://123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi/-1001234567890"

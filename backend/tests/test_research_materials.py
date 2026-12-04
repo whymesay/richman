@@ -15,6 +15,7 @@ from backend.app import create_app
 from backend.crypto import CryptoMarketProvider
 from backend.market import US_EQUITY_INSTRUMENTS, MarketData
 from backend.models import DailyBar, SourceMeta
+from backend.research_model import LocalResearchModel
 from backend.research_store import ResearchStore
 
 
@@ -249,6 +250,32 @@ class ResearchMaterialsTest(TestCase):
             self.assertEqual(citation(restarted, archive, old_ref), old)
             self.assertEqual(citation(restarted, revised, new_ref), revised_evidence)
             self.assertEqual(restarted.get(f"{ROOT}/evidence/{old_ref}").raise_for_status().json(), old)
+
+    def test_model_gross_margin_comparison_uses_official_values_and_periods(self):
+        app = self.make_app()
+        app.state.research.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
+
+        def response(request):
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            fact, = [item for item in payload["numericFacts"] if item["metric"] == "gross_margin_change"]
+            reading = {"headline": "核对财报", "summary": [{"factRef": fact["ref"], "evidenceIds": fact["refs"]}],
+                       "risks": [], "nextChecks": []}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"reading": reading})}}]})
+
+        factory = httpx.AsyncClient
+        with (
+            patch("backend.research_sources._client", side_effect=lambda: self.real_client(transport=httpx.MockTransport(self.upstream))),
+            patch("backend.research_model.httpx.AsyncClient", side_effect=lambda **kw: factory(transport=httpx.MockTransport(response), **kw)),
+            TestClient(app) as client,
+        ):
+            report = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
+            claim, = [row for row in report["reading"]["summary"] if row.get("numericFact") is not None]
+            fact = claim["numericFact"]
+            self.assertEqual((fact["subject"], fact["metric"], fact["value"], fact["unit"]), (MU, "gross_margin_change", 8, "pp"))
+            self.assertEqual((fact["startDate"], fact["endDate"]), ("2025-11-27", "2026-11-27"))
+            ref, = claim["evidenceIds"]
+            cited = client.get(f"{ROOT}/evidence/{ref}", params={"reportId": report["id"]}).raise_for_status().json()
+            self.assertEqual(cited["material"]["accession"], QUARTER)
 
     def test_research_actions_keep_the_original_claim_and_evidence_through_evaluation(self):
         self.now = NOW.replace(hour=22)

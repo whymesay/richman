@@ -97,6 +97,9 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
           {report.modelDiagnostic.model && <>{report.modelDiagnostic.model} · </>}{modelDiagnosticLabel(report.modelDiagnostic)}
         </p>}
         <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} section="summary" />
+        {!!report.reading.pendingJudgments?.length && <section className="research-subsection">
+          <h3>待验证判断</h3><Claims items={report.reading.pendingJudgments} evidence={report.evidence} reportId={report.id} />
+        </section>}
       </div>
       <dl className="research-lead-aside">
         <div><dt>{report.period === 'weekly' ? '周累计状态' : '完整日线状态'}</dt><dd>{report.dailyStatusLabel ?? report.statusLabel}</dd></div>
@@ -147,9 +150,18 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
 
 function useLatestReport(initial: { report: Report | null }, period: Period | null, paused = false) {
   return useVisibleResearch(initial, async (current, options) => {
-    const { reportId } = await readResearchStatus(period, options);
-    if (options.signal?.aborted || reportId === (current.report?.id ?? null)) return current;
-    return { report: reportId === null ? null : await readOverview(period, options) };
+    const { reportId, freshnessCheckedAt, markStatuses } = await readResearchStatus(period, options);
+    if (options.signal?.aborted) return current;
+    const { report } = current;
+    if (reportId !== (report?.id ?? null)) {
+      return { report: reportId === null ? null : await readOverview(period, options) };
+    }
+    if (!report) return current;
+    const marks = report.marks.map((mark) => {
+      const currentStatus = markStatuses[mark.id] ?? null;
+      return mark.currentStatus === currentStatus ? mark : { ...mark, currentStatus };
+    });
+    return { report: { ...report, marks, freshnessCheckedAt } };
   }, paused).report;
 }
 

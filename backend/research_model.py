@@ -1,17 +1,38 @@
 import asyncio
 import ipaddress
 import json
+import re
+from collections.abc import Sequence
+from itertools import chain, islice
 from math import isfinite
 from os import getenv
 from typing import Annotated, Self
+from unicodedata import normalize
 
 import httpx
-from pydantic import Field, ValidationError
+from pydantic import Field, StringConstraints, ValidationError
 
-from .research_models import EvidenceItem, Input, ModelStatus, Reading, Text, ToolFinding, WorkspacePlan
+from .research_models import Claim, EvidenceItem, Input, ModelStatus, Reading, Text, ToolFinding, WorkspacePlan
+from .research_numbers import material_numeric_claims
 
 DEFAULT_TIMEOUT = 25.0
 DEFAULT_MAX_TOKENS = 1400
+_CHINESE_NUMBER = "〇零一二两三四五六七八九十百千万亿半"
+_NUMERIC_UNIT = re.compile(
+    rf"百分之\s*[\d{_CHINESE_NUMBER}]|(?:[\d{_CHINESE_NUMBER}]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred))"
+    r"\s*(?:%|(?:个\s*)?(?:百分点|基点)|个\s*点|成|pp(?![a-z\d_])|"
+    r"(?:per\s*cent(?:age points?)?|basis points?|bps?)\b)", re.I,
+)
+_RATIO_METRIC = re.compile(r"毛利率|净利润?率|利润率|收益率|回报率|概率|\b(?:margin|returns?|probability)\b", re.I)
+_RATIO_NUMBER = re.compile(rf"\d+(?:\.\d+)?|(?:为|达|升至|降至|提高|下降)\s*[{_CHINESE_NUMBER}]+")
+_DATE_MENTION = re.compile(r"(?<!\d)\d{4}[-/]\d{1,2}[-/]\d{1,2}(?!\d)|\d{4}年\d{1,2}月\d{1,2}日")
+_CAUSAL_TEXT = re.compile(r"^因|因为|由于|导致|驱动|归因|得益于|源于|带动|推动|归咎|可以解释|可能解释|\b(?:because|due to|driven by|caused by)\b", re.I)
+
+
+def _numeric_statement(text: str) -> bool:
+    # shortcut: 数字事实只认结构化引用，扩展支持口径时补充证据字段和单位校验。
+    text = normalize("NFKC", text)
+    return bool(_NUMERIC_UNIT.search(text) or (_RATIO_METRIC.search(text) and _RATIO_NUMBER.search(_DATE_MENTION.sub("", text))))
 
 
 class EventReading(Input):
@@ -29,6 +50,24 @@ class ModelReading(Input):
     reading: Reading
     events: list[EventReading] = Field(default_factory=list, max_length=4)
     hypothesisMatches: dict[str, Annotated[list[str], Field(min_length=1, max_length=8)]] = Field(default_factory=dict, max_length=24)
+
+
+class _ModelClaim(Input):
+    text: Annotated[str, StringConstraints(min_length=1, max_length=450)] | None = None
+    evidenceIds: list[str] = Field(min_length=1, max_length=12)
+    factRef: str | None = None
+
+
+class _ModelSections(Input):
+    headline: Annotated[str, StringConstraints(min_length=1, max_length=90)]
+    summary: list[_ModelClaim] = Field(max_length=5)
+    risks: list[_ModelClaim] = Field(max_length=5)
+    nextChecks: list[_ModelClaim] = Field(max_length=5)
+    pendingJudgments: list[_ModelClaim] = Field(default_factory=list, max_length=5)
+
+
+class _ModelResponse(ModelReading):
+    reading: _ModelSections
 
 
 def _local_host(host: str) -> bool:
@@ -99,6 +138,7 @@ class LocalResearchModel:
         *, findings: list[ToolFinding] | None = None,
         hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
         plan: WorkspacePlan | None = None,
+        numeric_claims: Sequence[Claim] = (),
     ) -> ModelReading:
         if not evidence:
             raise ModelReadError("no_evidence")
@@ -119,6 +159,10 @@ class LocalResearchModel:
             if item.material is not None:
                 row.update(material=item.material.model_dump(mode="json", exclude_none=True), url=item.url)
             model_evidence.append(row)
+        candidates = chain((claim for finding in (findings or [])[:12] for claim in finding.numericClaims),
+                           (claim for item in evidence[:36] for claim in material_numeric_claims(item)), numeric_claims)
+        eligible = (claim for claim in candidates if claim.numericFact is not None and all(ref in alias_by_id for ref in claim.evidenceIds))
+        facts = {f"N{index}": claim for index, claim in enumerate(islice(eligible, 24), 1)}
         payload = {
             "question": question[:400],
             "events": {event_id: [alias_by_id[item] for item in ids if item in alias_by_id]
@@ -127,6 +171,8 @@ class LocalResearchModel:
                                   refs=[alias_by_id[ref] for ref in item.evidenceIds if ref in alias_by_id])
                              for item in (findings or [])[:12]],
             "evidence": model_evidence,
+            "numericFacts": [dict(ref=ref, **claim.numericFact.model_dump(mode="json", exclude_none=True),
+                                  refs=[alias_by_id[item] for item in claim.evidenceIds]) for ref, claim in facts.items()],
         }
         statements = {check: {"text": text, "refs": refs} for check, (text, ids) in (hypothesis_statements or {}).items()
                       if (refs := [alias_by_id[ref] for ref in ids if ref in alias_by_id])}
@@ -136,6 +182,9 @@ class LocalResearchModel:
             "所有判断都引用实际传入的 ref，区分事实、假设、反证和待核对事项。按会计期间和 GAAP 口径比较财务数据。"
             "指引是管理层预期，媒体转述和未证实的信息须注明出处及还缺什么证据。计算结果按各自 refs 引用。只读研究。"
             "相关性不能证明因果，市场报价无法确认真实概率。输出至少引用一条证据，没有证据的栏目用空数组。"
+            "百分比、比率和百分点事实必须选择 numericFacts 中的 factRef，并原样使用该事实的 refs 作为 evidenceIds。"
+            "该条只需给出 factRef 和 evidenceIds，服务端将生成数值和口径。不要在其他文字中转述百分比、比率或百分点。"
+            "因果解释放在 reading.pendingJudgments 中，引用相关证据并说明它仍需核验。"
             '输出 JSON {"reading":{"headline":"…","summary":[{"text":"…","evidenceIds":["E1"]}],'
             '"risks":[],"nextChecks":[]},"events":[{"id":"…","direction":"positive|negative|uncertain",'
             '"horizon":"…","reasoning":"…","counterpoint":"…","expectation":"…",'
@@ -176,24 +225,44 @@ class LocalResearchModel:
         if not isinstance(content, str) or len(content) > 22_000:
             raise ModelReadError("invalid_output")
         try:
-            answer = ModelReading.model_validate_json(content)
+            answer = _ModelResponse.model_validate_json(content)
         except ValidationError as error:
             detail = error.errors(include_url=False, include_context=False, include_input=False)[0]
             raise ModelReadError("invalid_json" if detail["type"] == "json_invalid" else "invalid_output") from None
-        claims = (*answer.reading.summary, *answer.reading.risks, *answer.reading.nextChecks)
-        if not (claims or answer.events or answer.hypothesisMatches):
-            raise ModelReadError("invalid_citations")
+        sections: dict[str, list[Claim]] = {part: [] for part in ("summary", "risks", "nextChecks", "pendingJudgments")}
+        for part, rows in sections.items():
+            for selection in getattr(answer.reading, part):
+                if not all(ref in by_alias for ref in selection.evidenceIds):
+                    continue
+                ids = [by_alias[ref] for ref in selection.evidenceIds]
+                if selection.factRef is not None:
+                    fact = facts.get(selection.factRef)
+                    if part != "pendingJudgments" and fact is not None and set(ids) == set(fact.evidenceIds):
+                        rows.append(fact)
+                elif selection.text and not _numeric_statement(selection.text):
+                    destination = sections["pendingJudgments"] if _CAUSAL_TEXT.search(selection.text) else rows
+                    if len(destination) < 5:
+                        destination.append(Claim(text=selection.text, evidenceIds=ids))
+        headline = answer.reading.headline
+        if _numeric_statement(headline) or _CAUSAL_TEXT.search(headline):
+            headline = "本地研究证据"
+        accepted_events = []
         try:
-            for claim in claims:
-                claim.evidenceIds = [by_alias[alias] for alias in claim.evidenceIds]
             for assessment in answer.events:
                 assessment.evidenceIds = [by_alias[alias] for alias in assessment.evidenceIds]
                 if not set(assessment.evidenceIds) <= set((events or {})[assessment.id]):
                     raise ModelReadError("invalid_citations")
+                if not any(_numeric_statement(text) for text in (
+                    assessment.reasoning, assessment.counterpoint, assessment.expectation, assessment.nextCheck, assessment.horizon,
+                )):
+                    accepted_events.append(assessment)
             for check, refs in answer.hypothesisMatches.items():
                 if not set(refs) <= set(statements[check]["refs"]):
                     raise ModelReadError("invalid_citations")
                 answer.hypothesisMatches[check] = [by_alias[alias] for alias in refs]
         except KeyError:
             raise ModelReadError("invalid_citations") from None
-        return answer
+        if not (any(sections.values()) or accepted_events or answer.hypothesisMatches):
+            raise ModelReadError("invalid_citations")
+        return ModelReading(reading=Reading(headline=headline, **sections), events=accepted_events,
+                            hypothesisMatches=answer.hypothesisMatches)

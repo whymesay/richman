@@ -10,7 +10,7 @@ from threading import Lock
 from typing import Literal, TypeVar
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from .models import Instrument, Overview
 from .research_analysis import EVENT_WINDOW, assets_for, event_evidence_versions, filing_archive, macro_evidence, news_available_at, with_event_analysis
@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS portfolio_position (instrument_id TEXT PRIMARY KEY, d
 CREATE TABLE IF NOT EXISTS research_watchlist (instrument_id TEXT PRIMARY KEY NOT NULL);
 """
 Model = TypeVar("Model", bound=BaseModel)
+MARKS = TypeAdapter(list[MarketMark])
 RETRY_DELAY = timedelta(minutes=5)
 MAX_MONITOR_RETRIES = 3
 RUN_TIMEOUT = timedelta(minutes=20)
@@ -165,12 +166,13 @@ def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
 
 
 def _latest_report_row(
-    db: sqlite3.Connection, period: ResearchPeriod | None, column: Literal["id", "data"],
+    db: sqlite3.Connection, period: ResearchPeriod | None, column: Literal["marks", "data"],
     before: datetime | None = None,
 ) -> sqlite3.Row | None:
+    columns = "id, json_extract(data, '$.marks')" if column == "marks" else "data"
     cutoff = _iso(before) if before else None
     return db.execute(f"""
-        SELECT {column} FROM research_report WHERE (? IS NULL OR period = ?) AND (? IS NULL OR created < ?)
+        SELECT {columns} FROM research_report WHERE (? IS NULL OR period = ?) AND (? IS NULL OR created < ?)
         ORDER BY created DESC, rowid DESC LIMIT 1
     """, (period, period, cutoff, cutoff)).fetchone()
 
@@ -443,10 +445,10 @@ class ResearchStore:
                 """, (task_id, cutoff, cutoff)).fetchone(), ResearchReport)
             return _row(_latest_report_row(db, period, "data", before), ResearchReport)
 
-    def latest_report_id(self, period: ResearchPeriod | None = None) -> str | None:
+    def latest_report_marks(self, period: ResearchPeriod | None = None) -> tuple[str | None, list[MarketMark]]:
         with self.connect() as db:
-            row = _latest_report_row(db, period, "id")
-            return row[0] if row else None
+            row = _latest_report_row(db, period, "marks")
+        return (row[0], MARKS.validate_json(row[1])) if row else (None, [])
 
     def probability_observation(self, series: str, mark_id: str) -> MarketMark | None:
         with self.connect() as db:

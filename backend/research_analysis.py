@@ -455,6 +455,9 @@ def compare(marks: list[MarketMark], previous: list[MarketMark]) -> list[Change]
         if unit == "percent" and old.value == 0:
             continue
         delta = (mark.value / old.value - 1) * 100 if unit == "percent" else mark.value - old.value
+        if mark.category == "probability":
+            # Remove float conversion noise from quoted percentage points before comparing thresholds.
+            delta = round(delta, 12)
         changes.append(Change(id=mark.id, name=mark.name, delta=delta, unit=unit, previousValue=old.value,
                               previousEvidenceId=old.evidenceId, evidenceId=mark.evidenceId))
     return changes

@@ -5,7 +5,7 @@ import { FixtureBadge, UtcTime } from '../shared/display';
 import { stockPath } from '../stocks/contract';
 import type { loadLab, loadPortfolio, loadPrediction } from './api';
 import { readResearch, writeResearch } from './api';
-import type { Backtest, CpiStudy, EventStudy, Metrics, Position, PredictionDraft, PredictionRecord, Settings } from './contract';
+import type { Backtest, CpiStudy, EventStudy, ExecutionRule, Metrics, Position, PredictionDraft, PredictionRecord, Settings, SimulationUnavailableReason } from './contract';
 import { CpiStudyResult } from './CpiStudyResult';
 import { fredProvider, getFredStatus, macroSeries } from './macroSources';
 import { citedInstruments, claimPath, predictionPath } from './researchActions';
@@ -18,6 +18,15 @@ const directionLabel = { bullish: '看涨', bearish: '看跌' };
 const predictionStatusLabel: Record<PredictionRecord['status'], string> = {
   pending: '等待到期日线', missing_history: '缺少历史日线', source_changed: '行情来源已变化',
   baseline_revised: '冻结基准已修订', unscorable: '无法评分', awaiting_evaluation: '等待研究任务保存结果', evaluated: '已评估',
+};
+const executionRuleLabel: Record<ExecutionRule, string> = {
+  next_open: '下个开盘', first_quote: '首个可用报价', specified_close: '指定收盘',
+};
+const simulationUnavailableLabel: Record<SimulationUnavailableReason, string> = {
+  quote_missing: '到期前缺少发布后的同源盘中报价。',
+  open_missing: '缺少指定交易时段的开盘价。',
+  open_invalid: '开盘价超出当日日线的最高价或最低价。',
+  close_unavailable: '指定交易日的收盘价不可用。',
 };
 
 interface MacroReplaySource {
@@ -68,6 +77,7 @@ export function LabPage() {
   const predictions = lab.predictions.filter(({ prediction }) => (prediction.source === 'demo') === demo);
   const [backtest, setBacktest] = useState<Backtest | null>(null);
   const [eventReplay, setEventReplay] = useState<{ study: EventStudy; macro?: MacroReplaySource } | null>(null);
+  const [executionRule, setExecutionRule] = useState<ExecutionRule>('next_open');
   const [cpiStudy, setCpiStudy] = useState<CpiStudy | null>(null);
   const study = eventReplay?.study;
   const macroReplay = eventReplay?.macro;
@@ -88,6 +98,7 @@ export function LabPage() {
       instrumentId: String(data.get('instrumentId')), direction: String(data.get('direction')) as PredictionDraft['direction'],
       horizon: Number(data.get('horizon')), probability: Number(data.get('probability')) / 100,
       feeBpsPerSide: Number(data.get('feeBpsPerSide')),
+      executionRule, executionCloseDate: data.get('executionCloseDate')?.toString() || null,
       signalType: String(data.get('signalType')), modelVersion: String(data.get('modelVersion')),
       evidenceIds, evidenceReportId: evidenceIds.length ? evidenceReport?.id ?? null : null,
       sourceClaim: source?.reference ?? null, judgment: String(data.get('judgment') ?? '').trim() || null,
@@ -110,9 +121,18 @@ export function LabPage() {
       <label className="research-field"><span>方向概率（%）</span><input name="probability" type="number" min={0} max={100} defaultValue={source ? '' : 65} step="0.1" required /></label>
       <label className="research-field"><span>信号类型</span><input name="signalType" defaultValue={source ? 'report' : 'manual'} required maxLength={160} /></label>
       <label className="research-field"><span>模型版本</span><input name="modelVersion" defaultValue={source ? source.report.model ?? 'rules' : 'manual'} required maxLength={160} /></label>
+      <label className="research-field"><span>模拟执行规则</span><select name="executionRule" value={executionRule}
+        onChange={(event) => setExecutionRule(event.target.value as ExecutionRule)}>
+        {Object.entries(executionRuleLabel).map(([rule, name]) => <option value={rule} key={rule}>{name}</option>)}
+      </select></label>
+      {executionRule === 'specified_close' && <label className="research-field"><span>模拟入场收盘日</span>
+        <input name="executionCloseDate" type="date" required /></label>}
       <label className="research-field"><span>模拟费用（每边基点）</span><input name="feeBpsPerSide" type="number" min={0} max={10000} step="any" defaultValue={0} required /></label>
     </div>
-    <p className="research-meta">方向以发布时可用的最近完整日线收盘为基准。模拟在发布后的第一个常规开盘入场，到期收盘退出。</p>
+    <p className="research-meta">方向以发布前可用的最近完整日线收盘为基准。模拟按所选规则入场，到期收盘退出。
+      {executionRule === 'first_quote' && ' 使用到期前归档的同源盘中报价，报价时点须晚于发布。'}
+      {executionRule === 'specified_close' && ' 按标的交易日历确定收盘时间。美股日线用美东交易日期，加密日线用 UTC 日期。'}
+    </p>
     <label className="research-field"><span>预测判断</span><textarea name="judgment" rows={3} maxLength={450} defaultValue={source?.claim.text ?? ''} required={!!source} /></label>
     <UseChosenEvidence items={evidenceReport?.evidence ?? []} selected={source?.claim.evidenceIds} />
     <label className="research-field"><span>失效条件（每行一项）</span><textarea name="conditions" rows={2} /></label>
@@ -234,7 +254,9 @@ export function LabPage() {
             <span className="research-muted">{prediction.signalType} · {prediction.modelVersion}</span></td>
           <td>{prediction.baselineDate} · {formatNumber(prediction.baselineClose)}<br /><UtcTime value={prediction.createdAt} /></td>
           <td>{evaluation ? <>{evaluation.hit ? '方向命中' : '方向未命中'} · {prediction.window ? '目标收益' : '标的收益'} {ratio(evaluation.returnRatio)}<br />
-            {evaluation.simulation && <>模拟扣费收益 {ratio(evaluation.simulation.netReturnRatio)}<br /></>}Brier {formatNumber(evaluation.brierScore)}</>
+            {evaluation.simulation && <>模拟扣费收益 {ratio(evaluation.simulation.netReturnRatio)}<br /></>}
+            {evaluation.simulationUnavailableReason && <>模拟无法成交 · {simulationUnavailableLabel[evaluation.simulationUnavailableReason]}<br /></>}
+            Brier {formatNumber(evaluation.brierScore)}</>
             : predictionStatusLabel[status]}</td>
           <td><Link className="text-link" to={predictionPath(prediction.id)}>{evaluation ? '回查判断与结果' : '查看预测判断'}</Link>
             {prediction.invalidationConditions.length > 0 && <><br />{prediction.invalidationConditions.join('、')}</>}
@@ -261,7 +283,9 @@ export function PredictionPage() {
         <div><dt>行情来源</dt><dd>{sourceLabel[prediction.source] ?? prediction.source}</dd></div>
         <div><dt>{forecastWindow ? '冻结目标基准' : '冻结基线（旧口径）'}</dt><dd>{prediction.baselineDate} · {formatNumber(prediction.baselineClose)}</dd></div>
         {forecastWindow && <>
-          <div><dt>模拟入场开盘</dt><dd><UtcTime value={forecastWindow.firstOpenAt} /></dd></div>
+          <div><dt>模拟执行规则</dt><dd>{executionRuleLabel[prediction.executionRule]}</dd></div>
+          {prediction.executionRule === 'next_open' && <div><dt>模拟入场开盘</dt><dd><UtcTime value={forecastWindow.firstOpenAt} /></dd></div>}
+          {prediction.executionCloseAt && <div><dt>指定入场收盘</dt><dd><UtcTime value={prediction.executionCloseAt} /></dd></div>}
           <div><dt>目标到期收盘</dt><dd>{forecastWindow.endDate} · <UtcTime value={forecastWindow.endAt} /></dd></div>
           <div><dt>模拟费用</dt><dd>每边 {formatNumber(prediction.feeBpsPerSide)} 基点</dd></div>
         </>}
@@ -280,11 +304,14 @@ export function PredictionPage() {
       <div><dt>最大不利波动</dt><dd>{ratio(evaluation.maxAdverseExcursionRatio)}</dd></div>
       <div><dt>Brier Score</dt><dd>{formatNumber(evaluation.brierScore)}</dd></div>
     </dl>{evaluation.simulation && <div className="research-subsection"><h3>模拟成交</h3><dl className="research-facts">
-      <div><dt>开盘入场价</dt><dd>{formatNumber(evaluation.simulation.entryPrice)}</dd></div>
+      <div><dt>入场价与时点</dt><dd>{formatNumber(evaluation.simulation.entryPrice)} · <UtcTime value={evaluation.simulation.entryAt ?? forecastWindow?.firstOpenAt ?? null} />
+        {evaluation.simulation.entryEvidenceId && <EvidenceLinks ids={[evaluation.simulation.entryEvidenceId]} />}</dd></div>
       <div><dt>扣费前方向收益</dt><dd>{ratio(evaluation.simulation.grossReturnRatio)}</dd></div>
       <div><dt>双边费用占入场名义金额</dt><dd>{ratio(evaluation.simulation.feeRatio)}</dd></div>
       <div><dt>模拟扣费收益</dt><dd>{ratio(evaluation.simulation.netReturnRatio)}</dd></div>
-    </dl></div>}</> : <p className="research-muted">{predictionStatusLabel[status]}</p>}</Panel>
+    </dl></div>}{evaluation.simulationUnavailableReason && <div className="research-subsection"><h3>模拟无法成交</h3>
+      <p>{simulationUnavailableLabel[evaluation.simulationUnavailableReason]}</p></div>}
+    </> : <p className="research-muted">{predictionStatusLabel[status]}</p>}</Panel>
   </div></>;
 }
 

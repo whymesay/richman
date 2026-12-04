@@ -142,16 +142,21 @@ export interface WorkspaceResult { id: string; createdAt: string; question: stri
     sampleCount: number | null; earningsWindows: EarningsWindow[] }[];
   plan: WorkspacePlan | null; limitations: string[] }
 
+export type ExecutionRule = 'next_open' | 'first_quote' | 'specified_close';
+export type SimulationUnavailableReason = 'quote_missing' | 'open_missing' | 'open_invalid' | 'close_unavailable';
+
 export interface PredictionDraft {
   instrumentId: string; horizon: number; direction: 'bullish' | 'bearish'; probability: number;
   signalType: string; modelVersion: string; evidenceIds: string[]; invalidationConditions: string[];
   evidenceReportId: string | null; sourceClaim: ReportClaimRef | null; judgment: string | null;
   feeBpsPerSide?: number;
+  executionRule?: ExecutionRule; executionCloseDate?: string | null;
 }
 export interface Prediction extends PredictionDraft {
   id: string; predictionType: 'direction'; createdAt: string; baselineDate: string; baselineClose: number; source: string; benchmarkId: string | null;
   feeBpsPerSide: number;
   window: { firstDate: string; firstOpenAt: string; endDate: string; endAt: string } | null;
+  executionRule: ExecutionRule; executionCloseDate: string | null; executionCloseAt: string | null;
 }
 export interface Evaluation {
   entryDate: string; entryAt: string; entryClose: number; endDate: string; endAt: string; endClose: number;
@@ -163,10 +168,16 @@ export interface Metrics {
   meanRelativeReturnRatio: number | null; meanMaxAdverseExcursionRatio: number | null; brierScore: number | null; calibration: Calibration[];
 }
 export interface PredictionStats extends Metrics { bySignalType: Record<string, Metrics>; byModelVersion: Record<string, Metrics> }
-interface PredictionSimulation { entryPrice: number; grossReturnRatio: number; feeRatio: number; netReturnRatio: number }
+interface PredictionSimulation {
+  entryPrice: number; grossReturnRatio: number; feeRatio: number; netReturnRatio: number;
+  entryAt: string | null; entryEvidenceId: string | null;
+}
 export interface PredictionRecord {
   prediction: Prediction;
-  evaluation: (Evaluation & { simulation: PredictionSimulation | null }) | null;
+  evaluation: (Omit<Evaluation, 'maxAdverseExcursionRatio'> & {
+    maxAdverseExcursionRatio: number | null;
+    simulation: PredictionSimulation | null; simulationUnavailableReason: SimulationUnavailableReason | null;
+  }) | null;
   status: 'pending' | 'missing_history' | 'source_changed' | 'baseline_revised' | 'unscorable' | 'awaiting_evaluation' | 'evaluated';
 }
 export interface Lab {

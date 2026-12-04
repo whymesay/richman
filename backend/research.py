@@ -582,7 +582,8 @@ class ResearchEngine:
         for prediction in pending:
             overview = snapshots.get(prediction.instrumentId)
             if overview is not None:
-                evaluation = evaluate_prediction(prediction, overview, snapshots.get(prediction.benchmarkId), now=now)
+                evaluation = evaluate_prediction(prediction, overview, snapshots.get(prediction.benchmarkId), now=now,
+                                                 quotes=self.store.prediction_quotes)
                 if evaluation is not None:
                     evaluations.append(evaluation)
         return evaluations

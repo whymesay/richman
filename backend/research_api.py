@@ -21,7 +21,7 @@ from .research_cpi import CpiStudyResult
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
     PredictionStats, PredictionStatus, analyze_portfolio, event_study, pending_prediction_status, prediction_baseline,
-    prediction_window, summarize_predictions,
+    prediction_close_at, prediction_window, summarize_predictions,
 )
 from .research_models import (
     Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit,
@@ -432,11 +432,21 @@ def add_prediction(draft: PredictionDraft, engine: Engine) -> PredictionRecord:
     bar = prediction_baseline(overview, now)
     if bar is None:
         raise HTTPException(422, "prediction_baseline_unavailable")
+    asset_class = overview.instrument.assetClass
+    window = prediction_window(asset_class, now, draft.horizon)
+    close_at = None
+    if draft.executionRule == "specified_close":
+        if draft.executionCloseDate is None or (close_at := prediction_close_at(asset_class, draft.executionCloseDate)) is None:
+            raise HTTPException(422, "prediction_execution_close_invalid")
+        if not now < close_at <= window.endAt:
+            raise HTTPException(422, "prediction_execution_close_outside_window")
+    elif draft.executionCloseDate is not None:
+        raise HTTPException(422, "prediction_execution_close_unexpected")
     benchmark = BENCHMARK_ID if overview.instrument.assetClass == "equity" else BTC_ID if overview.instrument.quote == "USD" else None
     fields = draft.model_dump(exclude={"evidenceReportId", "judgment"})
     prediction = Prediction(**fields, evidenceReportId=report_id, judgment=judgment, id=uuid4().hex, createdAt=now,
                             baselineDate=bar.sessionDate, baselineClose=bar.close, source=overview.marketMeta.source,
-                            window=prediction_window(overview.instrument.assetClass, now, draft.horizon),
+                            window=window, executionCloseAt=close_at,
                             benchmarkId=benchmark if benchmark in engine.instruments and benchmark != draft.instrumentId else None)
     engine.store.add_prediction(prediction)
     return PredictionRecord(prediction=prediction, evaluation=None, status="pending")

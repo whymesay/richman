@@ -6241,6 +6241,28 @@
             "title": "Feebpsperside",
             "default": 0
           },
+          "executionRule": {
+            "type": "string",
+            "enum": [
+              "next_open",
+              "first_quote",
+              "specified_close"
+            ],
+            "title": "Executionrule",
+            "default": "next_open"
+          },
+          "executionCloseDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionclosedate"
+          },
           "id": {
             "type": "string",
             "maxLength": 240,
@@ -6291,6 +6313,18 @@
                 "type": "null"
               }
             ]
+          },
+          "executionCloseAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executioncloseat"
           }
         },
         "additionalProperties": false,
@@ -6616,6 +6650,28 @@
             "minimum": 0.0,
             "title": "Feebpsperside",
             "default": 0
+          },
+          "executionRule": {
+            "type": "string",
+            "enum": [
+              "next_open",
+              "first_quote",
+              "specified_close"
+            ],
+            "title": "Executionrule",
+            "default": "next_open"
+          },
+          "executionCloseDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionclosedate"
           }
         },
         "additionalProperties": false,
@@ -6671,7 +6727,14 @@
             "title": "Returnratio"
           },
           "maxAdverseExcursionRatio": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Maxadverseexcursionratio"
           },
           "hit": {
@@ -6725,6 +6788,23 @@
                 "type": "null"
               }
             ]
+          },
+          "simulationUnavailableReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "quote_missing",
+                  "open_missing",
+                  "open_invalid",
+                  "close_unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Simulationunavailablereason"
           }
         },
         "additionalProperties": false,
@@ -6994,6 +7074,29 @@
           "netReturnRatio": {
             "type": "number",
             "title": "Netreturnratio"
+          },
+          "entryAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entryat"
+          },
+          "entryEvidenceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entryevidenceid"
           }
         },
         "additionalProperties": false,

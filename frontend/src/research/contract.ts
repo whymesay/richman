@@ -131,6 +131,7 @@ type WorkspaceTool = 'earnings_event_study' | 'price_replay' | 'macro_event_stud
 interface WorkspacePlan {
   kind: WorkspaceTool | 'evidence_review'; instruments: string[]; dataNeeds: string[];
   horizon: number | null; eventCount: number | null; lookback: number | null; series: string | null;
+  startDate: string | null; endDate: string | null;
 }
 interface EarningsWindow {
   evidenceId: string; sessionDates: string[]; baselineClose: number | null; endClose: number | null;

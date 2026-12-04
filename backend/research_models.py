@@ -398,6 +398,8 @@ class WorkspacePlan(BaseModel):
     eventCount: int | None = None
     lookback: int | None = None
     series: str | None = None
+    startDate: Date | None = None
+    endDate: Date | None = None
 
 
 class EarningsWindow(BaseModel):

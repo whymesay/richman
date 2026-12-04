@@ -49,8 +49,9 @@ export async function submitWorkspace({ request }: ActionFunctionArgs) {
   try {
     const answer = await writeResearch<WorkspaceResult>(workspacePath, { question });
     return redirect(`${workspacePath}/${encodeURIComponent(answer.id)}`);
-  } catch {
-    return { problem: '问答生成或保存失败，请重试。' };
+  } catch (error) {
+    return { problem: error instanceof Error && error.message === 'invalid_workspace_date_range'
+      ? '请输入有效的财报首发日期区间，开始日期需早于或等于结束日期。' : '问答生成或保存失败，请重试。' };
   }
 }
 

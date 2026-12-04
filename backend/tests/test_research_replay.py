@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from backend.alpaca_stocks import AlpacaUsEquityProvider
 from backend.app import create_app
 from backend.models import SourceMeta
-from backend.research_materials import ResearchMaterial
+from backend.research_materials import EarningsOutlook, ResearchMaterial
 from backend.research_mcp import price_replay
 from backend.research_sources import MacroPoint, ResearchSources, SourceBatch, SourceDocument, _series
 from backend.research_store import ResearchStore
@@ -20,6 +20,7 @@ from backend.research_store import ResearchStore
 ROOT = "/api/v1/research"
 QQQ = "XNAS:QQQ"
 MU = "XNAS:MU"
+NVDA = "XNAS:NVDA"
 EARNINGS_QUESTION = "MU 最近四次财报发布后三个交易日的表现"
 PRICE_QUESTION = "MU 连续三个交易日同向变动后，接下来三个交易日的价格表现"
 
@@ -38,17 +39,16 @@ class ResearchReplayTest(TestCase):
         )}
         self.app = self.make_app(QQQ)
 
-    def make_app(self, instrument):
-        symbol = instrument.split(":")[1]
+    def make_app(self, *instruments):
         provider = AlpacaUsEquityProvider("sample-key", "sample-secret", clock=lambda: self.now)
 
         def upstream(method, url, *, fields, **kwargs):
             bars = [{"t": f"{day.isoformat()}T05:00:00Z", "o": close, "c": close, "l": close, "h": close, "v": 100}
                     for day, close in sorted(self.prices.items()) if day <= self.now.date()]
-            return Mock(status=200, json=lambda: {"bars": {symbol: bars}, "next_page_token": None})
+            return Mock(status=200, json=lambda: {"bars": {fields["symbols"]: bars}, "next_page_token": None})
 
         provider._http.request = upstream
-        with patch.dict("os.environ", {"RICHMAN_RESEARCH_INSTRUMENTS": instrument}):
+        with patch.dict("os.environ", {"RICHMAN_RESEARCH_INSTRUMENTS": ",".join(instruments)}):
             app = create_app(provider=provider, research_store=ResearchStore(self.database))
         app.state.research.now = lambda: self.now
         return app
@@ -83,6 +83,45 @@ class ResearchReplayTest(TestCase):
             disclosure("media", "2026-12-02T21:05:00Z", "Micron Reports Results for the First Quarter", kind="report"),
         ]
         app = self.make_app(MU)
+        app.state.research.sources = Mock(collect=lambda _: SourceBatch(documents=documents),
+                                          fundamentals_at=Mock(side_effect=AssertionError("issued SEC lookup during replay")))
+        return app
+
+    def earnings_range_app(self):
+        self.now = datetime(2025, 12, 1, 23, 30, tzinfo=UTC)
+        self.prices = {date.fromisoformat(f"2025-{day}"): close for day, close in (
+            ("01-03", 50), ("01-06", 51), ("01-07", 53), ("01-08", 55),
+            ("04-17", 80), ("04-21", 84), ("04-22", 87), ("04-23", 90),
+            ("07-03", 160), ("07-07", 156), ("07-08", 151), ("07-09", 144),
+            ("07-10", 145), ("07-11", 144), ("07-14", 146), ("07-15", 148), ("07-16", 150),
+            ("09-04", 50), ("09-05", 53), ("09-08", 55), ("09-09", 56),
+            ("10-01", 200), ("10-02", 201), ("10-03", 204), ("10-07", 208),
+            ("11-05", 100), ("11-06", 106), ("11-07", 113), ("11-10", 120),
+        )}
+
+        def disclosure(name, published, title, *, form=None, report_day=None, comparison=None, instrument=MU):
+            url = f"https://disclosures.example/{name}"
+            outlook = EarningsOutlook(period="FQ4-25", comparisonPeriod=comparison, url=url, ranges=[]) if comparison else None
+            material = ResearchMaterial(form=form, reportDate=report_day, outlook=outlook) if form else None
+            return SourceDocument(id=name, title=title, publisher="Issuer fixture", url=url,
+                                  publishedAt=datetime.fromisoformat(published), kind="official",
+                                  source="sec:0000723125" if form else "rss:issuer-fixture",
+                                  instruments=[instrument], material=material)
+
+        documents = [
+            disclosure("jan", "2025-01-06T13:15:00Z", "Micron Reports Results for the First Quarter of Fiscal 2025"),
+            disclosure("apr", "2025-04-17T20:45:00Z", "Micron Reports Results for the Second Quarter of Fiscal 2025"),
+            disclosure("jul-first", "2025-07-07T12:15:00Z", "Micron Reports Results for the Third Quarter of Fiscal 2025"),
+            disclosure("jul-same-day", "2025-07-07T20:45:00Z", "Micron 2025-07-07 8-K 业绩公告", form="8-K", report_day="2025-07-07"),
+            disclosure("jul-later", "2025-07-11T20:45:00Z", "Micron 2025-07-11 8-K 业绩公告", form="8-K", report_day="2025-07-11"),
+            disclosure("jul-amended", "2025-07-14T20:45:00Z", "Micron 2025-07-14 8-K/A 业绩公告", form="8-K/A", report_day="2025-07-14"),
+            disclosure("jul-tagged", "2025-07-29T20:45:00Z", "Micron 2025-07-29 8-K 业绩公告",
+                       form="8-K", report_day="2025-07-29", comparison="FQ3-25"),
+            disclosure("sep-nvda", "2025-09-04T20:05:00Z", "NVIDIA Announces Financial Results for Second Quarter Fiscal 2026", instrument=NVDA),
+            disclosure("oct", "2025-10-02T00:30:00Z", "Micron Reports Results for the Fourth Quarter of Fiscal 2025"),
+            disclosure("nov", "2025-11-06T13:00:00Z", "Micron Reports Results for the First Quarter of Fiscal 2026"),
+        ]
+        app = self.make_app(MU, NVDA)
         app.state.research.sources = Mock(collect=lambda _: SourceBatch(documents=documents),
                                           fundamentals_at=Mock(side_effect=AssertionError("issued SEC lookup during replay")))
         return app
@@ -175,6 +214,55 @@ class ResearchReplayTest(TestCase):
         self.assertEqual((plan["kind"], plan["instruments"], plan["lookback"], plan["horizon"]), ("price_replay", [MU], 3, 3))
         self.assertEqual((replay["tool"], replay["sampleCount"], replay["earningsWindows"]), ("price_replay", 2, []))
         self.assertIn("命中率 100.00%", replay["text"])
+
+    def test_workspace_groups_fiscal_quarters_before_filtering_and_limiting(self):
+        cases = (
+            ("MU 最近十二次财报发布后三个交易日的表现", (None, None),
+             ["nov", "oct", "jul-first", "apr", "jan"], [0.20, None, -0.10, 0.125, 0.10], "8.12%"),
+            ("MU 最近十二次在 2025-04-01 至 2025-10-31 披露的财报，发布后三个交易日的表现", ("2025-04-01", "2025-10-31"),
+             ["oct", "jul-first", "apr"], [None, -0.10, 0.125], "1.25%"),
+            ("MU 最近两次在 2025-07-08 至 2025-10-01 披露的财报，发布后三个交易日的表现", ("2025-07-08", "2025-10-01"),
+             ["oct"], [None], "暂无样本"),
+            ("MU 最近两次在 2025-04-17 至 2025-10-01 披露的财报，发布后三个交易日的表现", ("2025-04-17", "2025-10-01"),
+             ["oct", "jul-first"], [None, -0.10], "-10.00%"),
+            ("MU 在 2025-04-17 至 2025-04-17 披露的财报，发布后三个交易日的表现", ("2025-04-17", "2025-04-17"),
+             ["apr"], [0.125], "12.50%"),
+            ("NVDA 在 2025 年 6–8 月披露的财报，发布后三个交易日的表现", ("2025-06-01", "2025-08-31"),
+             [], [], "暂无样本"),
+            ("NVDA 在 2025-09 至 2025-09 披露的财报，发布后三个交易日的表现", ("2025-09-01", "2025-09-30"),
+             ["sep-nvda"], [0.12], "12.00%"),
+        )
+        answers = []
+        with TestClient(self.earnings_range_app()) as client:
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            for question, _, _, _, _ in cases:
+                answers.append(client.post(f"{ROOT}/workspace", json={"question": question}).raise_for_status().json())
+            for dates in ("2025-02-30 至 2025-10-31", "2025-10-31 至 2025-04-01"):
+                response = client.post(f"{ROOT}/workspace", json={"question": f"MU 在 {dates} 披露的财报，发布后三个交易日的表现"})
+                self.assertEqual((response.status_code, response.json()), (422, {"detail": "invalid_workspace_date_range"}))
+
+        with TestClient(self.make_app(MU, NVDA)) as client:
+            for answer, (question, dates, originals, returns, mean) in zip(answers, cases, strict=True):
+                with self.subTest(question=question):
+                    archived = client.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json()
+                    self.assertEqual(archived, answer)
+                    plan, (study,) = archived["plan"], archived["tools"]
+                    self.assertEqual((plan["startDate"], plan["endDate"]), dates)
+                    self.assertEqual(study["tool"], "earnings_event_study")
+                    windows = study["earningsWindows"]
+                    self.assertEqual((len(windows), study["sampleCount"]), (len(originals), sum(value is not None for value in returns)))
+                    self.assertEqual([window["returnRatio"] for window in windows], returns)
+                    self.assertIn(f"平均收益 {mean}。", study["text"])
+                    self.assertEqual([row["evidenceId"] for row in windows], study["evidenceIds"])
+                    self.assertEqual([item["url"] for item in archived["evidence"]],
+                                     [f"https://disclosures.example/{name}" for name in originals])
+                    by_name = dict(zip(originals, windows, strict=True))
+                    if "oct" in by_name:
+                        self.assertEqual(by_name["oct"]["missingSessions"], ["2025-10-06"])
+                    if "jul-first" in by_name:
+                        self.assertEqual(by_name["jul-first"]["sessionDates"], ["2025-07-03", "2025-07-07", "2025-07-08", "2025-07-09"])
+                    if "apr" in by_name:
+                        self.assertEqual(by_name["apr"]["sessionDates"], ["2025-04-17", "2025-04-21", "2025-04-22", "2025-04-23"])
 
     def test_news_replay_matches_inferred_and_explicit_rss_instruments(self):
         inferred = "QQQ portfolio outlook"

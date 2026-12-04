@@ -463,6 +463,7 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
       <p className="research-note">{result.question}</p>
       {plan && <p className="research-meta">研究计划 · {workspacePlanLabel[plan.kind]}
         {plan.instruments.length > 0 && ` · ${plan.instruments.join('、')}`}
+        {plan.startDate && plan.endDate && ` · 美东首发日期 ${plan.startDate} 至 ${plan.endDate}`}
         {plan.eventCount !== null && ` · 最近 ${plan.eventCount} 次`}
         {plan.lookback !== null && ` · 连续 ${plan.lookback} 个交易日`}
         {plan.horizon !== null && ` · 观察 ${plan.horizon} 个交易日`}

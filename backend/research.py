@@ -595,9 +595,11 @@ class ResearchEngine:
             return WorkspaceResult(id=uuid4().hex, createdAt=now, question=question, reportId=None, method="rules", evidence=[], plan=plan,
                                    reading=Reading(headline="等待第一份研究报告", summary=[], risks=[], nextChecks=[]),
                                    limitations=["生成市场研究后可从工作台检索本地证据。"])
-        events = await run_in_threadpool(self.store.events)
-        known = {item.id: item for event in events for item in event.evidence}
-        known.update({item.id: item for item in report.evidence})
+        known: dict[str, EvidenceItem] = {}
+        if plan.kind != "earnings_event_study":
+            events = await run_in_threadpool(self.store.events)
+            known = {item.id: item for event in events for item in event.evidence}
+            known.update({item.id: item for item in report.evidence})
         matched_assets = plan.instruments
         tools = await run_in_threadpool(research_tools, question, plan, report, self.store, now=now)
         sec_tools: list[ToolFinding] = []
@@ -620,17 +622,22 @@ class ResearchEngine:
         tools = sec_tools + tools
         missing = [ref for ref in tool_refs if ref not in known]
         known.update({item.id: item for item in await run_in_threadpool(self.store.evidence, missing)})
-        assets = set(matched_assets)
-        terms = re.findall(r"[A-Za-z0-9]+|[㐀-鿿]{2,}", question.lower())
-        terms.extend(question[index:index + 2] for index in range(len(question) - 1) if re.fullmatch(r"[㐀-鿿]{2}", question[index:index + 2]))
-        def relevance(item: EvidenceItem) -> int:
-            text = item.title.lower() + " " + (item.detail or "").lower()
-            return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in set(terms))
         tool_items = {ref: known[ref] for ref in tool_refs if ref in known}
-        relevant = sorted((item for item in known.values() if item.id not in tool_items and relevance(item)), key=relevance, reverse=True)
-        matches = list(islice(chain(tool_items.values(), relevant), 36 if sec_evidence else 22))
-        if not matches:
-            matches = [item for item in report.evidence if item.kind != "news"][:8]
+        if plan.kind == "earnings_event_study":
+            matches = list(islice(tool_items.values(), 22))
+        else:
+            assets = set(matched_assets)
+            terms = set(re.findall(r"[A-Za-z0-9]+|[㐀-鿿]{2,}", question.lower()))
+            terms.update(question[index:index + 2] for index in range(len(question) - 1) if re.fullmatch(r"[㐀-鿿]{2}", question[index:index + 2]))
+
+            def relevance(item: EvidenceItem) -> int:
+                text = item.title.lower() + " " + (item.detail or "").lower()
+                return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in terms)
+
+            relevant = sorted((item for item in known.values() if item.id not in tool_items and relevance(item)), key=relevance, reverse=True)
+            matches = list(islice(chain(tool_items.values(), relevant), 36 if sec_evidence else 22))
+            if not matches:
+                matches = [item for item in report.evidence if item.kind != "news"][:8]
         synthesis, _ = await self._synthesize(matches, question, findings=tools)
         reading = synthesis.reading if synthesis else Reading(
             headline="与问题相关的本地证据", risks=[], nextChecks=[],

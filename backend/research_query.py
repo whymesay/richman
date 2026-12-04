@@ -1,4 +1,6 @@
 import re
+from calendar import monthrange
+from dataclasses import dataclass
 from datetime import date, datetime
 from math import isfinite
 from statistics import fmean
@@ -18,6 +20,11 @@ _DIGITS = {digit: number for number, digit in enumerate("零一二三四五六�
 _HORIZON = re.compile(rf"{_COUNT}\s*(?:个\s*)?交易日")
 _LOOKBACK = re.compile(rf"连续\s*{_COUNT}\s*(?:个\s*)?(?:交易日|日|天)")
 _OCCURRENCES = re.compile(rf"(?:最近|近|过去|前)\s*{_COUNT}\s*次")
+_ISO_RANGE = re.compile(
+    r"(?<![0-9-])([0-9]{4}-[0-9]{2}(?:-[0-9]{2})?)\s*(?:至|到|to\b|[-–—~])\s*"
+    r"([0-9]{4}-[0-9]{2}(?:-[0-9]{2})?)(?![0-9-])", re.I,
+)
+_MONTH_RANGE = re.compile(r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月?\s*(?:至|到|[-–—~])\s*([0-9]{1,2})\s*月")
 _EARNINGS_TOPIC = re.compile(r"财报|业绩(?:公告|公布|发布|披露)|财务业绩|\bearnings\b", re.I)
 _EARNINGS_RELEASE = re.compile(
     r"\b(?:reports?|announces?|releases?)\s+(?:its\s+)?(?:record\s+)?"
@@ -25,6 +32,12 @@ _EARNINGS_RELEASE = re.compile(
     r"|(?:发布|披露|公布)[^。！？]*(?:财报|财务业绩|季度业绩)|(?:季度|年度)?(?:财报|业绩)公告", re.I,
 )
 _EARNINGS_NOTICE = re.compile(r"将于|定于|预告|日程|\b(?:to|will)\s+(?:report|announce|release)\b", re.I)
+_QUARTER_TOKEN = r"F?Q\s*[1-4]|(?:first|second|third|fourth)[ -]+quarter"
+_QUARTER_FIRST = re.compile(
+    rf"\b({_QUARTER_TOKEN})\s*(?:and\s+(?:(?:full\s+)?year\s+)?)?(?:of\s+)?"
+    r"(?:[-–]\s*|(?:FY|fiscal(?: year)?)\s*)?([0-9]{4}|[0-9]{2})\b", re.I,
+)
+_YEAR_FIRST = re.compile(rf"\b(?:FY|fiscal(?: year)?)\s*([0-9]{{4}}|[0-9]{{2}})[ -]*({_QUARTER_TOKEN})\b", re.I)
 _MACRO_TERMS = (("CPIAUCSL", ("cpi", "通胀")), ("UNRATE", ("失业率", "就业")),
                 ("DGS10", ("十年期", "10 年期", "10年期")), ("DTWEXBGS", ("广义美元指数", "dtwexbgs")))
 
@@ -43,6 +56,32 @@ def _count(match: re.Match[str] | None, default: int, limit: int) -> int:
     return min(limit, max(1, value))
 
 
+class InvalidWorkspaceDateRange(ValueError):
+    pass
+
+
+def _disclosure_dates(question: str) -> tuple[date | None, date | None]:
+    try:
+        if match := _ISO_RANGE.search(question):
+            start_text, end_text = match.groups()
+            end_is_month = len(end_text) == 7
+            start = date.fromisoformat(start_text + "-01" if len(start_text) == 7 else start_text)
+            end = date.fromisoformat(end_text + "-01" if end_is_month else end_text)
+        elif match := _MONTH_RANGE.search(question):
+            year, first, last = map(int, match.groups())
+            start, end = date(year, first, 1), date(year, last, 1)
+            end_is_month = True
+        else:
+            return None, None
+    except ValueError as exc:
+        raise InvalidWorkspaceDateRange from exc
+    if end_is_month:
+        end = end.replace(day=monthrange(end.year, end.month)[1])
+    if start > end:
+        raise InvalidWorkspaceDateRange
+    return start, end
+
+
 def plan_workspace(question: str, instruments: dict[str, Instrument]) -> WorkspacePlan:
     question = normalize("NFKC", question)
     assets = assets_for(question, {asset: instrument.name for asset, instrument in instruments.items()})
@@ -50,11 +89,12 @@ def plan_workspace(question: str, instruments: dict[str, Instrument]) -> Workspa
     if earnings_topic and any(term in question for term in (
         "后", "历史表现", "回测", "股价", "涨跌", "收益", "走势",
     )):
+        start, end = _disclosure_dates(question)
         return WorkspacePlan(kind="earnings_event_study", instruments=[asset for asset in assets
                              if instruments[asset].assetClass == "equity"][:3],
                              dataNeeds=["已归档的官方业绩公告", "完整的美股日线"],
                              horizon=_count(_HORIZON.search(question), 5, 60),
-                             eventCount=_count(_OCCURRENCES.search(question), 4, 12))
+                             eventCount=_count(_OCCURRENCES.search(question), 4, 12), startDate=start, endDate=end)
     lower = question.lower()
     series = next((series for series, terms in _MACRO_TERMS if any(term in lower for term in terms)), None)
     if series and any(term in question for term in ("回测", "历史", "表现", "影响")):
@@ -137,30 +177,88 @@ def sec_findings(
     return findings, evidence
 
 
+def _fiscal_quarter(text: str) -> tuple[int, int] | None:
+    if match := _QUARTER_FIRST.search(text):
+        quarter, year = match.groups()
+    elif match := _YEAR_FIRST.search(text):
+        year, quarter = match.groups()
+    else:
+        return None
+    if quarter[-1].isdigit():
+        number = int(quarter[-1])
+    else:
+        ordinal = re.split(r"[ -]", quarter.lower(), maxsplit=1)[0]
+        number = ("first", "second", "third", "fourth").index(ordinal) + 1
+    return int(year) + (2000 if len(year) == 2 else 0), number
+
+
+@dataclass
+class _EarningsRelease:
+    item: EvidenceItem
+    published: datetime
+    day: date
+    report_day: date
+    quarter: tuple[int, int] | None
+    filing: bool
+
+
+def _first_earnings_releases(releases: list[_EarningsRelease]) -> list[_EarningsRelease]:
+    releases.sort(key=lambda row: (row.published, row.filing, not (row.item.material and row.item.material.has_original_detail), row.item.id))
+    firsts: list[_EarningsRelease] = []
+    by_quarter: dict[tuple[int, int], _EarningsRelease] = {}
+    by_date: dict[date, _EarningsRelease] = {}
+    for release in releases:
+        first = by_quarter.get(release.quarter) if release.quarter else None
+        if first is None:
+            same_day = by_date.get(release.report_day)
+            if same_day is not None and (release.quarter is None or same_day.quarter is None):
+                first = same_day
+        if first is None and firsts:
+            previous = firsts[-1]
+            # shortcut: unlabeled 8-K pairs use a seven-day filing window, upgrade when the source provides their fiscal quarter.
+            if ((release.filing or previous.filing) and (release.quarter is None or previous.quarter is None)
+                    and (release.day - previous.day).days <= 7):
+                first = previous
+        if first is None:
+            first = release
+            firsts.append(first)
+        if release.quarter is not None:
+            first.quarter = release.quarter
+            by_quarter[release.quarter] = first
+        by_date.setdefault(release.report_day, first)
+        by_date.setdefault(release.day, first)
+    return firsts
+
+
 def _earnings_findings(
-    assets: list[str], store: ResearchStore, horizon: int, count: int, *, now: datetime,
+    assets: list[str], store: ResearchStore, horizon: int, count: int, *,
+    start: date | None, end: date | None, now: datetime,
 ) -> list[ToolFinding]:
     findings = []
     for asset in assets:
         snapshot = store.snapshot(asset)
         names = {asset: snapshot.instrument.name if snapshot else asset}
-        ranked: list[tuple[datetime, bool, bool, str, date]] = []
+        releases = []
         for item in store.official_news(asset):
             released, material = item.publishedAt, item.material
             if released is None or released > now or (item.observedAt is not None and item.observedAt > now) or not item.url:
                 continue
             if not item.instruments and not assets_for(item.title, names, include_sector_aliases=False):
                 continue
+            filing = material is not None and material.form == "8-K"
             if material and material.form:
-                if material.form != "8-K" or not item.title.endswith("业绩公告"):
+                if not filing or not item.title.endswith("业绩公告"):
                     continue
             elif _EARNINGS_NOTICE.search(item.title) or not _EARNINGS_RELEASE.search(item.title):
                 continue
-            disclosed_date = (material.reportDate if material else None) or released.astimezone(NEW_YORK).date()
-            ranked.append((released, item.source.startswith("sec:"), not (material and material.has_original_detail),
-                           item.id, disclosed_date))
-        releases = ((evidence_id, released, disclosed_date) for released, _, _, evidence_id, disclosed_date in sorted(ranked))
-        windows = earnings_windows(snapshot, releases, horizon, count, now=now)
+            comparison = material.outlook.comparisonPeriod if material and material.outlook else None
+            quarter = _fiscal_quarter(comparison or "") or _fiscal_quarter(item.title)
+            day = released.astimezone(NEW_YORK).date()
+            report_day = (material.reportDate if material else None) or day
+            releases.append(_EarningsRelease(item, released, day, report_day, quarter, filing))
+        selected = [row for row in _first_earnings_releases(releases)
+                    if (start is None or start <= row.day) and (end is None or row.day <= end)][-count:]
+        windows = earnings_windows(snapshot, ((row.item.id, row.published) for row in reversed(selected)), horizon, now=now)
         returns = [window.returnRatio for window in windows if window.returnRatio is not None]
         source = snapshot.marketMeta.source if snapshot else None
         source_note = f"日线来源 {source}。" if source and source != "demo" else "缺少可与公告匹配的实际日线归档。"
@@ -180,7 +278,7 @@ def research_tools(
 ) -> list[ToolFinding]:
     assets = plan.instruments
     if plan.kind == "earnings_event_study" and plan.horizon is not None and plan.eventCount is not None:
-        return _earnings_findings(assets, store, plan.horizon, plan.eventCount, now=now)
+        return _earnings_findings(assets, store, plan.horizon, plan.eventCount, start=plan.startDate, end=plan.endDate, now=now)
     findings = []
     by_id = {mark.id: mark for mark in report.marks}
     if any(term in question for term in ("相关", "分化", "背离", "联动")):

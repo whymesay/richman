@@ -1,5 +1,5 @@
 from bisect import bisect_right
-from collections import defaultdict, deque
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -513,31 +513,22 @@ def event_study(
 
 
 def earnings_windows(
-    snapshot: Overview | None, releases: Iterable[tuple[str, datetime, date]], horizon: int, count: int, *, now: datetime,
+    snapshot: Overview | None, releases: Iterable[tuple[str, datetime]], horizon: int, *, now: datetime,
 ) -> list[EarningsWindow]:
     closes = {}
     if snapshot is not None and snapshot.marketMeta.source != DEMO_SOURCE:
         closes = {row.bar.sessionDate: row.bar.close for row in _observations(snapshot) if row.close_at <= now}
 
-    candidates = deque(maxlen=count)
-    seen_dates, seen_sessions = set(), set()
-    for evidence_id, released, disclosed_date in releases:
+    windows = []
+    for evidence_id, released in releases:
         day = released.astimezone(NEW_YORK).date()
         try:
             calendar = equity_calendar(day.year)
-            first = calendar.date_to_session(day, direction="next")
-            if calendar.session_open(first) < released:
-                first = calendar.next_session(first)
+            session = calendar.date_to_session(day, direction="next")
+            if calendar.session_open(session) < released:
+                session = calendar.next_session(session)
         except (ValueError, OverflowError):
             continue
-        if disclosed_date in seen_dates or first in seen_sessions:
-            continue
-        seen_dates.add(disclosed_date)
-        seen_sessions.add(first)
-        candidates.append((evidence_id, calendar, first))
-
-    windows = []
-    for evidence_id, calendar, session in reversed(candidates):
         dates = [calendar.previous_session(session).date(), session.date()]
         for _ in range(horizon - 1):
             if session == calendar.last_session:

@@ -7,6 +7,7 @@ export const dispositionLabel: Record<CounterEvidenceDecision['disposition'], st
 export const reportPath = (id: string) => `/history/${encodeURIComponent(id)}`;
 export const thesisPath = (id: string) => `/thesis?${new URLSearchParams({ id })}`;
 export const predictionPath = (id: string) => `/lab/predictions/${encodeURIComponent(id)}`;
+export const marketMonitorDraftPath = (conditionId: string) => `/agents?${new URLSearchParams({ conditionId })}`;
 
 export function claimAnchor(section: ReportClaimRef['section'], claimIndex: number) {
   return `claim-${section}-${claimIndex}`;

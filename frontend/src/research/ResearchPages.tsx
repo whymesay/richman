@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
+import { canTrackMarket, marketDetailPath } from '../prediction-markets/contract';
 import { UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
@@ -236,8 +237,8 @@ export function ThesisPage() {
   </>;
 }
 
-function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
-  draft: MonitorDraft | Monitor; instruments: Instrument[]; theses: Thesis[];
+function MonitorEditor({ draft, instruments, theses, fromMarket = false, onSaved, onCancel }: {
+  draft: MonitorDraft | Monitor; instruments: Instrument[]; theses: Thesis[]; fromMarket?: boolean;
   onSaved: () => void | Promise<void>; onCancel: () => void;
 }) {
   const task = useResearchAction();
@@ -263,7 +264,7 @@ function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
   return <form className="research-form" onSubmit={save}>
     <div className="research-fields">
       <label className="research-field"><span>任务名称</span><input name="name" required maxLength={240} defaultValue={draft.name} /></label>
-      <label className="research-field"><span>触发方式</span><select value={trigger} onChange={(event) => setTrigger(event.target.value as Trigger)}>
+      <label className="research-field"><span>触发方式</span><select value={trigger} disabled={fromMarket} onChange={(event) => setTrigger(event.target.value as Trigger)}>
         {Object.entries(triggerLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="research-field"><span>报告类型</span><select name="period" defaultValue={draft.period}>{Object.entries(periodLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       {['interval', 'probability', 'signal'].includes(trigger) && <label className="research-field"><span>检查间隔（分钟）</span><input name="intervalMinutes" type="number" min={15} max={10080} defaultValue={draft.intervalMinutes} required /></label>}
@@ -273,7 +274,7 @@ function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
     </div>
     <label className="research-field"><span>跟踪要求</span><textarea name="taskPrompt" maxLength={240} defaultValue={draft.prompt ?? ''} /></label>
     {trigger === 'probability' && <fieldset className="research-fieldset"><legend>预测市场观察</legend>
-      <label className="research-field"><span>Polymarket 条件 ID</span><input name="conditionId" pattern="0x[0-9a-fA-F]{64}" defaultValue={draft.conditionId ?? ''} placeholder="0x…" /></label>
+      <label className="research-field"><span>Polymarket 条件 ID</span><input name="conditionId" pattern="0x[0-9a-fA-F]{64}" defaultValue={draft.conditionId ?? ''} readOnly={fromMarket} placeholder="0x…" /></label>
       <div className="research-fields"><label className="research-field"><span>跟踪结果</span><select name="probabilityOutcome" defaultValue={draft.probabilityOutcome}><option>Yes</option><option>No</option></select></label>
         <label className="research-field"><span>变动阈值（百分点）</span><input name="thresholdPp" type="number" min="0.1" max="100" step="0.1" required defaultValue={draft.thresholdPp} /></label></div>
     </fieldset>}
@@ -285,14 +286,17 @@ function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
 }
 
 export function AgentsPage() {
-  const { tasks: initial, instruments, theses, settings, source } = useLoaderData<typeof loadMonitors>();
+  const { tasks: initial, instruments, theses, settings, source, market } = useLoaderData<typeof loadMonitors>();
   const [draft, setDraft] = useState<MonitorDraft | Monitor | null>(null);
   const [version, setVersion] = useState(0);
   const [saved, setSaved] = useState(false);
   const navigate = useNavigate();
+  const { state } = useLocation();
   const sourceDraft: MonitorDraft | null = source ? { ...emptyMonitor, name: `跟踪 ${source.claim.text}`.slice(0, 80),
     prompt: source.claim.text.slice(0, 240), instruments: citedInstruments(source.report.evidence, source.claim.evidenceIds).slice(0, 12),
-    sourceClaim: source.reference } : null;
+    sourceClaim: source.reference } : market ? { ...emptyMonitor, name: market.question.slice(0, 240),
+    trigger: 'probability', intervalMinutes: 15, conditionId: market.conditionId } : null;
+  const origin = source ? claimPath(source.reference) : market ? marketDetailPath(market.conditionId) : null;
   const action = useResearchAction();
   const { monitors, runs } = useVisibleResearch(initial, (_current, options) => readTasks(options), action.busy);
   const latestReportId = runs.find((run) => run.status === 'completed')?.id;
@@ -305,11 +309,19 @@ export function AgentsPage() {
   return <><PageHeading title="自动研究任务" description={settings.automatic ? '后台调度正在运行。' : '当前部署已暂停后台调度，可手动运行任务。'} />
     <NewResearchNotice reportId={latestReportId} initialId={initialReportId} />
     <div className="research-grid">
-      {source && sourceDraft ? <Panel title="监控草稿">
-        <ArchivedClaim source={source} />
-        <MonitorEditor key={claimPath(source.reference)} draft={sourceDraft} instruments={instruments} theses={theses}
-          onCancel={() => void navigate(claimPath(source.reference), { replace: true })}
-          onSaved={async () => { setSaved(true); await navigate('/agents', { replace: true }); }} />
+      {sourceDraft && origin ? <Panel title={market ? '合约跟踪草稿' : '监控草稿'}>
+        {source && <ArchivedClaim source={source} />}
+        {market && <div className="research-origin">
+          <Link className="text-link" to={origin}>{market.question}</Link>
+          <p className="research-meta">合约结束时间 <UtcTime value={market.marketEndUtc} /></p>
+        </div>}
+        {market && !canTrackMarket(market) ? <p className="research-note">此合约当前不可创建 Yes／No 跟踪任务。</p> :
+          <MonitorEditor key={origin} draft={sourceDraft} instruments={instruments} theses={theses} fromMarket={!!market}
+            onCancel={() => {
+              if (market && state?.marketMonitorReturn === market.conditionId) void navigate(-1);
+              else void navigate(origin, { replace: true });
+            }}
+            onSaved={async () => { setDraft(null); setSaved(true); await navigate('/agents', { replace: true }); }} />}
       </Panel> : <Panel title="设置研究任务" action={<button className="secondary-button" type="button" onClick={() => startEdit(emptyMonitor)}>手动设置</button>}>
         <form className="research-form" onSubmit={(event) => {
           event.preventDefault();
@@ -326,11 +338,14 @@ export function AgentsPage() {
         {monitors.length ? <ul className="research-list">{monitors.map((monitor) => (
         <li className="research-list-item" key={monitor.id}><div className="research-row-title"><h3>{monitor.name}</h3><span className="research-tag">{monitor.enabled ? '已启用' : '已暂停'}</span></div>
           <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次例行 <LocalTime value={monitor.nextRunAt} /></>}
-            {monitor.sourceClaim && <Link className="text-link" to={claimPath(monitor.sourceClaim)}>原研究结论</Link>}</p>
+            {monitor.sourceClaim && <Link className="text-link" to={claimPath(monitor.sourceClaim)}>原研究结论</Link>}
+            {monitor.trigger === 'probability' && monitor.conditionId && <Link className="text-link" to={marketDetailPath(monitor.conditionId)}>
+              查看合约 · {monitor.probabilityOutcome}
+            </Link>}</p>
           {monitor.lastSuccessAt && <p className="research-meta">最近成功 <LocalTime value={monitor.lastSuccessAt} /></p>}
           {monitor.lastError && <p className="research-meta">{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次
             {monitor.nextRetryAt && <> · 下次重试 <LocalTime value={monitor.nextRetryAt} /></>}</p>}
-          <div className="research-actions"><button className="secondary-button" type="button" disabled={!!source} onClick={() => startEdit(monitor)}>编辑</button>
+          <div className="research-actions"><button className="secondary-button" type="button" disabled={!!sourceDraft} onClick={() => startEdit(monitor)}>编辑</button>
             <button className="secondary-button" type="button" disabled={action.busy} onClick={() => void action.execute(async () => {
               const report = await writeResearch<Report>(`/monitors/${monitor.id}/run`);
               await action.refresh();

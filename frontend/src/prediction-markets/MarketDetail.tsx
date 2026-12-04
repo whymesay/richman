@@ -1,7 +1,9 @@
 import { useRef } from 'react';
 import type { Ref } from 'react';
-import { useLoaderData } from 'react-router';
+import { Link, useLoaderData } from 'react-router';
+import { marketMonitorDraftPath } from '../research/researchActions';
 import type { loadMarketDetail } from './api';
+import { canTrackMarket } from './contract';
 import type { MarketDetail, OutcomeQuote } from './contract';
 import { MarketBackLink } from './navigation';
 import {
@@ -142,6 +144,8 @@ export function MarketDetailPage() {
             <div><dt>市场结束时间</dt><dd><MarketTime value={market.marketEndUtc} /></dd></div>
           </dl>
           <div className="detail-actions">
+            {canTrackMarket(market) && <Link className="research-primary" to={marketMonitorDraftPath(market.conditionId)}
+              state={{ marketMonitorReturn: market.conditionId }}>跟踪这个问题</Link>}
             <button className="secondary-button rules-jump" type="button" onClick={jumpToRules}>
               查看结算规则 <span aria-hidden="true">↓</span>
             </button>

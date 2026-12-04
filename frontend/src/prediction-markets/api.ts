@@ -15,10 +15,14 @@ export function loadMarketList({ request }: LoaderFunctionArgs) {
   return fetchMarketData<MarketSummary[]>(marketApiPath, request.signal);
 }
 
+export function readMarketDetail(conditionId: string, signal: AbortSignal) {
+  return fetchMarketData<MarketDetail>(`${marketApiPath}/${encodeURIComponent(conditionId)}`, signal);
+}
+
 export function loadMarketDetail({ params, request }: LoaderFunctionArgs) {
   if (!params.conditionId) {
     throw new Response(null, { status: 404 });
   }
 
-  return fetchMarketData<MarketDetail>(`${marketApiPath}/${encodeURIComponent(params.conditionId)}`, request.signal);
+  return readMarketDetail(params.conditionId, request.signal);
 }

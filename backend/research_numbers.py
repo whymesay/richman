@@ -8,6 +8,7 @@ _LABELS: dict[NumericMetric, str] = {
     "gross_margin": "GAAP 毛利率", "gross_margin_change": "GAAP 毛利率变动", "net_margin": "净利率",
     "daily_return": "单日收益率", "weekly_return": "本周累计收益率", "intraday_return": "盘中较前收盘收益率",
     "mean_event_return": "平均事件窗口收益率", "implied_probability": "盘口隐含概率", "probability_change": "盘口隐含概率变动",
+    "btc_window_return": "同窗口收益率",
 }
 
 

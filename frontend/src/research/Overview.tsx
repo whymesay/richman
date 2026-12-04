@@ -50,7 +50,7 @@ function SignalList({ signals, evidence, reportId }: { signals: Signal[]; eviden
       <div className="research-row-title"><h3>{signal.title}</h3>
         <div className="research-meta"><span className="research-tag">{kinds[signal.kind] ?? signal.kind}</span>
           {signal.evidenceIds.some((id) => fixtures.has(id)) && <FixtureBadge />}</div></div>
-      <p>{signal.detail}<EvidenceLinks ids={signal.evidenceIds} evidence={evidence} reportId={reportId} /></p>
+      <p className="source-text">{signal.detail}<EvidenceLinks ids={signal.evidenceIds} evidence={evidence} reportId={reportId} /></p>
     </li>
   ))}</ul>;
 }
@@ -86,6 +86,7 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
   if (!highlights.length) highlights.push(...report.marks.slice(0, 3));
   const events = archived ? report.events : report.events.slice(0, 4);
   const theses = archived ? report.theses : report.theses.slice(0, 5);
+  const probabilitySignals = report.signals.filter((signal) => signal.kind === 'probability');
   return <div className="research-stack">
     <section className="research-lead" aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
@@ -113,6 +114,9 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
       </dl>
     </section>
     {highlights.length > 0 && <ul className="research-tiles" aria-label="主要市场观察">{highlights.map((mark) => <Tile key={mark.id} mark={mark} report={report} />)}</ul>}
+    {probabilitySignals.length > 0 && <Panel title="盘口信号">
+      <SignalList signals={probabilitySignals} evidence={report.evidence} reportId={report.id} />
+    </Panel>}
     <div className="research-grid">
       <Panel title="与上一次研究比较" action={report.previousId && <Link className="text-link" to={`/history/${report.previousId}`}>上次报告 ↗</Link>}>
         {report.changes.length ? <ul className="research-list">{report.changes.slice(0, 8).map((change) => <li className="research-list-item research-row-title" key={change.id}>

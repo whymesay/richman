@@ -30,6 +30,8 @@ ETH_ID = "CRYPTO:ETH-USD"
 DEFAULT_ASSETS = (INDEX_ID, BTC_ID, SECTOR_ID, ETH_ID, BENCHMARK_ID, BOND_ID, "XNAS:MU", "XNAS:WDC")
 EVENT_WINDOW = timedelta(days=3)
 QUOTE_MAX_AGE = timedelta(minutes=2)
+ROLLING_PROBABILITY_WINDOW = timedelta(hours=1)
+ROLLING_PROBABILITY_SAMPLE_INTERVAL = ROLLING_PROBABILITY_WINDOW / 2
 TOPICS = {
     "半导体": ("半导体", "芯片", "semiconductor", "nvidia", "micron", "hbm", "nand", "dram", "ddr5"),
     "存储": ("存储", "memory", "micron", "hbm", "nand", "dram", "ddr5"),

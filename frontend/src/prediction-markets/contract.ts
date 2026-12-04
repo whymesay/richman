@@ -55,3 +55,8 @@ export interface MarketDetail extends MarketSummary {
 export function marketDetailPath(conditionId: string) {
   return `${marketListPath}/${encodeURIComponent(conditionId)}`;
 }
+
+export function canTrackMarket(market: MarketDetail) {
+  return market.tradingStatus === 'open' && market.resolutionStatus !== 'settled' &&
+    (market.marketEndUtc === null || Date.parse(market.marketEndUtc) > Date.now());
+}

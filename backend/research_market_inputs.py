@@ -5,14 +5,68 @@ from math import isfinite
 
 import httpx
 
+from .demo import DEMO_SOURCE
+from .models import Overview
 from .polymarket import SLUG, PredictionDetail
 from .polymarket_alerts import estimate_complete_set
 from .polymarket_source import PublicPolymarket, UpstreamUnavailable
 from .research_analysis import QUOTE_MAX_AGE, key
-from .research_models import Change, EvidenceItem, MarketMark, Signal
+from .research_models import CalculationTrace, Change, Claim, EvidenceItem, MarketMark, Signal
+from .research_numbers import numeric_claim
 
 
 BINANCE_FUTURES = "https://fapi.binance.com"
+
+
+def btc_window_evidence(
+    previous: MarketMark, current: MarketMark, snapshot: Overview | None,
+    lookup: Callable[[str, datetime, datetime], tuple[str, float, float] | None] | None,
+) -> tuple[list[EvidenceItem], Claim | None]:
+    instrument = "CRYPTO:BTC-USD"
+    start, end = (
+        mark.asOf.astimezone(UTC).replace(second=0, microsecond=0) if mark.asOf is not None else None
+        for mark in (previous, current)
+    )
+    if lookup is not None and start is not None and end is not None and start < end:
+        result = lookup(instrument, start, end)
+        if result is not None:
+            source, first, last = result
+            if all(isfinite(price) and price > 0 for price in (first, last)):
+                value = (last / first - 1) * 100
+                if isfinite(value):
+                    endpoints = [
+                        EvidenceItem(
+                            id=key("btc_minute_close", source, at, price, label), kind="price", source=source,
+                            title=f"BTC/USD · {label}分钟收盘价", observedAt=at, eventDate=at.date(),
+                            instruments=[instrument], value=price, unit="USD",
+                            detail=f"{at:%Y-%m-%d %H:%M} UTC，{source} 现货已收盘的 1 分钟 K 线。",
+                        )
+                        for label, at, price in (("起点", start, first), ("终点", end, last))
+                    ]
+                    inputs = [item.id for item in endpoints]
+                    aggregate = EvidenceItem(
+                        id=key("btc_window_return", previous.evidenceId, current.evidenceId, *inputs),
+                        kind="calculation", title="BTC/USD 同窗口收益率", source=source,
+                        observedAt=end, eventDate=end.date(), instruments=[instrument], value=value, unit="%",
+                        detail=(f"{start:%Y-%m-%d %H:%M} 至 {end:%Y-%m-%d %H:%M} UTC，"
+                                f"按 {source} 现货已收盘分钟价 {first:,.2f} → {last:,.2f} USD，变动 {value:+.2f}%。"),
+                        calculation=CalculationTrace(formula="(终点收盘价 ÷ 起点收盘价 − 1) × 100",
+                                                     inputEvidenceIds=inputs),
+                    )
+                    claim = numeric_claim(instrument, "btc_window_return", value, [aggregate.id],
+                                          start_at=start, end_at=end)
+                    return [aggregate, *endpoints], claim
+
+    detail = "缺少同源分钟收盘价，且无可用日线，无法计算同窗口收益率。"
+    if snapshot is not None and snapshot.instrument.id == instrument and snapshot.bars:
+        if snapshot.marketMeta.source != DEMO_SOURCE:
+            detail = f"仅有 {snapshot.marketMeta.source} 日线，无法计算同窗口收益率。"
+    missing = EvidenceItem(
+        id=key("btc_window_missing", previous.evidenceId, current.evidenceId, detail), kind="price",
+        title="BTC/USD 同窗口分钟行情缺失", source="none", observedAt=current.asOf,
+        instruments=[instrument], detail=detail,
+    )
+    return [missing], None
 
 
 async def complete_set_signal(

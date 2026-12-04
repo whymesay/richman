@@ -1,5 +1,6 @@
 import { redirect } from 'react-router';
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
+import { readMarketDetail } from '../prediction-markets/api';
 import { loadInstruments } from '../stocks/api';
 import type {
   Claim, CounterEvidenceDecision, Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio,
@@ -178,11 +179,14 @@ export async function readTasks(options: ResearchReadOptions) {
 }
 
 export async function loadMonitors(args: LoaderFunctionArgs) {
-  const [tasks, instruments, theses, settings, source] = await Promise.all([
-    readTasks(args.request), loadInstruments(args), readResearch<Thesis[]>('/theses', args.request), loadSettings(args),
-    loadClaimDraft(args.request),
+  const { request } = args;
+  const query = new URL(request.url).searchParams;
+  const conditionId = query.get('conditionId');
+  const [tasks, instruments, theses, settings, source, market] = await Promise.all([
+    readTasks(request), loadInstruments(args), readResearch<Thesis[]>('/theses', request), loadSettings(args), loadClaimDraft(request),
+    conditionId && !query.has('reportId') ? readMarketDetail(conditionId, request.signal) : null,
   ]);
-  return { tasks, instruments, theses, settings, source };
+  return { tasks, instruments, theses, settings, source, market };
 }
 
 export async function loadLab(args: LoaderFunctionArgs) {

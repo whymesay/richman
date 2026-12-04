@@ -23,13 +23,13 @@ from .notifications import (
 from .polymarket import PREDICTION_VENDORS, PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
 from .research_analysis import (
-    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, assets_for, collect_news, compare, current_mark_status,
-    event_evidence_version, event_evidence_versions, event_groups, find_signals, intraday_marks, key, macro_marks, material_claims,
-    news_available_at, price_marks, probability_mark, probability_signal, relationships, review_theses, rule_reading, thesis_signals,
-    thesis_statements, with_event_analysis,
+    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, ROLLING_PROBABILITY_SAMPLE_INTERVAL, ROLLING_PROBABILITY_WINDOW,
+    assets_for, collect_news, compare, current_mark_status, event_evidence_version, event_evidence_versions, event_groups,
+    find_signals, intraday_marks, key, macro_marks, material_claims, news_available_at, price_marks, probability_mark,
+    probability_signal, relationships, review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
 )
 from .research_cpi import CpiReplay
-from .research_market_inputs import complete_set_signal, derivative_signals, derivatives
+from .research_market_inputs import btc_window_evidence, complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction, pending_prediction_status
 from .research_model import LocalResearchModel, ModelReadError, ModelReading
 from .research_models import (
@@ -40,7 +40,7 @@ from .research_models import (
 from .research_numbers import market_numeric_claims
 from .research_query import InvalidWorkspaceDateRange, correlation_findings, plan_workspace, research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch, _FRED_TIMEZONE
-from .research_store import ResearchConflict, ResearchStore
+from .research_store import ProbabilityObservation, ProbabilityWindow, ResearchConflict, ResearchStore
 from .vendor_config import vendor_order
 
 
@@ -55,7 +55,14 @@ def research_database_path() -> Path:
 
 def next_run(task: MonitorDraft, now: datetime) -> datetime:
     if task.trigger not in ("premarket", "close", "weekly"):
-        return now + timedelta(minutes=task.intervalMinutes)
+        tracking = task.polymarketTracking
+        interval = timedelta(minutes=task.intervalMinutes)
+        if tracking and tracking.mode == "rolling_hour":
+            # Keep spare time for scheduler and upstream latency before the last quote leaves the window.
+            interval = min(interval, ROLLING_PROBABILITY_SAMPLE_INTERVAL)
+        regular = now + interval
+        deadline = tracking.marketEndUtc if tracking else None
+        return min(regular, deadline) if deadline else regular
     local_day = now.astimezone(NEW_YORK).date()
     calendar = get_calendar("XNYS")
     for day in calendar.sessions_in_range(local_day.isoformat(), (local_day + timedelta(days=12)).isoformat()):
@@ -108,12 +115,14 @@ class ResearchEngine:
         automatic: bool = False, sources: ResearchSources | None = None, clock: Callable[[], datetime] | None = None,
         intraday: Callable[[str], IntradayPrice | None] | None = None,
         overview_from: Callable[[str, str], Overview | None] | None = None,
+        minute_closes: Callable[[str, datetime, datetime], tuple[str, float, float] | None] | None = None,
     ):
         self.store = store
         self.instruments = instruments
         self.overview = overview
         self.overview_from = overview_from
         self.intraday = intraday
+        self.minute_closes = minute_closes
         self.automatic = automatic
         self.sources = sources or ResearchSources.from_env()
         self.cpi_replay = CpiReplay()
@@ -341,14 +350,53 @@ class ResearchEngine:
             raise
         return report
 
+    async def _observe_probability(
+        self, mark: MarketMark, evidence: EvidenceItem, monitor: Monitor | None,
+    ) -> tuple[MarketMark | None, ProbabilityObservation | None, str | None]:
+        stamp = mark.asOf
+        if mark.quality != "midpoint" or stamp is None:
+            return None, None, "probability_unavailable"
+        tracking = monitor.polymarketTracking if monitor else None
+        series = monitor.id if monitor and monitor.trigger == "probability" else "market"
+        rolling = tracking is not None and tracking.mode == "rolling_hour"
+        if rolling:
+            window = await run_in_threadpool(self.store.probability_window, series, mark.id)
+            latest = window.marks[-1] if window else None
+        else:
+            window = None
+            latest = await run_in_threadpool(self.store.probability_observation, series, mark.id)
+        if latest and latest.source != mark.source:
+            latest, window = None, None
+        if latest and latest.asOf and stamp <= latest.asOf:
+            return latest, None, "probability_below_threshold"
+
+        recent = []
+        previous = latest
+        if rolling:
+            cutoff = stamp - ROLLING_PROBABILITY_WINDOW
+            recent = [row for row in window.marks if row.asOf and row.asOf >= cutoff] if window else []
+            previous = recent[0] if recent else None
+        change = compare([mark], [previous]) if previous else []
+        threshold = monitor.thresholdPp if monitor else 8
+        direction = 0
+        reason = "probability_baseline_initialized" if previous is None else "probability_below_threshold"
+        if change and abs(change[0].delta) >= threshold:
+            direction = 1 if change[0].delta > 0 else -1
+            reason = ("probability_window_already_alerted"
+                      if window and recent and window.alerted_direction == direction else None)
+        next_window = ProbabilityWindow(marks=[*recent, mark], alerted_direction=direction) if rolling else None
+        return previous, ProbabilityObservation(series, mark, evidence, tracking is not None, next_window), reason
+
     async def _produce(self, run: StoredRun, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None, scheduled: bool) -> ResearchReport | None:
         condition = (monitor.conditionId if monitor else None) or self.condition
+        tracking = monitor.polymarketTracking if monitor else None
+        deadline = tracking.marketEndUtc if tracking else None
         if not condition and markets.source.name == "demo":
             condition = DEMO_OPEN
         outcome = monitor.probabilityOutcome if monitor else "Yes"
         detail = None
         quote_failed = False
-        if condition:
+        if condition and (deadline is None or self.now() < deadline):
             try:
                 async with asyncio.timeout(12):
                     detail = await markets.probability_detail(condition, outcome)
@@ -356,40 +404,36 @@ class ResearchEngine:
                 quote_failed = True
         now = self.now()
         probability = None
-        closed = False
+        closed = deadline is not None and deadline <= now
         if detail is not None:
-            closed = detail.tradingStatus == "closed" or detail.marketEndUtc is not None and detail.marketEndUtc <= now
+            if deadline and (detail.marketEndUtc is None or deadline < detail.marketEndUtc):
+                detail = detail.model_copy(update={"marketEndUtc": deadline})
+            closed = (detail.tradingStatus == "closed" or (tracking is not None and detail.resolutionStatus == "settled")
+                      or (detail.marketEndUtc is not None and detail.marketEndUtc <= now))
             quote_failed = any(quote.reason == "upstream_unavailable" for quote in detail.outcomes
                                if quote.label.casefold() == outcome.casefold())
-            probability = probability_mark(detail, outcome, now, association=self.polymarket_associations.get(detail.conditionId))
+            if tracking is None:
+                association = self.polymarket_associations.get(detail.conditionId)
+            else:
+                association = PolymarketAssociation(instruments=monitor.instruments, reason=tracking.associationReason,
+                                                    status="confirmed") if tracking.associationReason else None
+            probability = probability_mark(detail, outcome, now, association=association)
         scheduled_probability = scheduled and monitor is not None and monitor.trigger == "probability"
-        if scheduled_probability:
+        if scheduled_probability or tracking is not None:
             if closed:
                 await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="probability_market_closed")
                 return None
             if quote_failed:
                 await run_in_threadpool(self.store.finish, run, now, status="failed", reason="probability_upstream_unavailable")
                 return None
-            if probability is None or probability[0].quality != "midpoint":
-                await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="probability_unavailable")
-                return None
         quote_previous = None
         observation = None
+        reason = "probability_unavailable"
         if probability:
-            quote_mark, quote_evidence = probability
-            series = monitor.id if monitor and monitor.trigger == "probability" else "market"
-            quote_previous = await run_in_threadpool(self.store.probability_observation, series, quote_mark.id)
-            if (quote_previous is None or quote_previous.source != quote_mark.source
-                    or (quote_mark.asOf and quote_previous.asOf and quote_mark.asOf > quote_previous.asOf)):
-                observation = series, quote_mark, quote_evidence
-        threshold = monitor.thresholdPp if monitor else 8
-        if scheduled_probability and probability:
-            first = quote_previous is None or quote_previous.source != quote_mark.source
-            movement = compare([quote_mark], [quote_previous]) if not first else []
-            if not movement or abs(movement[0].delta) < threshold:
-                reason = "probability_baseline_initialized" if first else "probability_below_threshold"
-                await run_in_threadpool(self.store.finish, run, now, status="skipped", observation=observation, reason=reason)
-                return None
+            quote_previous, observation, reason = await self._observe_probability(*probability, monitor)
+        if scheduled_probability and reason is not None:
+            await run_in_threadpool(self.store.finish, run, now, status="skipped", observation=observation, reason=reason)
+            return None
 
         prior = await run_in_threadpool(self.store.latest)
         task_prior = await run_in_threadpool(self.store.latest, None, monitor.id) if monitor is not None else None
@@ -407,22 +451,23 @@ class ResearchEngine:
         now = self.now()
         batch = _with_fallback(fresh_sources, old_batch, now)
         extras = await derivatives(now) if self.use_derivatives else ([], [])
-        official = detail._official_source if detail is not None and probability else None
+        official = detail._official_source if tracking is None and detail is not None and probability else None
         arb = await complete_set_signal(official, detail, self.now) if official is not None else None
         return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
                                    probability, quote_previous, observation, extras, arb,
-                                   watched=watched)
+                                   watched=watched, tracking_alert=tracking is not None and reason is None)
 
     async def _publish(
         self, run: StoredRun, monitor: Monitor | None, scheduled: bool, prior: ResearchReport | None,
         task_prior: ResearchReport | None, pending: list[Prediction], snapshots: dict[str, Overview], batch: SourceBatch,
         probability: tuple[MarketMark, EvidenceItem] | None, quote_previous: MarketMark | None,
-        observation: tuple[str, MarketMark, EvidenceItem] | None,
+        observation: ProbabilityObservation | None,
         extras: tuple[list[MarketMark], list[EvidenceItem]], arb: tuple[Signal, EvidenceItem] | None,
-        *, watched: list[str],
+        *, watched: list[str], tracking_alert: bool,
     ) -> ResearchReport | None:
         period = run.period
         now = self.now()
+        tracking = monitor.polymarketTracking if monitor else None
         theses = await run_in_threadpool(self.store.theses)
         news = collect_news(snapshots, batch, now)
         archived = await run_in_threadpool(self.store.evidence, [article.id for article in news])
@@ -451,14 +496,35 @@ class ResearchEngine:
         previous_marks = {mark.id: mark for mark in prior.marks} if prior else {}
         if quote_previous:
             previous_marks[quote_previous.id] = quote_previous
+        elif tracking and probability:
+            previous_marks.pop(quote_mark.id, None)
         changes = compare(marks, list(previous_marks.values()))
         old_ids = [change.previousEvidenceId for change in changes]
+        threshold = monitor.thresholdPp if monitor else 8
+        tracking_signal = probability_signal(quote_evidence, changes, threshold, now) if tracking_alert and quote_evidence else None
+        btc_claim = None
+        tracking_refs = []
+        if tracking_signal:
+            mode = "滚动一小时" if tracking.mode == "rolling_hour" else "相邻报价"
+            start = f"{quote_previous.value:.2f}%（{quote_previous.asOf:%Y-%m-%d %H:%M:%S} UTC，{quote_previous.liquidity}）"
+            end = f"{quote_mark.value:.2f}%（{quote_mark.asOf:%Y-%m-%d %H:%M:%S} UTC，{quote_mark.liquidity}）"
+            tracking_signal.id = key("probability_signal", monitor.id, quote_evidence.id)
+            tracking_signal.detail = f"{mode} · {tracking_signal.detail}\n盘口 · {start} → {end}"
+            if tracking.associationReason:
+                tracking_signal.detail += f"\n关联依据 · {tracking.associationReason}"
+            tracking_refs = tracking_signal.evidenceIds.copy()
+            if BTC_ID in tracking_signal.instruments:
+                lookup = self.minute_closes if quote_mark.source != "demo" and quote_mark.asOf.replace(second=0, microsecond=0) <= now else None
+                btc, btc_claim = await run_in_threadpool(btc_window_evidence, quote_previous, quote_mark, snapshots.get(BTC_ID), lookup)
+                evidence.extend(btc)
+                tracking_signal.evidenceIds.append(btc[0].id)
+                tracking_refs.extend(item.id for item in btc)
+                tracking_signal.detail += f"\n{btc[0].title} · {btc[0].detail}"
         evidence.extend(await run_in_threadpool(self.store.evidence, old_ids))
         evidence.extend(article for event in events for article in event.evidence)
         evidence = list({item.id: item for item in evidence}.values())
         last_report_at = prior.createdAt if prior else None
         reviews = review_theses(theses, events, last_report_at, names=names)
-        threshold = monitor.thresholdPp if monitor else 8
         signals = find_signals(marks, snapshots)
         if arb:
             signals.insert(0, arb[0])
@@ -541,10 +607,18 @@ class ResearchEngine:
             question += "盘中延迟行情请注明时点和前收盘基准，完整日线状态请注明对应交易日。"
         if monitor and monitor.prompt:
             question += f" 任务要求：{monitor.prompt}"
+        numeric_claims = market_numeric_claims(marks, changes, article_ids, period) if model else []
+        if tracking_signal:
+            prioritized = dict.fromkeys(tracking_refs)
+            numeric_claims = [claim for claim in numeric_claims if all(ref in prioritized for ref in claim.evidenceIds)]
+            if btc_claim:
+                numeric_claims.append(btc_claim)
+            question = ("总结本次预测市场盘口起止观测和已归档的同窗口 BTC 行情。分钟行情缺失时明确说明，"
+                        "日线不能代替同窗口行情。列出还需核对哪些成交、公告或结算来源证据才能解释变化，原因待验证。")
         synthesis, model_diagnostic = await self._synthesize(
             [article_ids[ref] for ref in prioritized if ref in article_ids], question, event_refs,
             hypothesis_statements={alias: (statement[2], statements[statement]) for alias, statement in statement_keys.items()},
-            numeric_claims=market_numeric_claims(marks, changes, article_ids, period) if model else None,
+            numeric_claims=numeric_claims,
         )
         new_analyses = {}
         if synthesis and model is not None:
@@ -581,7 +655,13 @@ class ResearchEngine:
                     article_ids[item.id] = item
                     evidence.append(item)
         created_at = self.now()
-        if quote_evidence and (signal := probability_signal(quote_evidence, changes, threshold, created_at)) is not None:
+        deadline = quote_evidence.polymarket.marketEndUtc if quote_evidence else tracking.marketEndUtc if tracking else None
+        if tracking and deadline and deadline <= created_at:
+            await run_in_threadpool(self.store.finish, run, created_at, status="skipped", reason="probability_market_closed")
+            return None
+        if tracking_signal:
+            signals.insert(probability_index, tracking_signal)
+        elif tracking is None and quote_evidence and (signal := probability_signal(quote_evidence, changes, threshold, created_at)):
             signals.insert(probability_index, signal)
         matching_signals = [signal for signal in signals if matches_watch(signal)] if monitor else []
         if scheduled and monitor and monitor.trigger == "signal" and not matching_signals:
@@ -597,6 +677,15 @@ class ResearchEngine:
                        if index_intraday else synthesis.reading)
         if materials:
             reading = reading.model_copy(update={"summary": [*materials, *reading.summary][:5]})
+        if tracking_signal:
+            reading = reading.model_copy(update={
+                "headline": tracking_signal.title,
+                "summary": (synthesis.reading.summary if synthesis and synthesis.reading.summary else
+                            [Claim(text=tracking_signal.detail[:450], evidenceIds=tracking_signal.evidenceIds)]),
+                "nextChecks": (synthesis.reading.nextChecks if synthesis and synthesis.reading.nextChecks else
+                               [Claim(text="核对同窗口成交方向、盘口深度、对应公告和结算来源，确认变化原因所需的证据。",
+                                      evidenceIds=tracking_signal.evidenceIds)]),
+            })
         sources = [status.model_copy(update={"venue": status.venue or asset})
                    for asset, snapshot in snapshots.items() for status in (snapshot.marketMeta, snapshot.newsMeta)] + batch.statuses
         if probability:
@@ -621,13 +710,19 @@ class ResearchEngine:
             dailyStatusLabel=daily_status_label,
         )
         evaluations = await run_in_threadpool(self._evaluate, pending, snapshots, created_at)
+        finished_at = self.now()
+        if tracking and deadline and deadline <= finished_at:
+            await run_in_threadpool(self.store.finish, run, finished_at, status="skipped", reason="probability_market_closed")
+            return None
         notifications = []
+        if tracking is not None:
+            matching_signals = [tracking_signal] if tracking_signal else []
         if matching_signals and monitor and monitor.notify and self.notification_channels:
             channels = [(channel, str(notifier[0].service_name)) for channel, notifier in self.notification_channels.items()]
             for signal in matching_signals:
-                body = research_notification_body(report, signal, monitor.thesisId, self.report_base_url)
+                body = research_notification_body(report, signal, monitor.thesisId, self.report_base_url, tracked=tracking is not None)
                 notifications.extend((signal.id, channel, name, body) for channel, name in channels)
-        await run_in_threadpool(self.store.finish, run, self.now(), report=report, snapshots=snapshots, batch=batch,
+        await run_in_threadpool(self.store.finish, run, finished_at, report=report, snapshots=snapshots, batch=batch,
                                 events=events, event_analyses=new_analyses, evaluations=evaluations,
                                 observation=observation, notifications=notifications)
         return report

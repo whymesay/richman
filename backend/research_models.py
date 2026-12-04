@@ -109,7 +109,7 @@ class Change(BaseModel):
 
 NumericMetric = Literal[
     "gross_margin", "gross_margin_change", "net_margin", "daily_return", "weekly_return", "intraday_return",
-    "mean_event_return", "implied_probability", "probability_change",
+    "mean_event_return", "implied_probability", "probability_change", "btc_window_return",
 ]
 
 
@@ -330,6 +330,12 @@ class ReportSummary(BaseModel):
     taskId: str | None
 
 
+class PolymarketTracking(Input):
+    mode: Literal["adjacent", "rolling_hour"] = "adjacent"
+    marketEndUtc: UtcDatetime | None = None
+    associationReason: Text | None = None
+
+
 class MonitorDraft(Input):
     name: Text
     prompt: Text | None = None
@@ -338,7 +344,8 @@ class MonitorDraft(Input):
     period: ResearchPeriod = "intraday"
     instruments: list[InstrumentId] = Field(default_factory=list, max_length=12)
     conditionId: ConditionId | None = None
-    probabilityOutcome: Literal["Yes", "No"] = "Yes"
+    probabilityOutcome: Text = "Yes"
+    polymarketTracking: PolymarketTracking | None = None
     thresholdPp: FiniteFloat = Field(default=8, gt=0, le=100)
     thesisId: str | None = None
     notify: bool = False

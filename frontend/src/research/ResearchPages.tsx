@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
+import { readMarketDetail } from '../prediction-markets/api';
+import { canTrackMarket, marketDetailPath } from '../prediction-markets/contract';
+import type { MarketDetail } from '../prediction-markets/contract';
 import { UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
@@ -32,7 +35,8 @@ const runReason: Record<string, string> = {
   probability_upstream_unavailable: '盘口上游暂时不可用',
   probability_baseline_initialized: '首次建立盘口基线',
   probability_below_threshold: '盘口变动未达阈值',
-  probability_market_closed: '合约已关闭',
+  probability_window_already_alerted: '本轮盘口变化已提醒',
+  probability_market_closed: '合约已关闭或到期',
   probability_unavailable: '暂无合格盘口',
   no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败',
 };
@@ -236,12 +240,35 @@ export function ThesisPage() {
   </>;
 }
 
-function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
-  draft: MonitorDraft | Monitor; instruments: Instrument[]; theses: Thesis[];
+const probabilityModeLabel = { adjacent: '相邻两次报价', rolling_hour: '滚动一小时累计变化' } as const;
+
+function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }: {
+  draft: MonitorDraft | Monitor; instruments: Instrument[]; theses: Thesis[]; market?: MarketDetail | null;
   onSaved: () => void | Promise<void>; onCancel: () => void;
 }) {
   const task = useResearchAction();
+  const tracking = draft.polymarketTracking;
   const [trigger, setTrigger] = useState(draft.trigger);
+  const [mode, setMode] = useState(tracking?.mode ?? 'adjacent');
+  const [withAssociation, setWithAssociation] = useState(draft.instruments.length > 0);
+  const [outcome, setOutcome] = useState(draft.probabilityOutcome);
+  const [loadedOutcomes, setLoadedOutcomes] = useState<string[] | null>(null);
+  const lookupCondition = tracking && !market ? draft.conditionId : null;
+  const outcomeOptions = tracking
+    ? [...new Set([...(market?.outcomeLabels ?? loadedOutcomes ?? []), draft.probabilityOutcome])]
+    : ['Yes', 'No'];
+
+  useEffect(() => {
+    if (!lookupCondition) return;
+    const controller = new AbortController();
+    void readMarketDetail(lookupCondition, controller.signal).then((detail) => {
+      if (!controller.signal.aborted) setLoadedOutcomes(detail.outcomeLabels);
+    }).catch(() => {
+      if (!controller.signal.aborted) setLoadedOutcomes([]);
+    });
+    return () => controller.abort();
+  }, [lookupCondition]);
+
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -249,10 +276,15 @@ function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
       name: String(data.get('name')), prompt: String(data.get('taskPrompt') ?? '').trim() || null,
       trigger, period: String(data.get('period')) as Period,
       intervalMinutes: Number(data.get('intervalMinutes') ?? draft.intervalMinutes), instruments: data.getAll('instruments').map(String),
-      conditionId: String(data.get('conditionId') ?? '').trim() || null, probabilityOutcome: data.get('probabilityOutcome') === 'No' ? 'No' : 'Yes',
+      conditionId: String(data.get('conditionId') ?? '').trim() || null,
+      probabilityOutcome: trigger === 'probability' ? outcome : 'Yes',
       thresholdPp: Number(data.get('thresholdPp') ?? 8), thesisId: String(data.get('thesisId') ?? '') || null,
       enabled: data.has('enabled'), notify: data.has('notify'), sourceClaim: draft.sourceClaim,
     };
+    if (tracking) {
+      request.polymarketTracking = { mode, marketEndUtc: tracking.marketEndUtc ?? null,
+        associationReason: String(data.get('associationReason') ?? '').trim() || null };
+    }
     void task.execute(async () => {
       if ('id' in draft) await writeResearch(`/monitors/${draft.id}`, { ...request, revision: draft.revision }, 'PUT');
       else await writeResearch('/monitors', request);
@@ -260,22 +292,46 @@ function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
       await task.refresh();
     });
   }
-  return <form className="research-form" onSubmit={save}>
+  return <form className="research-form" onSubmit={save} onChange={task.clearProblem}>
     <div className="research-fields">
       <label className="research-field"><span>任务名称</span><input name="name" required maxLength={240} defaultValue={draft.name} /></label>
-      <label className="research-field"><span>触发方式</span><select value={trigger} onChange={(event) => setTrigger(event.target.value as Trigger)}>
+      <label className="research-field"><span>触发方式</span><select value={trigger} disabled={!!tracking} onChange={(event) => setTrigger(event.target.value as Trigger)}>
         {Object.entries(triggerLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="research-field"><span>报告类型</span><select name="period" defaultValue={draft.period}>{Object.entries(periodLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-      {['interval', 'probability', 'signal'].includes(trigger) && <label className="research-field"><span>检查间隔（分钟）</span><input name="intervalMinutes" type="number" min={15} max={10080} defaultValue={draft.intervalMinutes} required /></label>}
-      <label className="research-field"><span>标的（可多选）</span><select name="instruments" multiple size={4} defaultValue={draft.instruments}><InstrumentOptions items={instruments} /></select></label>
+      {['interval', 'probability', 'signal'].includes(trigger) && <label className="research-field"><span>检查间隔（分钟）</span>
+        <input name="intervalMinutes" type="number" min={15} max={tracking && mode === 'rolling_hour' ? 60 : 10080} defaultValue={draft.intervalMinutes} required />
+      </label>}
+      {!tracking && <label className="research-field"><span>标的（可多选）</span><select name="instruments" multiple size={4} defaultValue={draft.instruments}><InstrumentOptions items={instruments} /></select></label>}
       <label className="research-field"><span>关联主题</span><select name="thesisId" defaultValue={draft.thesisId ?? ''}><option value="">未关联</option>
         {theses.map((thesis) => <option key={thesis.id} value={thesis.id}>{thesis.title}</option>)}</select></label>
     </div>
     <label className="research-field"><span>跟踪要求</span><textarea name="taskPrompt" maxLength={240} defaultValue={draft.prompt ?? ''} /></label>
     {trigger === 'probability' && <fieldset className="research-fieldset"><legend>预测市场观察</legend>
-      <label className="research-field"><span>Polymarket 条件 ID</span><input name="conditionId" pattern="0x[0-9a-fA-F]{64}" defaultValue={draft.conditionId ?? ''} placeholder="0x…" /></label>
-      <div className="research-fields"><label className="research-field"><span>跟踪结果</span><select name="probabilityOutcome" defaultValue={draft.probabilityOutcome}><option>Yes</option><option>No</option></select></label>
-        <label className="research-field"><span>变动阈值（百分点）</span><input name="thresholdPp" type="number" min="0.1" max="100" step="0.1" required defaultValue={draft.thresholdPp} /></label></div>
+      <label className="research-field"><span>Polymarket 条件 ID</span><input name="conditionId" pattern="0x[0-9a-fA-F]{64}" defaultValue={draft.conditionId ?? ''} readOnly={!!tracking} placeholder="0x…" /></label>
+      {tracking && !market && <p className="research-meta">合约结束时间 <UtcTime value={tracking.marketEndUtc ?? null} /></p>}
+      <div className="research-fields">
+        <label className="research-field"><span>跟踪结果</span><select name="probabilityOutcome" value={outcome} onChange={(event) => setOutcome(event.target.value)}>
+          {outcomeOptions.map((label) => <option key={label}>{label}</option>)}</select></label>
+        <label className="research-field"><span>变动阈值（百分点）</span><input name="thresholdPp" type="number" min="0.1" max="100" step="0.1" required defaultValue={draft.thresholdPp} /></label>
+      </div>
+      {loadedOutcomes?.length === 0 && <p className="research-muted" role="status">合约结果暂无法刷新，表单保留已保存的结果。</p>}
+      {tracking && <label className="research-field"><span>变动比较方式</span><select value={mode} onChange={(event) => setMode(event.target.value as keyof typeof probabilityModeLabel)}>
+        {Object.entries(probabilityModeLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+      {tracking && mode === 'rolling_hour' && <p className="research-muted">与最近一小时内最早的合格报价比较。可填写 15 至 60 分钟，后端按不超过 30 分钟的间隔安排采样。</p>}
+    </fieldset>}
+    {tracking && <fieldset className="research-fieldset"><legend>关注标的</legend>
+      <div className="research-actions">
+        <label><input type="radio" name="trackingScope" checked={!withAssociation} onChange={() => setWithAssociation(false)} /> 仅跟踪合约</label>
+        <label><input type="radio" name="trackingScope" checked={withAssociation} onChange={() => setWithAssociation(true)} /> 关联标的</label>
+      </div>
+      <div hidden={!withAssociation}>
+        <div className="research-form">
+          <label className="research-field"><span>标的（可多选）</span><select name="instruments" multiple size={4} required disabled={!withAssociation}
+            defaultValue={draft.instruments}><InstrumentOptions items={instruments} /></select></label>
+          <label className="research-field"><span>关联依据（保存时确认）</span><textarea name="associationReason" rows={2} maxLength={240} required
+            disabled={!withAssociation} defaultValue={tracking.associationReason ?? ''} /></label>
+        </div>
+      </div>
     </fieldset>}
     <div className="research-actions"><label><input type="checkbox" name="enabled" defaultChecked={draft.enabled} /> 启用自动执行</label>
       <label><input type="checkbox" name="notify" defaultChecked={draft.notify} /> 有信号时发送通知</label></div>
@@ -285,16 +341,22 @@ function MonitorEditor({ draft, instruments, theses, onSaved, onCancel }: {
 }
 
 export function AgentsPage() {
-  const { tasks: initial, instruments, theses, settings, source } = useLoaderData<typeof loadMonitors>();
+  const { tasks: initial, instruments, theses, settings, source, market } = useLoaderData<typeof loadMonitors>();
   const [draft, setDraft] = useState<MonitorDraft | Monitor | null>(null);
   const [version, setVersion] = useState(0);
   const [saved, setSaved] = useState(false);
   const navigate = useNavigate();
+  const { state } = useLocation();
   const sourceDraft: MonitorDraft | null = source ? { ...emptyMonitor, name: `跟踪 ${source.claim.text}`.slice(0, 80),
     prompt: source.claim.text.slice(0, 240), instruments: citedInstruments(source.report.evidence, source.claim.evidenceIds).slice(0, 12),
-    sourceClaim: source.reference } : null;
+    sourceClaim: source.reference } : market ? { ...emptyMonitor, name: market.question.slice(0, 240),
+    trigger: 'probability', intervalMinutes: 15, conditionId: market.conditionId,
+    probabilityOutcome: market.outcomeLabels.find((label) => label.toLowerCase() === 'yes') ?? market.outcomeLabels[0],
+    polymarketTracking: { marketEndUtc: market.marketEndUtc } } : null;
+  const origin = source ? claimPath(source.reference) : market ? marketDetailPath(market.conditionId) : null;
   const action = useResearchAction();
   const { monitors, runs } = useVisibleResearch(initial, (_current, options) => readTasks(options), action.busy);
+  const monitorNames = new Map(monitors.map(({ id, name }) => [id, name]));
   const latestReportId = runs.find((run) => run.status === 'completed')?.id;
   const initialReportId = initial.runs.find((run) => run.status === 'completed')?.id;
   function startEdit(item: MonitorDraft | Monitor) {
@@ -305,11 +367,20 @@ export function AgentsPage() {
   return <><PageHeading title="自动研究任务" description={settings.automatic ? '后台调度正在运行。' : '当前部署已暂停后台调度，可手动运行任务。'} />
     <NewResearchNotice reportId={latestReportId} initialId={initialReportId} />
     <div className="research-grid">
-      {source && sourceDraft ? <Panel title="监控草稿">
-        <ArchivedClaim source={source} />
-        <MonitorEditor key={claimPath(source.reference)} draft={sourceDraft} instruments={instruments} theses={theses}
-          onCancel={() => void navigate(claimPath(source.reference), { replace: true })}
-          onSaved={async () => { setSaved(true); await navigate('/agents', { replace: true }); }} />
+      {sourceDraft && origin ? <Panel title={market ? '合约跟踪草稿' : '监控草稿'}>
+        {source && <ArchivedClaim source={source} />}
+        {market && <div className="research-origin">
+          <Link className="text-link" to={origin}>{market.question}</Link>
+          <p className="research-meta">合约结束时间 <UtcTime value={market.marketEndUtc} /></p>
+          {market.rulesText && <details className="quote-details"><summary>查看结算规则</summary><p className="source-text">{market.rulesText}</p></details>}
+        </div>}
+        {market && !canTrackMarket(market) ? <p className="research-note">此合约当前无法创建跟踪任务。</p> :
+          <MonitorEditor key={origin} draft={sourceDraft} instruments={instruments} theses={theses} market={market}
+            onCancel={() => {
+              if (market && state?.marketMonitorReturn === market.conditionId) void navigate(-1);
+              else void navigate(origin, { replace: true });
+            }}
+            onSaved={async () => { setDraft(null); setSaved(true); await navigate('/agents', { replace: true }); }} />}
       </Panel> : <Panel title="设置研究任务" action={<button className="secondary-button" type="button" onClick={() => startEdit(emptyMonitor)}>手动设置</button>}>
         <form className="research-form" onSubmit={(event) => {
           event.preventDefault();
@@ -323,26 +394,36 @@ export function AgentsPage() {
         </div>}
       </Panel>}
       <Panel title="研究任务"><Feedback {...action} /><Feedback message={saved ? '自动研究任务已保存。' : undefined} />
-        {monitors.length ? <ul className="research-list">{monitors.map((monitor) => (
-        <li className="research-list-item" key={monitor.id}><div className="research-row-title"><h3>{monitor.name}</h3><span className="research-tag">{monitor.enabled ? '已启用' : '已暂停'}</span></div>
-          <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次例行 <LocalTime value={monitor.nextRunAt} /></>}
-            {monitor.sourceClaim && <Link className="text-link" to={claimPath(monitor.sourceClaim)}>原研究结论</Link>}</p>
-          {monitor.lastSuccessAt && <p className="research-meta">最近成功 <LocalTime value={monitor.lastSuccessAt} /></p>}
-          {monitor.lastError && <p className="research-meta">{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次
-            {monitor.nextRetryAt && <> · 下次重试 <LocalTime value={monitor.nextRetryAt} /></>}</p>}
-          <div className="research-actions"><button className="secondary-button" type="button" disabled={!!source} onClick={() => startEdit(monitor)}>编辑</button>
-            <button className="secondary-button" type="button" disabled={action.busy} onClick={() => void action.execute(async () => {
-              const report = await writeResearch<Report>(`/monitors/${monitor.id}/run`);
-              await action.refresh();
-              return report && undefined;
-            }, '本次研究已写入历史。')}>立即运行</button></div>
-        </li>
-      ))}</ul> : <p className="research-muted">暂无自动研究任务。</p>}</Panel>
+        {monitors.length ? <ul className="research-list">{monitors.map((monitor) => {
+          const tracking = monitor.polymarketTracking;
+          const deadline = tracking?.marketEndUtc;
+          const expired = !!deadline && Date.parse(deadline) <= Date.now();
+          return <li className="research-list-item" key={monitor.id}>
+            <div className="research-row-title"><h3>{monitor.name}</h3>
+              <span className="research-tag">{monitor.enabled ? '已启用' : expired ? '已到期' : '已暂停'}</span></div>
+            <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次例行 <LocalTime value={monitor.nextRunAt} /></>}
+              {monitor.sourceClaim && <Link className="text-link" to={claimPath(monitor.sourceClaim)}>原研究结论</Link>}
+              {monitor.trigger === 'probability' && monitor.conditionId && <Link className="text-link" to={marketDetailPath(monitor.conditionId)}>
+                查看合约 · {monitor.probabilityOutcome}
+              </Link>}</p>
+            {tracking && <p className="research-meta">{probabilityModeLabel[tracking.mode ?? 'adjacent']}
+              {deadline && <> · 截止 <UtcTime value={deadline} /></>}</p>}
+            {monitor.lastSuccessAt && <p className="research-meta">最近成功 <LocalTime value={monitor.lastSuccessAt} /></p>}
+            {monitor.lastError && <p className="research-meta">{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次
+              {monitor.nextRetryAt && <> · 下次重试 <LocalTime value={monitor.nextRetryAt} /></>}</p>}
+            <div className="research-actions"><button className="secondary-button" type="button" disabled={!!sourceDraft} onClick={() => startEdit(monitor)}>编辑</button>
+              <button className="secondary-button" type="button" disabled={action.busy || expired} onClick={() => void action.execute(async () => {
+                await writeResearch<Report>(`/monitors/${monitor.id}/run`);
+                await action.refresh();
+              }, '本次研究已写入历史。')}>立即运行</button></div>
+          </li>;
+        })}</ul> : <p className="research-muted">暂无自动研究任务。</p>}</Panel>
     </div>
     <div className="research-subsection"><Panel title="最近执行" action={<Link className="text-link" to="/history">研究历史 ↗</Link>}>
-      {runs.length ? <DataTable labels={['时间', '类型', '执行状态', '详情', '通知']} caption="自动和手动研究运行">
-        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th><td>{periodLabel[run.period]}
-          {run.retryAttempt > 0 && ` · 重试 ${run.retryAttempt}`}</td>
+      {runs.length ? <DataTable labels={['时间', '任务', '类型', '执行状态', '详情', '通知']} caption="自动和手动研究运行">
+        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th>
+          <td>{run.taskId ? monitorNames.get(run.taskId) ?? '—' : '手动研究'}</td>
+          <td>{periodLabel[run.period]}{run.retryAttempt > 0 && ` · 重试 ${run.retryAttempt}`}</td>
           <td>{{ running: '执行中', completed: '已完成', skipped: '未触发', failed: '失败' }[run.status]}</td>
           <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : runReason[run.reason ?? ''] ?? '—'}</td>
           <td>{run.deliveries.length ? <ul className="research-list">{run.deliveries.map((delivery) => <li key={`${delivery.signalId}:${delivery.channelId}`}>

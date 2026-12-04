@@ -45,6 +45,7 @@ export interface Mark {
 }
 
 export interface Claim { text: string; evidenceIds: string[] }
+export interface ReportClaimRef { reportId: string; section: 'summary' | 'nextChecks'; claimIndex: number }
 export interface Reading { headline: string; summary: Claim[]; risks: Claim[]; nextChecks: Claim[] }
 export interface Change {
   id: string; name: string; delta: number; unit: Unit; previousValue: number; previousEvidenceId: string; evidenceId: string;
@@ -68,12 +69,17 @@ export interface Analogue { date: string; assets: string[]; moves: number[]; sim
 export interface CalendarRelease { id: string; title: string; date: string; scheduledAt: string | null; url: string; source: string; instruments: string[] }
 
 export interface Hypothesis { text: string; status: ThesisStatus; indicators: string[]; invalidation: string[]; nextCheck: string | null }
-export interface ThesisEvidence { evidenceId: string; stance: Stance; note: string | null }
+export interface ThesisEvidence { evidenceId: string; reportId?: string | null; stance: Stance; note: string | null }
+export interface CounterEvidenceRef { reportId: string; hypothesisIndex: number; matchIndex: number }
+export interface CounterEvidenceDecision { source: CounterEvidenceRef; disposition: 'confirmed' | 'dismissed' | 'deferred' }
+export interface SavedCounterEvidenceDecision extends CounterEvidenceDecision { hypothesisText: string; match: Claim }
 export interface ThesisDraft {
   title: string; description: string | null; keywords: string[]; instruments: string[];
   hypotheses: Hypothesis[]; status: ThesisStatus; evidence: ThesisEvidence[]; updateNote: string | null;
 }
-export interface Thesis extends ThesisDraft { id: string; revision: number; createdAt: string; updatedAt: string }
+export interface Thesis extends ThesisDraft {
+  id: string; revision: number; createdAt: string; updatedAt: string; counterEvidenceDecisions: SavedCounterEvidenceDecision[];
+}
 interface HypothesisReview {
   hypothesisIndex: number;
   text: string;
@@ -101,6 +107,7 @@ export interface ReportSummary { id: string; period: Period; createdAt: string; 
 export interface MonitorDraft {
   name: string; prompt: string | null; trigger: Trigger; intervalMinutes: number; period: Period; instruments: string[];
   conditionId: string | null; probabilityOutcome: 'Yes' | 'No'; thresholdPp: number; thesisId: string | null; notify: boolean; enabled: boolean;
+  sourceClaim?: ReportClaimRef | null;
 }
 export interface Monitor extends MonitorDraft {
   id: string; revision: number; nextRunAt: string; lastRunAt: string | null; lastSuccessAt: string | null;
@@ -126,13 +133,14 @@ export interface WorkspaceResult { id: string; createdAt: string; question: stri
 export interface PredictionDraft {
   instrumentId: string; horizon: number; direction: 'bullish' | 'bearish'; probability: number;
   signalType: string; modelVersion: string; evidenceIds: string[]; invalidationConditions: string[];
+  evidenceReportId: string | null; sourceClaim: ReportClaimRef | null; judgment: string | null;
 }
 export interface Prediction extends PredictionDraft {
   id: string; predictionType: 'direction'; createdAt: string; baselineDate: string; baselineClose: number; source: string; benchmarkId: string | null;
 }
 export interface Evaluation {
-  entryDate: string; endDate: string; returnRatio: number; relativeReturnRatio: number | null;
-  maxAdverseExcursionRatio: number; hit: boolean; brierScore: number;
+  entryDate: string; entryAt: string; entryClose: number; endDate: string; endAt: string; endClose: number;
+  returnRatio: number; relativeReturnRatio: number | null; maxAdverseExcursionRatio: number; hit: boolean; brierScore: number;
 }
 interface Calibration { lowerProbability: number; upperProbability: number; sampleCount: number; meanProbability: number | null; hitRate: number | null }
 export interface Metrics {

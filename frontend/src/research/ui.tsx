@@ -5,8 +5,11 @@ import type { LinkProps } from 'react-router';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
-import type { CalendarRelease, Claim, Evidence, FinancialEvent, Method, ModelDiagnostic, Monitor, Nature, Period, ResearchMaterial, Thesis, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
+import type { ClaimSource } from './api';
+import type { CalendarRelease, Claim, CounterEvidenceDecision, CounterEvidenceRef, Evidence, FinancialEvent, Method, ModelDiagnostic,
+  Monitor, Nature, Period, ReportClaimRef, ResearchMaterial, Thesis, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
 import { describeFredSource } from './macroSources';
+import { citedInstruments, claimAnchor, claimDraftPath, claimPath, counterEvidenceDraftPath, dispositionLabel, eventDraftPath } from './researchActions';
 
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
 export const triggerLabel: Record<Trigger, string> = {
@@ -31,7 +34,10 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-
 const errorLabel: Record<string, string> = {
   research_running: '已有研究正在运行，请稍后刷新。', report_not_found: '找不到这份研究报告。',
   thesis_changed: '主题刚被更新，请刷新后重试。', monitor_changed: '任务刚被更新，请刷新后重试。',
-  unknown_research_evidence: '有引用尚未入库，请刷新证据列表。', probability_market_required: '隐含概率监控需要填写 Polymarket 条件 ID。',
+  counter_evidence_outdated: '原假设或失效条件已更新，请核对当前修订。',
+  counter_evidence_not_found: '找不到这条归档反证。', research_claim_not_found: '找不到这条归档判断。',
+  prediction_evidence_report_mismatch: '预测证据与原判断来自不同报告，请重新从原报告打开草稿。',
+  unknown_research_evidence: '找不到所选版本的证据，请刷新引用后重试。', probability_market_required: '隐含概率监控需要填写 Polymarket 条件 ID。',
   prediction_baseline_unavailable: '该标的没有可用于预测的最新完整日线。', portfolio_csv_header: 'CSV 表头至少包含 instrumentId 和 quantity。',
   portfolio_csv_empty: 'CSV 没有可导入的持仓。', instrument_not_found: '找不到所选标的。',
   market_source_unavailable: '行情源暂不可用。添加关注需要最新完整日线。',
@@ -147,7 +153,9 @@ function MaterialDetails({ material, nature }: { material: ResearchMaterial; nat
   </>;
 }
 
-export function EvidenceRow({ item, evidence, evidenceLink }: { item: Evidence; evidence?: Evidence[]; evidenceLink?: EvidenceLinkFor }) {
+export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
+  item: Evidence; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
+}) {
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
   const conceptUrl = safeSourceUrl(item.filing?.conceptUrl);
@@ -175,19 +183,44 @@ export function EvidenceRow({ item, evidence, evidenceLink }: { item: Evidence; 
       </>}
       {item.calculation && <>
         <p>计算公式 {item.calculation.formula}</p>
-        <p>计算输入（按公式顺序）<EvidenceLinks ids={item.calculation.inputEvidenceIds} evidence={evidence} evidenceLink={evidenceLink} /></p>
+        <p>计算输入（按公式顺序）<EvidenceLinks ids={item.calculation.inputEvidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></p>
       </>}
     </li>
   );
 }
 
-export function Claims({ items, evidence, reportId, evidenceLink }: {
-  items: Claim[]; evidence: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
+export function Claims({ items, evidence, reportId, evidenceLink, section }: {
+  items: Claim[]; evidence: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor; section?: ReportClaimRef['section'];
 }) {
   if (!items.length) return <p className="research-muted">暂无可引用的结论。</p>;
-  return <ul className="research-claims">{items.map((item, index) => (
-    <li key={index}>{item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></li>
-  ))}</ul>;
+  return <ul className="research-claims">{items.map((item, claimIndex) => {
+    const reference = reportId && section ? { reportId, section, claimIndex } : null;
+    return <li key={claimIndex} id={section && claimAnchor(section, claimIndex)} tabIndex={section ? -1 : undefined}>
+      {item.text}<EvidenceLinks ids={item.evidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} />
+      {reference && item.evidenceIds.length > 0 && <div className="research-actions research-claim-actions">
+        <Link className="text-link" to={claimDraftPath('/agents', reference)}>建立监控</Link>
+        {citedInstruments(evidence, item.evidenceIds).length > 0 &&
+          <Link className="text-link" to={claimDraftPath('/lab', reference)}>起草方向预测</Link>}
+      </div>}
+    </li>;
+  })}</ul>;
+}
+
+export function ArchivedClaim({ source }: { source: ClaimSource }) {
+  return <div className="research-origin">
+    <p><span>{source.claim.text}</span><EvidenceLinks ids={source.claim.evidenceIds} evidence={source.report.evidence} reportId={source.report.id} /></p>
+    <div className="research-actions"><MethodLabel method={source.report.method} />
+      <Link className="text-link" to={claimPath(source.reference)}>查看原报告中的判断</Link></div>
+  </div>;
+}
+
+export function CounterEvidenceActions({ thesisId, source, dispositions = ['confirmed', 'dismissed', 'deferred'] }: {
+  thesisId: string; source: CounterEvidenceRef; dispositions?: CounterEvidenceDecision['disposition'][];
+}) {
+  return <div className="research-actions research-claim-actions" role="group" aria-label="反证处置">
+    {dispositions.map((disposition) => <Link className="text-link" key={disposition}
+      to={counterEvidenceDraftPath(thesisId, source, disposition)}>{dispositionLabel[disposition]}</Link>)}
+  </div>;
 }
 
 export function ThesisReviewDetails({ review, evidence, reportId }: { review: ThesisReview; evidence: Evidence[]; reportId?: string }) {
@@ -202,8 +235,9 @@ export function ThesisReviewDetails({ review, evidence, reportId }: { review: Th
         <strong>假设 {item.hypothesisIndex + 1} · {item.text}</strong>
         <p className="research-muted">已保存判断 · {thesisLabel[item.savedStatus]}</p>
         <ul className="research-claims">
-          {item.invalidationMatches.map((match) => <li key={match.text}>
+          {item.invalidationMatches.map((match, matchIndex) => <li key={matchIndex}>
             挑战线索 · 失效条件「{match.text}」<EvidenceLinks ids={match.evidenceIds} evidence={evidence} reportId={reportId} />
+            {reportId && <CounterEvidenceActions thesisId={review.thesisId} source={{ reportId, hypothesisIndex: item.hypothesisIndex, matchIndex }} />}
           </li>)}
           {item.supportEvidenceIds.length > 0 && <li>支持线索<EvidenceLinks ids={item.supportEvidenceIds} evidence={evidence} reportId={reportId} /></li>}
         </ul>
@@ -213,11 +247,13 @@ export function ThesisReviewDetails({ review, evidence, reportId }: { review: Th
   </>;
 }
 
-export function EventList({ events, detailed = false, reportId }: { events: FinancialEvent[]; detailed?: boolean; reportId?: string }) {
+export function EventList({ events, detailed = false, reportId, thesisActions = false }: {
+  events: FinancialEvent[]; detailed?: boolean; reportId?: string; thesisActions?: boolean;
+}) {
   if (!events.length) return <p className="research-muted">暂无匹配情报。</p>;
   return (
     <ul className="research-list">{events.map((event) => (
-      <li className="research-list-item" key={event.id}>
+      <li className="research-list-item" key={event.id} id={thesisActions ? `event-${event.id}` : undefined} tabIndex={thesisActions ? -1 : undefined}>
         <div className="research-row-title"><h3>{event.title}</h3><span className={`research-tag nature-${event.nature}`}>{natureLabel[event.nature]}</span></div>
         <p className="research-meta"><LocalTime value={event.publishedAt} /> <span>{event.evidence.length} 条来源</span>
           {event.analysisPending && <span className="research-tag">分析待更新</span>}
@@ -241,6 +277,7 @@ export function EventList({ events, detailed = false, reportId }: { events: Fina
           <ul className="research-list">{event.evidence.map((item) => <EvidenceRow key={item.id} item={item} />)}</ul>
         </details>}
         {!detailed && <EvidenceLinks ids={event.evidence.map((item) => item.id)} evidence={event.evidence} reportId={reportId} />}
+        {thesisActions && <Link className="text-link research-event-action" to={eventDraftPath(event.id, reportId)}>加入主题</Link>}
       </li>
     ))}</ul>
   );
@@ -306,10 +343,12 @@ export function ArchivePager({ previousCursor, nextCursor }: { previousCursor: s
   </nav>;
 }
 
-export function UseChosenEvidence({ items, name = 'evidenceIds' }: { items: Evidence[]; name?: string }) {
+export function UseChosenEvidence({ items, name = 'evidenceIds', selected = [] }: { items: Evidence[]; name?: string; selected?: string[] }) {
   if (!items.length) return null;
+  const refs = new Set(selected);
+  const options = [...items.filter((item) => refs.has(item.id)), ...items.filter((item) => !refs.has(item.id))];
   return <label className="research-field"><span>关联证据（可选，可多选）</span>
-    <select name={name} multiple size={4}>{items.slice(0, 36).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select>
+    <select name={name} multiple size={4} defaultValue={selected}>{options.slice(0, 36).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select>
   </label>;
 }
 

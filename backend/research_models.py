@@ -108,6 +108,12 @@ class Reading(Input):
     nextChecks: list[Claim] = Field(max_length=5)
 
 
+class ReportClaimRef(Input):
+    reportId: Text
+    section: Literal["summary", "nextChecks"]
+    claimIndex: int = Field(ge=0, lt=5)
+
+
 class EventConclusion(BaseModel):
     direction: Literal["positive", "negative", "uncertain"] = "uncertain"
     horizon: str
@@ -187,8 +193,25 @@ class ThesisHypothesis(Input):
 
 class ThesisEvidence(Input):
     evidenceId: str = Field(min_length=1, max_length=80)
+    reportId: Text | None = None
     stance: Stance
     note: Text | None = None
+
+
+class CounterEvidenceRef(Input):
+    reportId: Text
+    hypothesisIndex: int = Field(ge=0, lt=12)
+    matchIndex: int = Field(ge=0, lt=12)
+
+
+class CounterEvidenceDecision(Input):
+    source: CounterEvidenceRef
+    disposition: Literal["confirmed", "dismissed", "deferred"]
+
+
+class SavedCounterEvidenceDecision(CounterEvidenceDecision):
+    hypothesisText: Text
+    match: Claim
 
 
 class ThesisDraft(Input):
@@ -207,10 +230,12 @@ class Thesis(ThesisDraft):
     revision: int
     createdAt: UtcDatetime
     updatedAt: UtcDatetime
+    counterEvidenceDecisions: list[SavedCounterEvidenceDecision] = Field(default_factory=list)
 
 
 class ThesisEdit(ThesisDraft):
     revision: int = Field(ge=1)
+    counterEvidenceDecision: CounterEvidenceDecision | None = None
 
 
 class HypothesisReview(BaseModel):
@@ -288,6 +313,7 @@ class MonitorDraft(Input):
     thesisId: str | None = None
     notify: bool = False
     enabled: bool = True
+    sourceClaim: ReportClaimRef | None = None
 
 
 class Monitor(MonitorDraft):

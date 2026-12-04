@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, validate_call
 from .demo import DEMO_SOURCE
 from .market import current_price_session, equity_calendar
 from .models import DailyBar, Overview, UtcDatetime
+from .research_models import ReportClaimRef
 
 
 _MIN_PRICE, _MAX_PRICE = 1e-12, 1e12
@@ -47,6 +48,9 @@ class PredictionDraft(_MetricsModel):
     signalType: _Text = "manual"
     modelVersion: _Text = "manual"
     evidenceIds: list[_Text] = Field(default_factory=list, max_length=20)
+    evidenceReportId: _Text | None = None
+    sourceClaim: ReportClaimRef | None = None
+    judgment: Annotated[str, Field(min_length=1, max_length=450)] | None = None
     invalidationConditions: list[_Text] = Field(default_factory=list, max_length=10)
 
 

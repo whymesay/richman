@@ -952,6 +952,48 @@
         }
       }
     },
+    "/api/v1/research/events/{event_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Event",
+        "operationId": "event_api_v1_research_events__event_id__get",
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinancialEvent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/theses": {
       "get": {
         "tags": [
@@ -1684,6 +1726,48 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Lab"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/lab/predictions/{prediction_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Prediction Record",
+        "operationId": "prediction_record_api_v1_research_lab_predictions__prediction_id__get",
+        "parameters": [
+          {
+            "name": "prediction_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Prediction Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PredictionRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2618,6 +2702,59 @@
           "evidenceIds"
         ],
         "title": "Claim"
+      },
+      "CounterEvidenceDecision": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/CounterEvidenceRef"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "dismissed",
+              "deferred"
+            ],
+            "title": "Disposition"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "disposition"
+        ],
+        "title": "CounterEvidenceDecision"
+      },
+      "CounterEvidenceRef": {
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Reportid"
+          },
+          "hypothesisIndex": {
+            "type": "integer",
+            "exclusiveMaximum": 12.0,
+            "minimum": 0.0,
+            "title": "Hypothesisindex"
+          },
+          "matchIndex": {
+            "type": "integer",
+            "exclusiveMaximum": 12.0,
+            "minimum": 0.0,
+            "title": "Matchindex"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reportId",
+          "hypothesisIndex",
+          "matchIndex"
+        ],
+        "title": "CounterEvidenceRef"
       },
       "CpiExcludedRelease": {
         "properties": {
@@ -4599,6 +4736,16 @@
             "title": "Enabled",
             "default": true
           },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -4785,6 +4932,16 @@
             "type": "boolean",
             "title": "Enabled",
             "default": true
+          },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -4904,6 +5061,16 @@
             "type": "boolean",
             "title": "Enabled",
             "default": true
+          },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "revision": {
             "type": "integer",
@@ -5946,6 +6113,42 @@
             "maxItems": 20,
             "title": "Evidenceids"
           },
+          "evidenceReportId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidencereportid"
+          },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "judgment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 450,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgment"
+          },
           "invalidationConditions": {
             "items": {
               "type": "string",
@@ -6268,6 +6471,42 @@
             "type": "array",
             "maxItems": 20,
             "title": "Evidenceids"
+          },
+          "evidenceReportId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidencereportid"
+          },
+          "sourceClaim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportClaimRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "judgment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 450,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgment"
           },
           "invalidationConditions": {
             "items": {
@@ -6816,6 +7055,38 @@
           "asOf"
         ],
         "title": "Relationship"
+      },
+      "ReportClaimRef": {
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Reportid"
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "nextChecks"
+            ],
+            "title": "Section"
+          },
+          "claimIndex": {
+            "type": "integer",
+            "exclusiveMaximum": 5.0,
+            "minimum": 0.0,
+            "title": "Claimindex"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reportId",
+          "section",
+          "claimIndex"
+        ],
+        "title": "ReportClaimRef"
       },
       "ReportSummary": {
         "properties": {
@@ -7370,6 +7641,40 @@
         "type": "object",
         "title": "RunRequest"
       },
+      "SavedCounterEvidenceDecision": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/CounterEvidenceRef"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "dismissed",
+              "deferred"
+            ],
+            "title": "Disposition"
+          },
+          "hypothesisText": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Hypothesistext"
+          },
+          "match": {
+            "$ref": "#/components/schemas/Claim"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "disposition",
+          "hypothesisText",
+          "match"
+        ],
+        "title": "SavedCounterEvidenceDecision"
+      },
       "SectorContribution": {
         "properties": {
           "pnl": {
@@ -7834,6 +8139,13 @@
             "type": "string",
             "format": "date-time",
             "title": "Updatedat"
+          },
+          "counterEvidenceDecisions": {
+            "items": {
+              "$ref": "#/components/schemas/SavedCounterEvidenceDecision"
+            },
+            "type": "array",
+            "title": "Counterevidencedecisions"
           }
         },
         "additionalProperties": false,
@@ -8025,6 +8337,16 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Revision"
+          },
+          "counterEvidenceDecision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CounterEvidenceDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -8043,6 +8365,19 @@
             "maxLength": 80,
             "minLength": 1,
             "title": "Evidenceid"
+          },
+          "reportId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 240,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportid"
           },
           "stance": {
             "type": "string",

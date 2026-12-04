@@ -1,6 +1,8 @@
 import csv
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from functools import cache
 from io import StringIO
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -8,17 +10,18 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field, ValidationError, computed_field
+from pydantic import BaseModel, Field, ValidationError
 
 from .market import NEW_YORK
-from .models import ApiError, SourceMeta, UtcDatetime
+from .models import ApiError, Overview, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .research import ResearchEngine, next_run
 from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, assets_for, current_mark_status
 from .research_cpi import CpiStudyResult
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
-    PredictionStats, analyze_portfolio, event_study, summarize_predictions,
+    PredictionStats, PredictionStatus, analyze_portfolio, event_study, pending_prediction_status, prediction_baseline,
+    prediction_window, summarize_predictions,
 )
 from .research_models import (
     Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit,
@@ -371,11 +374,17 @@ def workspace_answer(answer_id: str, engine: Engine) -> WorkspaceResult:
 class PredictionRecord(BaseModel):
     prediction: Prediction
     evaluation: PredictionEvaluation | None
+    status: PredictionStatus
 
-    @computed_field
-    @property
-    def status(self) -> Literal["pending", "evaluated"]:
-        return "pending" if self.evaluation is None else "evaluated"
+
+def _prediction_record(
+    engine: ResearchEngine, prediction: Prediction, evaluation: PredictionEvaluation | None,
+    now: datetime, snapshot: Callable[[str], Overview | None],
+) -> PredictionRecord:
+    instrument = engine.instruments.get(prediction.instrumentId)
+    status = ("evaluated" if evaluation is not None else
+              pending_prediction_status(prediction, instrument.assetClass if instrument else None, now, snapshot))
+    return PredictionRecord(prediction=prediction, evaluation=evaluation, status=status)
 
 
 class Lab(BaseModel):
@@ -387,8 +396,10 @@ class Lab(BaseModel):
 @router.get("/lab")
 def lab(engine: Engine) -> Lab:
     predictions, evaluations = engine.store.predictions()
+    now = engine.now()
+    snapshot = cache(engine.store.snapshot)
     return Lab(
-        predictions=[PredictionRecord(prediction=item, evaluation=evaluations.get(item.id)) for item in predictions],
+        predictions=[_prediction_record(engine, item, evaluations.get(item.id), now, snapshot) for item in predictions],
         statistics=summarize_predictions([item for item in predictions if item.source != "demo"], evaluations),
         demoStatistics=summarize_predictions([item for item in predictions if item.source == "demo"], evaluations),
     )
@@ -400,7 +411,7 @@ def prediction_record(prediction_id: str, engine: Engine) -> PredictionRecord:
     if result is None:
         raise HTTPException(404, "prediction_not_found")
     prediction, evaluation = result
-    return PredictionRecord(prediction=prediction, evaluation=evaluation)
+    return _prediction_record(engine, prediction, evaluation, engine.now(), engine.store.snapshot)
 
 
 @router.post("/lab/predictions", status_code=201)
@@ -418,16 +429,17 @@ def add_prediction(draft: PredictionDraft, engine: Engine) -> PredictionRecord:
     _evidence(engine, draft.evidenceIds, report_id)
     overview = engine.overview(draft.instrumentId)
     now = engine.now()
-    if not overview.bars or overview.marketMeta.through is None or overview.marketMeta.through > now or overview.marketMeta.status != "fresh":
+    bar = prediction_baseline(overview, now)
+    if bar is None:
         raise HTTPException(422, "prediction_baseline_unavailable")
-    bar = overview.bars[-1]
     benchmark = BENCHMARK_ID if overview.instrument.assetClass == "equity" else BTC_ID if overview.instrument.quote == "USD" else None
     fields = draft.model_dump(exclude={"evidenceReportId", "judgment"})
     prediction = Prediction(**fields, evidenceReportId=report_id, judgment=judgment, id=uuid4().hex, createdAt=now,
                             baselineDate=bar.sessionDate, baselineClose=bar.close, source=overview.marketMeta.source,
+                            window=prediction_window(overview.instrument.assetClass, now, draft.horizon),
                             benchmarkId=benchmark if benchmark in engine.instruments and benchmark != draft.instrumentId else None)
     engine.store.add_prediction(prediction)
-    return PredictionRecord(prediction=prediction, evaluation=None)
+    return PredictionRecord(prediction=prediction, evaluation=None, status="pending")
 
 
 @router.get("/lab/backtest")

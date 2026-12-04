@@ -326,8 +326,11 @@ def research_tools(
             snapshot = store.snapshot(asset)
             if snapshot:
                 result = store.price_replay(snapshot, horizon, plan.lookback)
+                breakdown = " ".join(f"{label} {stats.sampleCount} 个，命中率 {_percent(stats.hitRate)}，"
+                                     f"平均方向收益 {_percent(stats.meanDirectionalReturnRatio)}。"
+                                     for label, stats in (("时点归档", result.pointInTime), ("回溯", result.retrospective)))
                 findings.append(ToolFinding(title=f"{snapshot.instrument.symbol} · 连续同向价格规则",
-                                            text=f"{result.sampleCount} 个样本，{horizon} 个交易日方向命中率 {_percent(result.hitRate)}。来源 {result.source}。{result.limitations[0]}",
+                                            text=f"{result.sampleCount} 个样本，持有 {horizon} 个交易日。{breakdown}来源 {result.source}。{result.limitations[0]}",
                                             tool="price_replay", sampleCount=result.sampleCount,
                                             evidenceIds=[by_id[asset].evidenceId] if asset in by_id else []))
     if "预测" in question and any(term in question for term in ("验证", "表现", "命中", "准确", "校准")):

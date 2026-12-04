@@ -146,9 +146,12 @@ export interface PredictionDraft {
   instrumentId: string; horizon: number; direction: 'bullish' | 'bearish'; probability: number;
   signalType: string; modelVersion: string; evidenceIds: string[]; invalidationConditions: string[];
   evidenceReportId: string | null; sourceClaim: ReportClaimRef | null; judgment: string | null;
+  feeBpsPerSide?: number;
 }
 export interface Prediction extends PredictionDraft {
   id: string; predictionType: 'direction'; createdAt: string; baselineDate: string; baselineClose: number; source: string; benchmarkId: string | null;
+  feeBpsPerSide: number;
+  window: { firstDate: string; firstOpenAt: string; endDate: string; endAt: string } | null;
 }
 export interface Evaluation {
   entryDate: string; entryAt: string; entryClose: number; endDate: string; endAt: string; endClose: number;
@@ -160,13 +163,19 @@ export interface Metrics {
   meanRelativeReturnRatio: number | null; meanMaxAdverseExcursionRatio: number | null; brierScore: number | null; calibration: Calibration[];
 }
 export interface PredictionStats extends Metrics { bySignalType: Record<string, Metrics>; byModelVersion: Record<string, Metrics> }
-export interface PredictionRecord { prediction: Prediction; evaluation: Evaluation | null; status: 'pending' | 'evaluated' }
+interface PredictionSimulation { entryPrice: number; grossReturnRatio: number; feeRatio: number; netReturnRatio: number }
+export interface PredictionRecord {
+  prediction: Prediction;
+  evaluation: (Evaluation & { simulation: PredictionSimulation | null }) | null;
+  status: 'pending' | 'missing_history' | 'source_changed' | 'baseline_revised' | 'unscorable' | 'awaiting_evaluation' | 'evaluated';
+}
 export interface Lab {
   predictions: PredictionRecord[]; statistics: PredictionStats; demoStatistics: PredictionStats;
 }
-export interface Backtest {
+interface ReplayMetrics { sampleCount: number; hitRate: number | null; meanDirectionalReturnRatio: number | null }
+export interface Backtest extends ReplayMetrics {
   instrumentId: string; source: string; horizon: number; lookback: number; rule: string; limitations: string[];
-  sampleCount: number; hitRate: number | null; meanDirectionalReturnRatio: number | null; meanMaxAdverseExcursionRatio: number | null;
+  meanMaxAdverseExcursionRatio: number | null; pointInTime: ReplayMetrics; retrospective: ReplayMetrics;
   samples: (Evaluation & { signalDate: string; retrospective: boolean; direction: PredictionDraft['direction'] })[];
 }
 export interface EventStudy { instrumentId: string; source: string; horizon: number; sampleCount: number; meanReturnRatio: number | null; limitations: string[];

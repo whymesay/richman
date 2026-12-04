@@ -21,6 +21,7 @@ _HORIZON = re.compile(rf"{_COUNT}\s*(?:个\s*)?交易日")
 _LOOKBACK = re.compile(rf"连续\s*{_COUNT}\s*(?:个\s*)?(?:交易日|日|天)")
 _OCCURRENCES = re.compile(rf"(?:最近|近|过去|前)\s*{_COUNT}\s*次")
 _WINDOW_DAYS = re.compile(rf"{_COUNT}\s*(?:个\s*)?(?:自然日|天|日|(?:calendar\s+)?days?\b)", re.I)
+_MONTH_WINDOW = re.compile(rf"(?:{_COUNT}|半)\s*(?:个\s*)?(?:月|(?:calendar\s+)?months?\b)", re.I)
 _CORRELATION = re.compile(r"相关性|相关(?:系数|程度)|联动性|\bcorrelation\b", re.I)
 _AFTER_TRIGGER = re.compile(rf"([^，。；？！,;?]+?)后(?=\s*(?:[，,]\s*)?(?:接下来\s*)?{_HORIZON.pattern})")
 _MA_TRIGGER = re.compile(rf"(?:跌破|下穿|突破|上穿|站上|低于|高于)\s*{_COUNT}\s*(?:日|天)\s*(?:均线|移动平均线)")
@@ -40,6 +41,7 @@ _ISO_RANGE = re.compile(
 )
 _MONTH_RANGE = re.compile(r"([0-9]{4})\s*年\s*([0-9]{1,2})\s*月?\s*(?:至|到|[-–—~])\s*([0-9]{1,2})\s*月")
 _EARNINGS_TOPIC = re.compile(r"财报|业绩(?:公告|公布|发布|披露)|财务业绩|\bearnings\b", re.I)
+_EARNINGS_AFTER = re.compile(rf"(?:{_EARNINGS_TOPIC.pattern}|发布|披露|公布|公告)\s*后", re.I)
 _EARNINGS_RELEASE = re.compile(
     r"\b(?:reports?|announces?|releases?)\s+(?:its\s+)?(?:record\s+)?"
     r"(?:(?:financial\s+|quarterly\s+)?results|(?:first|second|third|fourth|fiscal)\b[^.!?]*\bresults)\b"
@@ -123,7 +125,12 @@ def plan_workspace(question: str, instruments: dict[str, Instrument]) -> Workspa
     horizon = _count(_HORIZON.search(question), 5)
     unsupported_horizon = None if 1 <= horizon <= 60 else "尚未支持此观察窗口，交易日窗口须在 1 至 60 日内。"
     earnings_topic = _EARNINGS_TOPIC.search(question)
-    if earnings_topic and any(term in question for term in ("后", "历史表现", "回测", "股价", "涨跌", "收益", "走势")):
+    wants_margin = bool(_MARGIN.search(question))
+    if earnings_topic and (
+        any(term in question for term in ("回测", "股价"))
+        or (not wants_margin and (_EARNINGS_AFTER.search(question)
+                                  or any(term in question for term in ("历史表现", "涨跌", "收益", "走势"))))
+    ):
         start, end = _disclosure_dates(question)
         count = _count(_OCCURRENCES.search(question), 4)
         reason = unsupported_horizon or (None if 1 <= count <= 12 else "尚未支持此样本数，每项财报研究须指定 1 至 12 次。")
@@ -133,13 +140,15 @@ def plan_workspace(question: str, instruments: dict[str, Instrument]) -> Workspa
                              metric="event_returns", trigger="财报发布", unsupportedReason=reason,
                              eventCount=count, startDate=start, endDate=end)
     if _CORRELATION.search(question):
-        duration = _WINDOW_DAYS.search(_AS_OF.sub("", question))
-        days = _count(duration, 30)
+        window_question = _AS_OF.sub("", question)
+        days = None if _MONTH_WINDOW.search(window_question) else _count(_WINDOW_DAYS.search(window_question), 30)
         compare_previous = any(term in question for term in ("变化", "对比", "相比"))
         reason = None
         metric = "pearson_daily_returns"
         if len(assets) != 2:
             reason = "请指定两项已注册的资产进行相关性计算。"
+        elif days is None:
+            reason = "尚未支持按月计算相关性，请指定 1 至 120 个自然日。"
         elif not 1 <= days <= 120 or _HORIZON.search(question) or re.search(r"\btrading days?\b", question, re.I):
             reason = "尚未支持此相关性窗口，请指定 1 至 120 个自然日。"
         elif re.search(r"spearman|kendall|斯皮尔曼|肯德尔|价格水平|盘中|分钟|小时", question, re.I):
@@ -183,7 +192,7 @@ def plan_workspace(question: str, instruments: dict[str, Instrument]) -> Workspa
                   if not (1 <= horizon <= 60 and 1 <= days <= 30) else None)
         return WorkspacePlan(kind="price_replay", instruments=assets[:3], asOf=as_of, dataNeeds=["完整日线", "时点行情归档"],
                              horizon=horizon, lookback=days, metric="directional_returns", trigger="连续同向", unsupportedReason=reason)
-    financial = "net_margin" if _MARGIN.search(question) else "fundamentals" if _FINANCIAL.search(question) else None
+    financial = "net_margin" if wants_margin else "fundamentals" if _FINANCIAL.search(question) else None
     reason = None
     if financial and not period_end and _FISCAL_LABEL.search(question):
         reason = "尚未支持按财年或财季标签定位披露。请提供会计期末或会计期间的起止日期。"

@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -429,23 +429,38 @@ class ResearchTerminalTest(TestCase):
                 self.assertEqual(requests, [])
 
                 engine.now = lambda: NOW + timedelta(days=1)
-                for cutoff, expected in (("2026-11-05", None), ("2026-11-06", 25), ("2026-12-01", 25), ("2026-12-02", 30)):
-                    with self.subTest(cutoff=cutoff):
-                        result = client.post(f"{ROOT}/workspace", json={
-                            "question": f"截至 {cutoff}，美光会计期末 2026-09-30 的净利率是多少？",
-                        }).raise_for_status().json()
-                        self.assertEqual((result["plan"]["asOf"], result["plan"]["periodEnd"]), (cutoff, "2026-09-30"))
+                queries = [
+                    (f"截至 {cutoff}，美光会计期末 2026-09-30 的净利率是多少？", cutoff, "2026-09-30", value)
+                    for cutoff, value in (("2026-11-05", None), ("2026-11-06", 25), ("2026-12-01", 25), ("2026-12-02", 30))
+                ]
+                queries.extend((question, "2026-12-02", None, 30) for question in (
+                    "截至 2026-12-02，美光修订后的财报净利率是多少？",
+                    "截至 2026-12-02，美光财报发布后的净利率是多少？",
+                ))
+                for question, cutoff, period_end, expected in queries:
+                    with self.subTest(question=question):
+                        with patch.object(ResearchSources, "fundamentals_at", autospec=True,
+                                          side_effect=ResearchSources.fundamentals_at) as filings_at:
+                            result = client.post(f"{ROOT}/workspace", json={"question": question}).raise_for_status().json()
+                        plan = result["plan"]
+                        self.assertEqual((plan["kind"], plan["metric"], plan["asOf"], plan["periodEnd"], plan["horizon"]),
+                                         ("evidence_review", "net_margin", cutoff, period_end, None))
+                        filings_at.assert_called_once_with(engine.sources, "XNAS:MU", date.fromisoformat(cutoff), period_start=None,
+                                                          period_end=date.fromisoformat(period_end) if period_end else None)
                         items = {item["id"]: item for item in result["evidence"]}
                         if expected is None:
                             self.assertEqual(items, {})
                             self.assertEqual(requests, [])
                             continue
-                        ref, = result["tools"][0]["evidenceIds"]
+                        finding, = result["tools"]
+                        self.assertEqual((finding["title"], finding["earningsWindows"]), ("XNAS:MU · 净利率", []))
+                        ref, = finding["evidenceIds"]
                         calculation = items[ref]
                         self.assertEqual(calculation["value"], expected)
                         filings = [items[operand]["filing"] for operand in calculation["calculation"]["inputEvidenceIds"]]
                         self.assertEqual([filing["end"] for filing in filings], ["2026-09-30"] * 2)
                         self.assertEqual(filings[0]["filed"], "2026-12-02" if expected == 30 else "2026-11-06")
+                        self.assertEqual(filings[0]["form"], "10-Q/A" if expected == 30 else "10-Q")
                         self.assertEqual(requests[-1]["plan"]["asOf"], cutoff)
                         self.assertTrue(all(item["filing"]["filed"] <= cutoff for item in requests[-1]["evidence"] if "filing" in item))
                         self.assertEqual(client.get(f"{ROOT}/workspace/{result['id']}").raise_for_status().json(), result)
@@ -511,6 +526,44 @@ class ResearchTerminalTest(TestCase):
             current, previous = [item["calculation"]["window"] for item in before_archive["evidence"]]
             self.assertEqual((current["endDate"], previous["endDate"], current["sampleCount"], previous["sampleCount"]),
                              ("2026-12-01", "2026-11-01", 0, 0))
+
+    def test_workspace_declines_month_windows_and_runs_explicit_day_windows(self):
+        app = self.make_app()
+        store = app.state.research.store
+        with TestClient(app) as client:
+            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+            with patch.object(store, "snapshot", wraps=store.snapshot) as load_snapshot:
+                for question in ("MU 和 BTC 最近两个月的日收益相关性如何？", "MU 和 BTC 最近 2 个月的日收益相关性如何？",
+                                 "MU 和 BTC 最近半个月的日收益相关性如何？"):
+                    with self.subTest(question=question):
+                        load_snapshot.reset_mock()
+                        answer = client.post(f"{ROOT}/workspace", json={"question": question}).raise_for_status().json()
+                        archived = client.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json()
+                        self.assertEqual(archived, answer)
+                        plan = archived["plan"]
+                        self.assertEqual((plan["kind"], plan["instruments"], plan["windowDays"]),
+                                         ("correlation", ["XNAS:MU", "CRYPTO:BTC-USD"], None))
+                        self.assertIn("尚未支持", plan["unsupportedReason"])
+                        self.assertIn("月", plan["unsupportedReason"])
+                        self.assertEqual((archived["tools"], archived["evidence"]), ([], []))
+                        load_snapshot.assert_not_called()
+
+                load_snapshot.reset_mock()
+                answer = client.post(f"{ROOT}/workspace", json={
+                    "question": "MU 和 BTC 最近 60 天的日收益相关性如何？",
+                }).raise_for_status().json()
+                archived = client.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json()
+                self.assertEqual(archived, answer)
+                plan = archived["plan"]
+                self.assertEqual((plan["kind"], plan["windowDays"], plan["unsupportedReason"]), ("correlation", 60, None))
+                self.assertEqual(load_snapshot.call_args_list, [call("XNAS:MU", before=None), call("CRYPTO:BTC-USD", before=None)])
+                finding, = archived["tools"]
+                self.assertEqual((finding["tool"], finding["sampleCount"]), ("correlation", 41))
+                cited, = archived["evidence"]
+                self.assertEqual(finding["evidenceIds"], [cited["id"]])
+                window = cited["calculation"]["window"]
+                self.assertEqual((window["startDate"], window["endDate"], window["sampleCount"]), ("2026-10-02", "2026-11-30", 41))
+                self.assertAlmostEqual(cited["value"], -0.02, places=2)
 
     def test_workspace_explains_an_unsupported_trigger_without_running_a_replay(self):
         app = self.make_app()

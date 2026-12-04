@@ -412,7 +412,9 @@ export function WorkspacePage() {
   const busy = useNavigation().formMethod === 'POST';
   return <><PageHeading title="AI 研究工作台" />
     <Panel title="向本地研究资料提问"><Form className="research-form" method="post">
-      <label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240} placeholder="例如：MU 最近四次财报发布后三个交易日的表现" /></label>
+      <label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240}
+        aria-describedby="workspace-date-help" placeholder="例如：MU 最近四次财报发布后三个交易日的表现" /></label>
+      <p id="workspace-date-help" className="research-muted">查某一天已知的信息，在问题中写「截至 YYYY-MM-DD」。查指定会计期间时，另写「会计期末 YYYY-MM-DD」或「会计期间 YYYY-MM-DD 至 YYYY-MM-DD」。</p>
       <div><button className="research-primary" type="submit" disabled={busy}>{busy ? '正在检索…' : '开始研究'}</button></div>
     </Form><Feedback problem={feedback?.problem} /></Panel>
     {result && <WorkspaceAnswer key={result.id} result={result} />}
@@ -423,6 +425,34 @@ const workspacePlanLabel = {
   earnings_event_study: '财报事件研究', price_replay: '价格回测',
   macro_event_study: '宏观事件研究', evidence_review: '本地证据检索', correlation: '日收益相关性',
 };
+const workspaceMetricLabel = {
+  pearson_daily_returns: '日收益的皮尔逊相关系数', directional_returns: '方向收益',
+  forward_returns: '触发后收益', event_returns: '事件后收益', net_margin: '净利率', fundamentals: '财务披露指标',
+};
+
+function WorkspacePlanDetails({ plan, headline }: { plan: NonNullable<WorkspaceResult['plan']>; headline: string }) {
+  return <section className="research-subsection">
+    <h3>研究计划</h3>
+    <dl className="research-facts">
+      <div><dt>研究类型</dt><dd>{workspacePlanLabel[plan.kind]}</dd></div>
+      {plan.unsupportedReason && <div><dt>执行状态</dt><dd>未执行
+        {plan.unsupportedReason !== headline && <> · {plan.unsupportedReason}</>}</dd></div>}
+      {plan.instruments.length > 0 && <div><dt>标的</dt><dd>{plan.instruments.join('、')}</dd></div>}
+      {plan.metric && <div><dt>指标</dt><dd>{workspaceMetricLabel[plan.metric]}</dd></div>}
+      {plan.asOf && <div><dt>信息截止日</dt><dd>{plan.asOf}（美东日期，含当天）</dd></div>}
+      {plan.periodStart && <div><dt>会计期初</dt><dd>{plan.periodStart}</dd></div>}
+      {plan.periodEnd && <div><dt>会计期末</dt><dd>{plan.periodEnd}</dd></div>}
+      {plan.startDate && plan.endDate && <div><dt>美东首发日期</dt><dd>{plan.startDate} 至 {plan.endDate}</dd></div>}
+      {plan.series && <div><dt>宏观指标</dt><dd>{macroSeries[plan.series] ?? plan.series}</dd></div>}
+      {plan.trigger && <div><dt>触发条件</dt><dd>{plan.trigger}</dd></div>}
+      {plan.eventCount != null && <div><dt>事件范围</dt><dd>最近 {plan.eventCount} 次</dd></div>}
+      {plan.lookback != null && <div><dt>连续同向天数</dt><dd>{plan.lookback} 个交易日</dd></div>}
+      {plan.horizon != null && <div><dt>观察期限</dt><dd>{plan.horizon} 个交易日</dd></div>}
+      {plan.windowDays != null && <div><dt>相关性窗口</dt><dd>{plan.windowDays} 个自然日{plan.comparePrevious && '，与前一窗口比较'}</dd></div>}
+      {plan.dataNeeds.length > 0 && <div><dt>所需数据</dt><dd>{plan.dataNeeds.join('、')}</dd></div>}
+    </dl>
+  </section>;
+}
 
 function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
   const location = useLocation();
@@ -455,20 +485,12 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
     else void navigate({ search: location.search }, { replace: true, preventScrollReset: true });
   }
 
-  const plan = result.plan;
   const evidenceTitles = new Map(result.evidence.map(({ id, title }) => [id, title]));
   return <div className="research-subsection">
     <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}>
       <p className="research-meta">保存于 <UtcTime value={result.createdAt} /></p>
       <p className="research-note">{result.question}</p>
-      {plan && <p className="research-meta">研究计划 · {workspacePlanLabel[plan.kind]}
-        {plan.instruments.length > 0 && ` · ${plan.instruments.join('、')}`}
-        {plan.startDate && plan.endDate && ` · 美东首发日期 ${plan.startDate} 至 ${plan.endDate}`}
-        {plan.eventCount !== null && ` · 最近 ${plan.eventCount} 次`}
-        {plan.lookback !== null && ` · 连续 ${plan.lookback} 个交易日`}
-        {plan.horizon !== null && ` · 观察 ${plan.horizon} 个交易日`}
-        {' · 所需数据为 '}{plan.dataNeeds.join('、')}
-      </p>}
+      {result.plan && <WorkspacePlanDetails plan={result.plan} headline={result.reading.headline} />}
       <Claims items={result.reading.summary} evidence={result.evidence} evidenceLink={evidenceLink} />
       {result.tools.length > 0 && <div className="research-subsection"><h3>本地工具结果</h3><ul className="research-list">
         {result.tools.map((finding, index) => <li className="research-list-item" key={`${finding.title}-${index}`}>

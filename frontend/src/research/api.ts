@@ -51,7 +51,8 @@ export async function submitWorkspace({ request }: ActionFunctionArgs) {
     return redirect(`${workspacePath}/${encodeURIComponent(answer.id)}`);
   } catch (error) {
     return { problem: error instanceof Error && error.message === 'invalid_workspace_date_range'
-      ? '请输入有效的财报首发日期区间，开始日期需早于或等于结束日期。' : '问答生成或保存失败，请重试。' };
+      ? '请核对问题中的日期。信息截止日最晚为美东日期的昨天，日期区间的开始日期须早于或等于结束日期。'
+      : '问答生成或保存失败，请重试。' };
   }
 }
 

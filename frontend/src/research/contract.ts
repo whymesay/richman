@@ -14,6 +14,16 @@ export interface ModelDiagnostic {
   httpStatus: number | null;
 }
 
+export interface ResearchMaterial {
+  accession: string | null; form: string | null; filed: string | null; reportDate: string | null;
+  financials: { label: string; value: number; unit: string; start: string | null; end: string; url: string;
+    previousValue: number | null; previousStart: string | null; previousEnd: string | null }[];
+  outlook: { period: string; comparisonPeriod: string | null; url: string;
+    ranges: { label: string; basis: string; low: number; high: number; unit: string; approximate: boolean }[] } | null;
+  excerpts: { label: string; text: string; url: string | null }[];
+  reportedFrom: string | null; reportedFromUrl: string | null;
+}
+
 export interface Evidence {
   id: string; kind: 'price' | 'news' | 'macro' | 'probability' | 'derivative' | 'fundamental' | 'calculation'; title: string; source: string;
   publishedAt: string | null; observedAt: string | null; eventDate: string | null; url: string | null;
@@ -24,6 +34,7 @@ export interface Evidence {
     conditionId: string; marketEndUtc: string | null; rulesText: string | null;
     association: { instruments: string[]; topic: string | null; reason: string; status: 'candidate' | 'confirmed' } | null;
   } | null;
+  material: ResearchMaterial | null;
 }
 
 export interface Mark {

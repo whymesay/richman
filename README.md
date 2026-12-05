@@ -10,7 +10,7 @@ Richman 是单用户自部署的个人金融研究终端。首页汇总美股、
 docker compose up --build --wait
 ```
 
-启动后打开 `http://127.0.0.1:5173/` 进入市场总览。首次启动会生成报告，也可点击「生成研究」。市场数据导航保留 `/stocks`、`/crypto`、`/prediction-markets` 和 `/macro`，前端通过同源 `/api` 访问后端。默认使用离线样例和本地规则，无需 API Key。
+命令构建前后端镜像，等待 FastAPI、网页和同源 `/api` 通过健康检查。启动后打开 `http://127.0.0.1:5173/`。首次运行会在后台生成报告，也可点击「生成研究」。美股、加密货币、Polymarket、宏观和研究工作台均通过同一个地址访问。默认使用离线样例和本地规则，无需 API Key。
 
 ```sh
 curl -fsS http://127.0.0.1:5173/api/v1/research/overview
@@ -23,6 +23,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | `RICHMAN_PORT` | 宿主机本地访问端口，默认 `5173`。 |
 | `APCA_API_KEY_ID`、`APCA_API_SECRET_KEY` | 同时填写以启用 Alpaca Basic 美股日线。 |
 | `MASSIVE_API_KEY` | 启用 Massive 美股源。 |
+| `RICHMAN_MASSIVE_CACHE` | Massive 缓存，容器内默认 `/var/cache/richman/massive-stocks.sqlite3`。 |
 | `RICHMAN_CRYPTO_SOURCES` | 逗号分隔的加密货币行情源，配置值见下文。 |
 | `RICHMAN_POLYMARKET_MODE` | 默认 `demo`，启用官方公共 API 时设为 `live`。 |
 | `RICHMAN_POLYMARKET_WEBHOOK_URL` | `live` 模式的机会通知地址，留空时不发送。 |
@@ -33,7 +34,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | `OPENAI_MODEL` | 云端解读模型，默认 `gpt-4.1-mini`。 |
 | `RICHMAN_BRIEF_NOTIFICATION_URLS` | 解读完成后推送到以空白分隔的 Apprise 地址，默认空值。 |
 
-`docker compose down` 停止服务。行情缓存、通知去重库和 SQLite WAL 研究库保存在 `massive-cache` 命名卷中，普通停止和重建容器会保留这些数据。Compose 默认仅监听宿主机回环地址。研究 API 可修改本机的主题、任务、预测和持仓，部署在受信任的单用户环境。
+用 `docker compose ps` 查看健康状态，用 `docker compose logs backend frontend` 查看启动日志。`docker compose down` 停止服务。在原项目目录重新运行启动命令时，挂载于 `/var/cache/richman` 的 `massive-cache` 命名卷会保留研究归档、行情缓存和通知去重状态。自定义 SQLite 路径时使用该卷内的绝对路径。Compose 默认仅绑定宿主机回环地址，研究 API 可修改本机主题、任务、预测和持仓，适合受信任的单用户环境。
 
 ## 数据供应商和回退顺序
 

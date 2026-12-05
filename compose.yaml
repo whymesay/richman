@@ -42,20 +42,35 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
       RICHMAN_BRIEF_NOTIFICATION_URLS: ${RICHMAN_BRIEF_NOTIFICATION_URLS:-}
-      RICHMAN_MASSIVE_CACHE: /var/cache/richman/massive-stocks.sqlite3
+      RICHMAN_MASSIVE_CACHE: ${RICHMAN_MASSIVE_CACHE:-/var/cache/richman/massive-stocks.sqlite3}
     volumes:
       - massive-cache:/var/cache/richman
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import httpx;
+          httpx.get('http://127.0.0.1:8000/api/v1/instruments', timeout=2, trust_env=False).raise_for_status()
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
   frontend:
     build: ./frontend
     depends_on:
       backend:
-        condition: service_started
+        condition: service_healthy
         restart: true
     ports:
       - "127.0.0.1:${RICHMAN_PORT:-5173}:80"
     healthcheck:
-      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/api/v1/instruments"]
+      test:
+        - CMD-SHELL
+        - >-
+          wget -qO /dev/null http://127.0.0.1/
+          && wget -qO /dev/null http://127.0.0.1/api/v1/instruments
       interval: 5s
       timeout: 3s
       retries: 12

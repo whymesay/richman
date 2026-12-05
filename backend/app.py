@@ -1,19 +1,24 @@
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
+from functools import lru_cache
+from logging import LogRecord, getLogger
 from os import getenv
 from typing import Any
 
 from apprise import Apprise
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
+from httpx import URL
 from pydantic import ValidationError
 
 from .aihot import AIHotNews
 from .alpaca_stocks import AlpacaUsEquityProvider
 from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
+from .credentials import ApiCredential, CredentialStore
 from .crypto import CryptoMarketProvider
 from .demo import DemoUsEquityProvider, demo_brief
-from .market import MarketDataProvider, overview_for
+from .market import IntradayPrice, MarketDataProvider, overview_for
 from .market_vendors import NewsVendors, equity_and_news_from_env
 from .massive_stocks import MassiveUsEquityProvider
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, Overview
@@ -28,6 +33,16 @@ BriefInterpreter = Callable[[Overview], BriefContent | dict[str, Any]]
 demo_provider = DemoUsEquityProvider()
 
 
+class _InstrumentProviders:
+    def __init__(self, equity: MarketDataProvider | None, crypto: MarketDataProvider | None, news: NewsVendors | None):
+        self.equity = equity if equity is not None else demo_provider
+        self.crypto = crypto
+        self.news = news
+        self.aihot = AIHotNews.from_env() if news is None else None
+        providers = (self.equity,) if crypto is None else (self.equity, crypto)
+        self.instruments = {instrument.id: (instrument, feed) for feed in providers for instrument in feed.instruments()}
+
+
 def create_app(
     provider: MarketDataProvider | None = None,
     interpret: BriefInterpreter | None = None,
@@ -37,6 +52,8 @@ def create_app(
     research_store: ResearchStore | None = None,
     research_automatic: bool = False,
     news_vendors: NewsVendors | None = None,
+    credentials: CredentialStore | None = None,
+    market_services: Callable[[], _InstrumentProviders] | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -52,38 +69,43 @@ def create_app(
         version="0.1.0",
         description="Local research API for US stocks, crypto and prediction markets with optional OpenAI brief generation.",
     )
-    market_provider = demo_provider if provider is None else provider
-    interpreter = interpret if interpret is not None else OpenAIBrief.from_env() or demo_brief
-    providers = (market_provider,) if crypto_provider is None else (market_provider, crypto_provider)
-    instruments = {instrument.id: (instrument, feed) for feed in providers for instrument in feed.instruments()}
-    aihot = AIHotNews.from_env() if news_vendors is None else None
+    store = research_store if research_store is not None else ResearchStore()
+    credential_store = credentials if credentials is not None else CredentialStore(store.path)
+    app.state.credentials = credential_store
+    if market_services is None:
+        fixed = _InstrumentProviders(provider, crypto_provider, news_vendors)
+        resolve_market = lambda: fixed
+    else:
+        resolve_market = market_services
+    initial_market = resolve_market()
     not_found = {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."}
 
     def current_overview(instrument_id: str) -> Overview:
-        entry = instruments.get(instrument_id)
+        market = resolve_market()
+        entry = market.instruments.get(instrument_id)
         if entry is None:
             raise HTTPException(status_code=404, detail="instrument_not_found")
         instrument, feed = entry
-        if news_vendors is not None:
+        if market.news is not None:
             if isinstance(feed, (AlpacaUsEquityProvider, MassiveUsEquityProvider)):
                 data = feed.snapshot(instrument_id, include_news=False)
             else:
                 data = feed.snapshot(instrument_id)
-            return overview_for(instrument, news_vendors.apply(instrument, data))
+            return overview_for(instrument, market.news.apply(instrument, data))
         data = feed.snapshot(instrument_id)
-        if aihot is not None:
-            data = aihot.apply(instrument_id, data)
+        if market.aihot is not None:
+            data = market.aihot.apply(instrument_id, data)
         return overview_for(instrument, data)
 
     def overview_from(instrument_id: str, vendor: str) -> Overview | None:
-        instrument, feed = instruments[instrument_id]
+        instrument, feed = resolve_market().instruments[instrument_id]
         load = getattr(feed, "snapshot_from", None)
         data = load(instrument_id, vendor) if load else None
         return overview_for(instrument, data) if data is not None else None
 
     @app.get("/api/v1/instruments", tags=["Research"], summary="List supported instruments")
     def list_instruments() -> list[Instrument]:
-        return [instrument for instrument, _ in instruments.values()]
+        return [instrument for instrument, _ in initial_market.instruments.values()]
 
     @app.get(
         "/api/v1/instruments/{id}/overview", tags=["Research"], summary="Get a daily research snapshot",
@@ -106,6 +128,7 @@ def create_app(
         if request.snapshotId != overview.snapshotId:
             raise HTTPException(status_code=409, detail="snapshot_changed")
         evidence_ids = {evidence.id for evidence in overview.evidence}
+        interpreter = interpret if interpret is not None else OpenAIBrief.from_env(credential_store.get("openai").key) or demo_brief
         try:
             content = BriefContent.model_validate(interpreter(overview))
         except InvalidCloudEvidence:
@@ -134,26 +157,58 @@ def create_app(
         news = article.news
         return f"{news.title}\n{news.publisher} · {news.publishedAt.isoformat()}\n\n{article.body}\n"
 
-    intraday = getattr(market_provider, "intraday_price", None)
-    app.state.research = ResearchEngine(research_store or ResearchStore(),
-                                        {item.id: item for item, _ in instruments.values()},
-                                        current_overview, automatic=research_automatic, intraday=intraday, overview_from=overview_from,
-                                        minute_closes=getattr(crypto_provider, "minute_closes", None))
+    def configured_intraday(instrument_id: str) -> IntradayPrice | None:
+        load = getattr(resolve_market().equity, "intraday_price", None)
+        return load(instrument_id) if load is not None else None
+
+    def configured_minute_closes(instrument_id: str, start: datetime, end: datetime) -> tuple[str, float, float] | None:
+        load = getattr(resolve_market().crypto, "minute_closes", None)
+        return load(instrument_id, start, end) if load is not None else None
+
+    intraday = configured_intraday if market_services is not None else getattr(initial_market.equity, "intraday_price", None)
+    minute_closes = (configured_minute_closes if market_services is not None
+                     else getattr(initial_market.crypto, "minute_closes", None))
+    app.state.research = ResearchEngine(
+        store, {item.id: item for item, _ in initial_market.instruments.values()}, current_overview,
+        automatic=research_automatic, intraday=intraday, overview_from=overview_from,
+        minute_closes=minute_closes, credentials=credential_store,
+    )
     app.include_router(prediction_router)
     app.include_router(research_router)
     return app
 
 
-def create_app_from_env() -> FastAPI:
-    provider, news_vendors = equity_and_news_from_env()
+def create_app_from_env(*, credentials: CredentialStore | None = None) -> FastAPI:
+    path = research_database_path()
+    credential_store = credentials if credentials is not None else CredentialStore(path)
+
+    @lru_cache(maxsize=1)
+    def configure_market(alpaca: ApiCredential, massive_key: str, alpha_key: str) -> _InstrumentProviders:
+        provider, news = equity_and_news_from_env(
+            alpaca_key_id=alpaca.key, alpaca_secret_key=alpaca.secret, massive_key=massive_key, alpha_key=alpha_key,
+        )
+        return _InstrumentProviders(provider, CryptoMarketProvider.from_env(massive_key=massive_key, alpha_key=alpha_key), news)
+
+    def market_services() -> _InstrumentProviders:
+        return configure_market(credential_store.get("alpaca"), credential_store.get("massive").key,
+                                credential_store.get("alpha_vantage").key)
+
     return create_app(
-        provider=provider,
-        crypto_provider=CryptoMarketProvider.from_env(),
+        credentials=credential_store,
+        market_services=market_services,
         brief_notifier=brief_notifier_from_env(),
-        research_store=ResearchStore(research_database_path()),
+        research_store=ResearchStore(path),
         research_automatic=getenv("RICHMAN_RESEARCH_AUTO", "1") == "1",
-        news_vendors=news_vendors,
     )
 
 
+def _redact_query_keys(record: LogRecord) -> bool:
+    args = record.args
+    if (isinstance(args, tuple) and len(args) > 1 and isinstance(url := args[1], URL)
+            and (b"api_key=" in url.query or b"apikey=" in url.query)):
+        record.args = (args[0], url.copy_with(params=url.params.remove("api_key").remove("apikey")), *args[2:])
+    return True
+
+
+getLogger("httpx").addFilter(_redact_query_keys)
 app = create_app_from_env()

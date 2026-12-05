@@ -96,10 +96,10 @@ class LocalResearchModel:
         self.max_tokens = max_tokens
 
     @classmethod
-    def from_env(cls) -> tuple[Self | None, str | None]:
+    def from_env(cls, *, api_key: str = "") -> tuple[Self | None, str | None]:
         url = getenv("RICHMAN_LOCAL_MODEL_URL", "").strip()
         name = getenv("RICHMAN_LOCAL_MODEL", "").strip()
-        api_key = getenv("RICHMAN_LOCAL_MODEL_API_KEY", "").strip()
+        api_key = api_key.strip()
         hosts = getenv("RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS", "").strip()
         timeout_setting = getenv("RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS", "").strip()
         tokens_setting = getenv("RICHMAN_LOCAL_MODEL_MAX_TOKENS", "").strip()
@@ -118,7 +118,7 @@ class LocalResearchModel:
         if not name or len(name) > 120:
             return None, "RICHMAN_LOCAL_MODEL"
         if any(not "!" <= char <= "~" for char in api_key):
-            return None, "RICHMAN_LOCAL_MODEL_API_KEY"
+            return None, "invalid_credentials"
         try:
             timeout = float(timeout_setting) if timeout_setting else DEFAULT_TIMEOUT
         except ValueError:

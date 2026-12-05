@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints
 
+from .credentials import CredentialProvider
 from .models import SourceMeta, UtcDatetime
 from .research_materials import ResearchMaterial
 from .polymarket import CONDITION_ID
@@ -409,6 +410,7 @@ class SourceSettings(BaseModel):
     modelConfigError: str | None = None
     notify: bool
     configured: list[str]
+    credentials: list[CredentialProvider]
     instruments: list[str]
     unknownInstruments: list[str]
     conditionId: str | None

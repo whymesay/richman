@@ -14,6 +14,7 @@ from urllib3 import HTTPResponse
 from yfinance.exceptions import YFRateLimitError
 
 from backend.app import create_app_from_env
+from backend.credentials import ApiCredential, CredentialStore
 from backend.market import HISTORY_SESSIONS
 from backend.models import DailyBar
 
@@ -45,8 +46,9 @@ class MarketVendorTest(TestCase):
             "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_RESEARCH_DB": str(folder / "research.sqlite3"),
             "RICHMAN_MASSIVE_CACHE": str(folder / "stocks.sqlite3"), "RICHMAN_RESEARCH_INSTRUMENTS": AAPL,
             "RICHMAN_EQUITY_VENDORS": "yfinance,alpha_vantage", "RICHMAN_NEWS_VENDORS": "yfinance,alpha_vantage",
-            "ALPHA_VANTAGE_API_KEY": "test-alpha-key",
         }, clear=True))
+        self.credentials = CredentialStore()
+        self.credentials.set("alpha_vantage", ApiCredential("test-alpha-key"))
         for module in ("market_vendors", "crypto", "massive_stocks", "research"):
             self.enterContext(patch(f"backend.{module}.datetime", FixedDatetime))
         self.sessions = get_calendar("XNYS").sessions_window(EXPECTED.isoformat(), -HISTORY_SESSIONS).date
@@ -111,7 +113,7 @@ class MarketVendorTest(TestCase):
 
     def test_precise_yahoo_success_short_circuits_both_chains_and_research_uses_it(self):
         self.yahoo_history = [*self.sessions, EXPECTED + timedelta(days=3)]
-        with TestClient(create_app_from_env()) as client:
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
             value = self.overview(client)
             self.assertEqual(value["marketMeta"]["source"], "yfinance")
             self.assertEqual(value["marketMeta"]["through"], "2026-11-27T18:00:00Z")
@@ -123,13 +125,15 @@ class MarketVendorTest(TestCase):
             self.assertEqual(research.status_code, 201, research.text)
             settings = client.get("/api/v1/research/settings").json()
             self.assertEqual(settings["configured"], ["Yahoo Finance", "Alpha Vantage"])
+            self.assertEqual(settings["credentials"], ["alpha_vantage"])
             self.assertTrue(any(item["source"] == "yfinance" and item["kind"] == "news" for item in research.json()["evidence"]))
         self.assertEqual(self.calls, [("yfinance", "prices", "AAPL"), ("yfinance", "news", "AAPL")])
 
     def test_insufficient_prices_and_out_of_window_news_use_alpha_independently(self):
         self.yahoo_history = self.sessions[:-1]
         self.yahoo_items = [{**YAHOO_NEWS, "providerPublishTime": int((NOW + timedelta(minutes=1)).timestamp())}]
-        with TestClient(create_app_from_env()) as client:
+        with TestClient(create_app_from_env(credentials=CredentialStore())) as client:
+            client.put("/api/v1/research/settings/credentials/alpha_vantage", json={"key": "test-alpha-key"}).raise_for_status()
             value = self.overview(client)
         self.assertEqual(self.calls, [
             ("yfinance", "prices", "AAPL"), ("alpha_vantage", "TIME_SERIES_DAILY_ADJUSTED", "AAPL"),
@@ -142,8 +146,8 @@ class MarketVendorTest(TestCase):
         self.assertEqual([item["title"] for item in value["news"]], ["Alpha article"])
 
     def test_three_price_vendors_follow_config_order_through_rate_limits(self):
-        environ.update(RICHMAN_EQUITY_VENDORS=" alpha_vantage, yfinance,alpha_vantage,alpaca ",
-                       APCA_API_KEY_ID="test-key", APCA_API_SECRET_KEY="test-secret")
+        environ["RICHMAN_EQUITY_VENDORS"] = " alpha_vantage, yfinance,alpha_vantage,alpaca "
+        self.credentials.set("alpaca", ApiCredential("test-key", "test-secret"))
         self.alpha_prices_available = False
         self.yahoo_history = None
 
@@ -152,7 +156,7 @@ class MarketVendorTest(TestCase):
             return [DailyBar(sessionDate=expected, open=10, high=12, low=9, close=10, volume=2)]
 
         with patch("backend.alpaca_stocks.AlpacaUsEquityProvider._load_bars", autospec=True, side_effect=alpaca):
-            with TestClient(create_app_from_env()) as client:
+            with TestClient(create_app_from_env(credentials=self.credentials)) as client:
                 value = self.overview(client)
         self.assertEqual(self.calls, [
             ("alpha_vantage", "TIME_SERIES_DAILY_ADJUSTED", "AAPL"), ("yfinance", "prices", "AAPL"),
@@ -163,14 +167,15 @@ class MarketVendorTest(TestCase):
         self.assertNotIn("test-alpha-key", str(value))
 
     def test_explicit_news_chain_does_not_start_legacy_massive_news(self):
-        environ.update(RICHMAN_EQUITY_VENDORS="", RICHMAN_NEWS_VENDORS="yfinance,massive", MASSIVE_API_KEY="test-key")
+        environ.update(RICHMAN_EQUITY_VENDORS="", RICHMAN_NEWS_VENDORS="yfinance,massive")
+        self.credentials.set("massive", ApiCredential("test-key"))
 
         def massive(_method, url, **_):
             self.assertIn("/v2/aggs/ticker/AAPL/", url)
             return HTTPResponse(status=200, body=b'{"status":"OK","results":[]}')
 
         with patch("urllib3.PoolManager.request", side_effect=massive) as request:
-            with TestClient(create_app_from_env()) as client:
+            with TestClient(create_app_from_env(credentials=self.credentials)) as client:
                 value = self.overview(client)
         self.assertEqual(request.call_count, 1)
         self.assertEqual(value["marketMeta"]["source"], "massive")
@@ -178,7 +183,7 @@ class MarketVendorTest(TestCase):
 
     def test_crypto_uses_completed_utc_history_and_explicit_order(self):
         environ.update(RICHMAN_CRYPTO_VENDORS="alpha_vantage,yfinance", RICHMAN_CRYPTO_SOURCES="massive", RICHMAN_NEWS_VENDORS="")
-        with TestClient(create_app_from_env()) as client:
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
             value = self.overview(client, BTC)
             unavailable = self.overview(client, "CRYPTO:BTC-USDT")
         self.assertEqual(self.calls, [("alpha_vantage", "DIGITAL_CURRENCY_DAILY", "BTC")])
@@ -194,9 +199,9 @@ class MarketVendorTest(TestCase):
         self.yahoo_history = [EXPECTED - timedelta(days=offset) for offset in range(HISTORY_SESSIONS, -1, -1)]
         environ.update(RICHMAN_CRYPTO_VENDORS="alpha_vantage,yfinance", RICHMAN_NEWS_VENDORS="")
         for key_value in ("test-alpha-key", ""):
-            environ["ALPHA_VANTAGE_API_KEY"] = key_value
+            self.credentials.set("alpha_vantage", ApiCredential(key_value) if key_value else None)
             self.calls.clear()
-            with self.subTest(key=bool(key_value)), TestClient(create_app_from_env()) as client:
+            with self.subTest(key=bool(key_value)), TestClient(create_app_from_env(credentials=self.credentials)) as client:
                 value = self.overview(client, BTC)
                 self.assertEqual(value["marketMeta"]["source"], "yfinance")
                 self.assertEqual(value["bars"][-1]["sessionDate"], "2026-11-26")
@@ -206,4 +211,4 @@ class MarketVendorTest(TestCase):
     def test_unknown_vendor_is_rejected_without_echoing_the_value(self):
         environ["RICHMAN_NEWS_VENDORS"] = "yfinance,secret-value"
         with self.assertRaisesRegex(ValueError, r"^RICHMAN_NEWS_VENDORS accepts yfinance, alpha_vantage, aihot, massive$"):
-            create_app_from_env()
+            create_app_from_env(credentials=self.credentials)

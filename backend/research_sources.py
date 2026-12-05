@@ -712,13 +712,13 @@ class ResearchSources:
     filing_vendors: tuple[str, ...]
 
     @classmethod
-    def from_env(cls) -> Self:
+    def from_env(cls, *, fred_key: str = "", gdelt_key: str = "") -> Self:
         macro_order = vendor_order("RICHMAN_MACRO_VENDORS", ("fred", "gdelt_cloud"))
         filing_order = vendor_order("RICHMAN_FILINGS_VENDORS", ("sec_edgar", "gdelt_cloud"))
-        fred_key = getenv("FRED_API_KEY", "").strip()
+        fred_key = fred_key.strip()
         sec_agent = getenv("RICHMAN_SEC_USER_AGENT", "").strip()
         raw_ciks = getenv("RICHMAN_SEC_CIKS", "").strip()
-        gdelt_key = getenv("GDELT_CLOUD_API_KEY", "").strip()
+        gdelt_key = gdelt_key.strip()
         feeds, errors = _configured_feeds(getenv("RICHMAN_RESEARCH_RSS", "").strip(), "rss", _Feed, _MAX_RSS_FEEDS)
         calendars, calendar_errors = _configured_feeds(getenv("RICHMAN_RESEARCH_CALENDARS", "").strip(), "calendar", _FeedLocation, 4)
         errors.extend(calendar_errors)

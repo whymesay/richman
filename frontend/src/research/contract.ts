@@ -134,8 +134,10 @@ export interface Run {
   deliveries: { signalId: string; channelId: string; channel: string; status: 'pending' | 'sent' | 'retry'; attempts: number;
     nextAttemptAt: string | null; sentAt: string | null }[];
 }
+export type CredentialProvider = 'alpaca' | 'massive' | 'alpha_vantage' | 'fred' | 'gdelt_cloud' | 'skewtape' | 'openai' | 'local_model';
 export interface Settings {
   automatic: boolean; localModel: string | null; modelConfigError: string | null; notify: boolean; configured: string[];
+  credentials: CredentialProvider[];
   instruments: string[]; unknownInstruments: string[]; conditionId: string | null; statuses: SourceMeta[];
   cpiStudySources: CpiSourceStatus[];
 }

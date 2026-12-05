@@ -16,10 +16,11 @@ from fastapi.testclient import TestClient
 from urllib3 import HTTPResponse
 from urllib3.exceptions import ReadTimeoutError
 
-from backend.alpaca_stocks import AlpacaUsEquityProvider, us_equity_provider_from_env
+from backend.alpaca_stocks import AlpacaUsEquityProvider
 from backend.app import create_app
 from backend.demo import demo_brief
 from backend.market import last_completed_equity_session
+from backend.market_vendors import equity_and_news_from_env
 from backend.massive_stocks import MassiveUsEquityProvider
 
 
@@ -481,8 +482,8 @@ class MassiveStocksTest(TestCase):
 
     def test_alpaca_credentials_without_massive_serve_live_bars(self) -> None:
         self.respond = lambda _url, fields: alpaca_page(fields["symbols"], self.alpaca_bars(fields, 2))
-        with patch.dict(environ, {"APCA_API_KEY_ID": "alpaca-key", "APCA_API_SECRET_KEY": "alpaca-secret"}, clear=True):
-            provider = us_equity_provider_from_env()
+        with patch.dict(environ, {}, clear=True):
+            provider, _ = equity_and_news_from_env(alpaca_key_id="alpaca-key", alpaca_secret_key="alpaca-secret")
         with TestClient(create_app(provider, interpret=demo_brief)) as client:
             overview = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
         self.assertEqual(overview["marketMeta"]["source"], "alpaca")

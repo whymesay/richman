@@ -54,9 +54,9 @@ class ResearchSourcesTest(TestCase):
 
         return self.real_client(transport=httpx.MockTransport(capture), **options)
 
-    def sources(self, **config):
+    def sources(self, *, fred_key="", gdelt_key="", **config):
         with patch.dict(environ, config, clear=True):
-            return ResearchSources.from_env()
+            return ResearchSources.from_env(fred_key=fred_key, gdelt_key=gdelt_key)
 
     def test_disabled_and_invalid_configuration_stay_offline(self):
         sources = self.sources()
@@ -68,7 +68,7 @@ class ResearchSourcesTest(TestCase):
             sources.macro_at("UNSUPPORTED", NOW.date())
 
         sources = self.sources(
-            FRED_API_KEY="invalid credential",
+            fred_key="invalid credential",
             RICHMAN_SEC_CIKS='{"XNAS:AAPL":320193}',
             RICHMAN_RESEARCH_RSS='{"credential":"feed-private-token"}',
         )
@@ -103,7 +103,7 @@ class ResearchSourcesTest(TestCase):
 
         self.upstream = upstream
         cutoff = date(2024, 2, 29)
-        series = self.sources(FRED_API_KEY=FRED_KEY).macro_at("CPIAUCSL", cutoff)
+        series = self.sources(fred_key=FRED_KEY).macro_at("CPIAUCSL", cutoff)
         self.assertEqual(str(series.url), "https://fred.stlouisfed.org/series/CPIAUCSL")
         self.assertEqual([(row.date, row.value, row.vintageDate) for row in series.observations], [
             (date(2024, 1, 1), 298.2, cutoff),
@@ -144,7 +144,7 @@ class ResearchSourcesTest(TestCase):
             self.unexpected_request(request)
 
         self.upstream = upstream
-        batch = self.sources(FRED_API_KEY=FRED_KEY).collect(NOW)
+        batch = self.sources(fred_key=FRED_KEY).collect(NOW)
         self.assertEqual([series.id for series in batch.macro], ["CPIAUCSL"])
         self.assertEqual([point.value for point in batch.macro[0].observations], [309.0])
         self.assertEqual([release.date for release in batch.calendar], [date(2024, 2, 29), date(2024, 3, 8)])
@@ -294,7 +294,7 @@ class ResearchSourcesTest(TestCase):
 
         self.upstream = upstream
         batch = self.sources(
-            FRED_API_KEY=FRED_KEY,
+            fred_key=FRED_KEY,
             RICHMAN_SEC_USER_AGENT=SEC_AGENT,
             RICHMAN_SEC_CIKS=json.dumps({f"XNAS:TEST{i}": i + 1 for i in range(8)}),
             RICHMAN_RESEARCH_RSS=json.dumps([
@@ -325,7 +325,7 @@ class ResearchSourcesTest(TestCase):
         for variable in ("RICHMAN_MACRO_VENDORS", "RICHMAN_FILINGS_VENDORS"):
             with self.subTest(variable=variable), self.assertRaisesRegex(ValueError, f"^{variable} accepts "):
                 self.sources(**{variable: f"gdelt_cloud,{GDELT_KEY}"})
-        self.assertEqual(self.sources(GDELT_CLOUD_API_KEY=GDELT_KEY).collect(NOW).statuses, [])
+        self.assertEqual(self.sources(gdelt_key=GDELT_KEY).collect(NOW).statuses, [])
         sources = self.sources(RICHMAN_MACRO_VENDORS="fred,gdelt_cloud", RICHMAN_FILINGS_VENDORS="sec_edgar,gdelt_cloud")
         batch = sources.collect(NOW)
         self.assertEqual({status.source for status in batch.statuses}, {
@@ -374,7 +374,7 @@ class ResearchSourcesTest(TestCase):
         self.upstream = upstream
         batch = self.sources(
             RICHMAN_MACRO_VENDORS=" FRED , Gdelt_Cloud, fred ", RICHMAN_FILINGS_VENDORS="gdelt_cloud,sec_edgar",
-            FRED_API_KEY=FRED_KEY, RICHMAN_SEC_USER_AGENT=SEC_AGENT, GDELT_CLOUD_API_KEY=GDELT_KEY,
+            fred_key=FRED_KEY, RICHMAN_SEC_USER_AGENT=SEC_AGENT, gdelt_key=GDELT_KEY,
         ).collect(NOW)
         self.assertEqual([(request.url.host, request.url.params.get("series_id") or request.url.params.get("cik") or request.url.path)
                           for request in self.requests], [
@@ -416,8 +416,8 @@ class ResearchSourcesTest(TestCase):
             return gdelt(rows[cursor], next_cursor=str(cursor + 1), series_id="DGS10")
 
         self.upstream = upstream
-        series = self.sources(RICHMAN_MACRO_VENDORS="gdelt_cloud,fred", FRED_API_KEY=FRED_KEY,
-                              GDELT_CLOUD_API_KEY=GDELT_KEY).macro_at("DGS10", date(2024, 2, 29))
+        series = self.sources(RICHMAN_MACRO_VENDORS="gdelt_cloud,fred", fred_key=FRED_KEY,
+                              gdelt_key=GDELT_KEY).macro_at("DGS10", date(2024, 2, 29))
         self.assertEqual([request.url.params.get("cursor") for request in self.requests], [None, "1", "2", "3"])
         self.assertEqual([(row.date, row.value, row.vintageDate) for row in series.observations], [
             (date(2024, 2, 27), 3.1, date(2024, 2, 28)), (date(2024, 2, 28), 3.4, date(2024, 2, 29)),
@@ -436,7 +436,7 @@ class ResearchSourcesTest(TestCase):
             return httpx.Response(200, json={"observations": [observation("2024-01-01", "4.3")]})
 
         self.upstream = upstream
-        credentials = {"FRED_API_KEY": FRED_KEY, "GDELT_CLOUD_API_KEY": GDELT_KEY}
+        credentials = {"fred_key": FRED_KEY, "gdelt_key": GDELT_KEY}
         batch = self.sources(RICHMAN_MACRO_VENDORS="gdelt_cloud,fred", **credentials).collect(NOW)
         self.assertEqual(batch.macro_status("UNRATE").source, "fred:UNRATE")
         self.assertEqual(batch.macro[1].observations[0].value, 4.3)
@@ -463,7 +463,7 @@ class ResearchSourcesTest(TestCase):
             return httpx.Response(503)
 
         self.upstream = upstream
-        sources = self.sources(RICHMAN_MACRO_VENDORS="fred,gdelt_cloud", FRED_API_KEY=FRED_KEY, GDELT_CLOUD_API_KEY=GDELT_KEY)
+        sources = self.sources(RICHMAN_MACRO_VENDORS="fred,gdelt_cloud", fred_key=FRED_KEY, gdelt_key=GDELT_KEY)
         store = ResearchStore()
         self.addCleanup(store.close)
         base = sources.collect(NOW)
@@ -510,7 +510,7 @@ class ResearchSourcesTest(TestCase):
                           {**filing, "accession_no": "2024-02-29"}])
 
         self.upstream = upstream
-        config = {"RICHMAN_FILINGS_VENDORS": "sec_edgar,gdelt_cloud", "GDELT_CLOUD_API_KEY": GDELT_KEY,
+        config = {"RICHMAN_FILINGS_VENDORS": "sec_edgar,gdelt_cloud", "gdelt_key": GDELT_KEY,
                   "RICHMAN_SEC_CIKS": '{"XNAS:AAPL":320193,"AAPL":320193}'}
         batch = self.sources(RICHMAN_SEC_USER_AGENT=SEC_AGENT, **config).collect(NOW)
         self.assertEqual([request.url.host for request in self.requests], ["data.sec.gov", "gdeltcloud.com"])
@@ -571,7 +571,7 @@ class ResearchSourcesTest(TestCase):
             return gdelt([row, {**row, "unit": "EUR"}, {**row, "period_end": "2023-09-30", "value": False}], cik=320193)
 
         self.upstream = upstream
-        sources = self.sources(RICHMAN_FILINGS_VENDORS="sec_edgar,gdelt_cloud", GDELT_CLOUD_API_KEY=GDELT_KEY,
+        sources = self.sources(RICHMAN_FILINGS_VENDORS="sec_edgar,gdelt_cloud", gdelt_key=GDELT_KEY,
                                RICHMAN_SEC_USER_AGENT=SEC_AGENT)
         sec_fact, = sources.fundamentals_at("XNAS:AAPL", cutoff)
         paths = [f"/api/xbrl/companyconcept/CIK0000320193/us-gaap/{field}.json" for field in FACT_FIELDS]

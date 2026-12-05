@@ -18,12 +18,12 @@ from backend.research_store import ResearchStore
 
 ROOT = "/api/v1/research"
 PROBE = f"{ROOT}/settings/model-test"
+CREDENTIALS = f"{ROOT}/settings/credentials"
 MODEL = "fixture-chat"
 MODEL_URL = "RICHMAN_LOCAL_MODEL_URL"
 MODEL_HOSTS = "RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS"
 MODEL_TIMEOUT = "RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS"
 MODEL_TOKENS = "RICHMAN_LOCAL_MODEL_MAX_TOKENS"
-MODEL_KEY = "RICHMAN_LOCAL_MODEL_API_KEY"
 
 
 def completion(content):
@@ -88,13 +88,14 @@ class ResearchModelTest(TestCase):
         with model_server(observation(), observation(), observation("E404")) as server:
             self.configure(server)
             self.env.update({MODEL_URL: f"http://ollama:{server.server_port}/gateway/v1/", MODEL_HOSTS: "ollama",
-                             MODEL_KEY: "model-fixture-key", MODEL_TOKENS: "512"})
+                             MODEL_TOKENS: "512"})
             resolve = socket.getaddrinfo
 
             def resolve_docker_alias(host, *args, **kwargs):
                 return resolve("127.0.0.1" if host in {"ollama", b"ollama"} else host, *args, **kwargs)
 
             with patch("socket.getaddrinfo", side_effect=resolve_docker_alias), self.client() as client:
+                client.put(f"{CREDENTIALS}/local_model", json={"key": "model-fixture-key"}).raise_for_status()
                 settings = client.get(f"{ROOT}/settings").raise_for_status().json()
                 self.assertEqual(settings["localModel"], MODEL)
                 self.assertEqual(client.post(PROBE).raise_for_status().json(), {"status": "ok", "model": MODEL, "httpStatus": None})
@@ -154,8 +155,8 @@ class ResearchModelTest(TestCase):
             self.assertEqual(len(server.requests), 4)
 
     def test_openai_key_alone_keeps_rules_and_does_not_authenticate_research_requests(self):
-        self.env["OPENAI_API_KEY"] = "sk-offline-cloud-only"
         with patch("socket.getaddrinfo", side_effect=AssertionError("Unexpected network request")), self.client() as client:
+            client.put(f"{CREDENTIALS}/openai", json={"key": "sk-offline-cloud-only"}).raise_for_status()
             report = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
             self.assertEqual((report["method"], report["model"], report["modelDiagnostic"]["status"]), ("rules", None, "not_configured"))
             self.assertEqual(client.post(PROBE).raise_for_status().json()["status"], "not_configured")
@@ -167,6 +168,18 @@ class ResearchModelTest(TestCase):
                 self.assertEqual((report["method"], report["model"]), ("local_model", MODEL))
             request, = server.requests
             self.assertIsNone(request[1])
+
+    def test_probe_uses_replacement_key_and_omits_authorization_after_clear(self):
+        with model_server(observation(), observation(), observation()) as server:
+            self.configure(server)
+            with self.client() as client:
+                path = f"{CREDENTIALS}/local_model"
+                for value in ("first-key", "replacement-key"):
+                    client.put(path, json={"key": value}).raise_for_status()
+                    self.assertEqual(client.post(PROBE).raise_for_status().json()["status"], "ok")
+                client.delete(path).raise_for_status()
+                self.assertEqual(client.post(PROBE).raise_for_status().json()["status"], "ok")
+        self.assertEqual([request[1] for request in server.requests], ["Bearer first-key", "Bearer replacement-key", None])
 
     def test_http_errors_json_shape_and_citation_failures_are_distinct(self):
         cases = [
@@ -217,9 +230,12 @@ class ResearchModelTest(TestCase):
 
         for field, url_or_value in [(MODEL_URL, "http://user:secret@localhost/v1"), (MODEL_URL, "http://localhost:70000/v1"),
                                     (MODEL_URL, "https://localhost/v1?token=secret"), (MODEL_TIMEOUT, "inf"),
-                                    (MODEL_TIMEOUT, "0"), (MODEL_TOKENS, "1.5"), (MODEL_TOKENS, "0"), (MODEL_KEY, "bad\nkey")]:
+                                    (MODEL_TIMEOUT, "0"), (MODEL_TOKENS, "1.5"), (MODEL_TOKENS, "0")]:
             with self.subTest(field=field), patch.dict("os.environ", {MODEL_URL: "http://localhost/v1", field: url_or_value}):
                 self.assertEqual(LocalResearchModel.from_env(), (None, field))
+
+        with patch.dict("os.environ", {MODEL_URL: "http://localhost/v1"}):
+            self.assertEqual(LocalResearchModel.from_env(api_key="bad\nkey"), (None, "invalid_credentials"))
 
         self.env[MODEL_URL] = "http://ollama:11434/v1"
         with self.client() as client:

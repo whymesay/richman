@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Request
 from polymarket import AsyncPublicClient, Resolution
 from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError
 
+from .credentials import ApiCredential
 from .models import ApiError, UtcDatetime
 from .polymarket_alerts import watch_opportunities
 from .polymarket_source import DemoPolymarket, PredictionSource, PublicPolymarket, SkewtapePolymarket, UpstreamUnavailable
@@ -364,13 +365,40 @@ def _matching_settlement(primary: PredictionDetail, alternate: PredictionDetail)
     return SettlementResult(payouts=payouts, winningOutcome=winner, resolvedAt=result.resolvedAt)
 
 
+class _SkewtapeVendor:
+    def __init__(self, client: httpx.AsyncClient, read_credential: Callable[[], ApiCredential]):
+        self.client = client
+        self.read_credential = read_credential
+        self._credential: ApiCredential | None = None
+        self._vendor: _PredictionVendor | None = None
+
+    def _current(self) -> _PredictionVendor:
+        credential = self.read_credential()
+        if credential is not self._credential:
+            # In-flight operations keep their original key and caches.
+            self._vendor = _PredictionVendor(SkewtapePolymarket(self.client, credential.key)) if credential.key else None
+            self._credential = credential
+        if self._vendor is None:
+            raise UpstreamUnavailable
+        return self._vendor
+
+    async def list(self) -> list[PredictionMarket]:
+        return await self._current().list()
+
+    async def detail(self, condition_id: str) -> PredictionDetail | None:
+        return await self._current().detail(condition_id)
+
+
 class PredictionMarkets:
     def __init__(
-        self, source: PredictionSource | SkewtapePolymarket, *fallbacks: PredictionSource | SkewtapePolymarket,
+        self, source: PredictionSource | _SkewtapeVendor, *fallbacks: PredictionSource | _SkewtapeVendor,
         now: Callable[[], datetime] = lambda: datetime.now(UTC), elapsed: Callable[[], float] = monotonic,
     ):
         self.source = source
-        self.vendors = tuple(_PredictionVendor(item, now=now, elapsed=elapsed) for item in (source, *fallbacks))
+        self.vendors = tuple(
+            item if isinstance(item, _SkewtapeVendor) else _PredictionVendor(item, now=now, elapsed=elapsed)
+            for item in (source, *fallbacks)
+        )
 
     async def list(self) -> list[PredictionMarket]:
         reachable = False
@@ -390,7 +418,7 @@ class PredictionMarkets:
         # 研究监控只使用带盘口时间和深度的指定结果报价。
         unavailable = False
         for vendor in self.vendors:
-            if isinstance(vendor.source, SkewtapePolymarket):
+            if isinstance(vendor, _SkewtapeVendor):
                 continue
             try:
                 if detail := await vendor.detail(condition_id.lower(), outcome=outcome):
@@ -403,7 +431,7 @@ class PredictionMarkets:
 
     async def detail(self, condition_id: str) -> PredictionDetail | None:
         condition_id = condition_id.lower()
-        official_configured = any(not isinstance(vendor.source, SkewtapePolymarket) for vendor in self.vendors)
+        official_configured = any(not isinstance(vendor, _SkewtapeVendor) for vendor in self.vendors)
         authoritative_miss = False
         primary = None
         for vendor in self.vendors:
@@ -412,7 +440,7 @@ class PredictionMarkets:
             except UpstreamUnavailable:
                 continue
             if detail is None:
-                authoritative_miss |= not official_configured or not isinstance(vendor.source, SkewtapePolymarket)
+                authoritative_miss |= not official_configured or not isinstance(vendor, _SkewtapeVendor)
                 continue
             if primary is None:
                 primary = detail
@@ -463,7 +491,7 @@ async def prediction_lifespan(app: FastAPI):
         order = ("polymarket",)
 
     async with AsyncExitStack() as stack:
-        sources: list[PredictionSource | SkewtapePolymarket] = []
+        sources: list[PredictionSource | _SkewtapeVendor] = []
         for vendor in order:
             if vendor == "polymarket":
                 sdk = await stack.enter_async_context(AsyncPublicClient())
@@ -472,11 +500,8 @@ async def prediction_lifespan(app: FastAPI):
                 sources.append(official)
                 await stack.enter_async_context(watch_opportunities(official))
             else:
-                key = environ.get("SKEWTAPE_API_KEY", "").strip()
-                client = (await stack.enter_async_context(httpx.AsyncClient(
-                    base_url="https://api.skewtape.com", timeout=5, headers={"X-API-Key": key},
-                )) if key else None)
-                sources.append(SkewtapePolymarket(client))
+                client = await stack.enter_async_context(httpx.AsyncClient(base_url="https://api.skewtape.com", timeout=5))
+                sources.append(_SkewtapeVendor(client, lambda: app.state.credentials.get("skewtape")))
         app.state.prediction_markets = PredictionMarkets(sources[0], *sources[1:])
         yield
 

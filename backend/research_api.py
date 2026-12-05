@@ -1,7 +1,8 @@
 import asyncio
 import csv
+import sqlite3
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from io import StringIO
@@ -11,8 +12,11 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field, ValidationError
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 
+from .credentials import ApiCredential, CredentialProvider
 from .market import NEW_YORK
 from .models import ApiError, Overview, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
@@ -371,6 +375,53 @@ def runs(engine: Engine) -> list[RunRecord]:
 @router.get("/settings")
 def settings(engine: Engine) -> SourceSettings:
     return engine.settings()
+
+
+class CredentialInput(Input):
+    key: SecretStr
+    secret: SecretStr | None = None
+
+
+class _CredentialRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+
+        async def redact_errors(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError:
+                raise HTTPException(422, "invalid_credentials") from None
+            except (OSError, sqlite3.Error):
+                raise HTTPException(503, "credential_storage_unavailable") from None
+
+        return redact_errors
+
+
+credential_router = APIRouter(prefix="/settings/credentials", route_class=_CredentialRoute, responses={
+    422: {"model": ApiError, "description": "Invalid provider or credential input (invalid_credentials)."},
+    503: {"model": ApiError, "description": "Credential storage is unavailable (credential_storage_unavailable)."},
+})
+
+
+def _valid_key(value: str) -> bool:
+    return 0 < len(value) <= 4096 and all("!" <= char <= "~" for char in value)
+
+
+@credential_router.put("/{provider}", status_code=204)
+def save_credential(provider: CredentialProvider, value: CredentialInput, engine: Engine) -> None:
+    key = value.key.get_secret_value().strip()
+    secret = value.secret.get_secret_value().strip() if value.secret is not None else ""
+    if not _valid_key(key) or (provider == "alpaca" and not _valid_key(secret)) or (provider != "alpaca" and value.secret is not None):
+        raise HTTPException(422, "invalid_credentials")
+    engine.set_credential(provider, ApiCredential(key, secret))
+
+
+@credential_router.delete("/{provider}", status_code=204)
+def clear_credential(provider: CredentialProvider, engine: Engine) -> None:
+    engine.set_credential(provider, None)
+
+
+router.include_router(credential_router)
 
 
 @router.post("/settings/model-test")

@@ -2,14 +2,13 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
-from os import getenv
 from threading import Lock
 
 from exchange_calendars import get_calendar
 from pydantic import ValidationError
 
 from .aihot import AIHotNews
-from .alpaca_stocks import AlpacaUsEquityProvider, _coverage, us_equity_provider_from_env
+from .alpaca_stocks import AlpacaUsEquityProvider, _coverage
 from .market import (
     HISTORY_SESSIONS, US_EQUITY_INSTRUMENTS, MarketData, MarketDataProvider, last_completed_equity_session, recent_news,
 )
@@ -174,16 +173,22 @@ class NewsVendors:
         return replace(data, news=best[0], news_meta=best[1])
 
 
-def equity_and_news_from_env() -> tuple[MarketDataProvider | None, NewsVendors | None]:
+def equity_and_news_from_env(
+    *, alpaca_key_id: str = "", alpaca_secret_key: str = "", massive_key: str = "", alpha_key: str = "",
+) -> tuple[MarketDataProvider | None, NewsVendors | None]:
     equity_order = vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
     news_order = vendor_order("RICHMAN_NEWS_VENDORS", NEWS_VENDORS)
-    if not equity_order and not news_order:
-        return us_equity_provider_from_env(), None
-
-    massive = MassiveUsEquityProvider.from_env() if not equity_order or not news_order or "massive" in (*equity_order, *news_order) else None
-    alpaca = AlpacaUsEquityProvider.from_env(massive if not equity_order else None) if not equity_order or "alpaca" in equity_order else None
-    key = getenv("ALPHA_VANTAGE_API_KEY", "").strip()
-    alpha = AlphaVantage(key) if key and "alpha_vantage" in (*equity_order, *news_order) else None
+    massive = (
+        MassiveUsEquityProvider.from_env(massive_key)
+        if not equity_order or not news_order or "massive" in (*equity_order, *news_order) else None
+    )
+    key_id, secret_key = alpaca_key_id.strip(), alpaca_secret_key.strip()
+    alpaca = (
+        AlpacaUsEquityProvider(key_id, secret_key, massive if not equity_order else None)
+        if key_id and secret_key and (not equity_order or "alpaca" in equity_order) else None
+    )
+    alpha_key = alpha_key.strip()
+    alpha = AlphaVantage(alpha_key) if alpha_key and "alpha_vantage" in (*equity_order, *news_order) else None
     equity: MarketDataProvider | None = alpaca or massive
     if equity_order:
         prices = {}

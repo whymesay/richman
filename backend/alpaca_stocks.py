@@ -1,7 +1,6 @@
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from math import isfinite
-from os import getenv
 from threading import Lock
 
 from exchange_calendars import get_calendar
@@ -10,7 +9,7 @@ from urllib3.exceptions import HTTPError, InvalidHeader
 from urllib3.util import Retry
 
 from .market import (
-    HISTORY_SESSIONS, NEW_YORK, US_EQUITY_INSTRUMENTS, IntradayPrice, MarketData, MarketDataProvider,
+    HISTORY_SESSIONS, NEW_YORK, US_EQUITY_INSTRUMENTS, IntradayPrice, MarketData,
     delayed_equity_window, last_completed_equity_session,
 )
 from .massive_stocks import MassiveUsEquityProvider
@@ -41,12 +40,6 @@ class AlpacaUsEquityProvider:
         self._retry_after: dict[str, float] = {}
         self._paused_until = float("-inf")
         self._lock = Lock()
-
-    @classmethod
-    def from_env(cls, fallback: MassiveUsEquityProvider | None = None) -> 'AlpacaUsEquityProvider | None':
-        key = getenv("APCA_API_KEY_ID", "").strip()
-        secret = getenv("APCA_API_SECRET_KEY", "").strip()
-        return cls(key, secret, fallback) if key and secret else None
 
     def instruments(self) -> tuple[Instrument, ...]:
         return US_EQUITY_INSTRUMENTS
@@ -188,8 +181,3 @@ class AlpacaUsEquityProvider:
             bars=bars, news=news, news_meta=news_meta,
             market_meta=SourceMeta(source="alpaca", fetchedAt=market.fetched_at if market else None, through=through, status=status),
         )
-
-
-def us_equity_provider_from_env() -> MarketDataProvider | None:
-    fallback = MassiveUsEquityProvider.from_env()
-    return AlpacaUsEquityProvider.from_env(fallback) or fallback

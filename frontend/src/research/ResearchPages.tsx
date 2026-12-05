@@ -9,7 +9,7 @@ import type { Instrument, SourceMeta } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
 import { readResearch, readTasks, writeResearch } from './api';
 import type {
-  CounterEvidenceDecision, Evidence, FinancialEvent, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period,
+  CounterEvidenceDecision, CredentialProvider, Evidence, FinancialEvent, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period,
   Report, Settings, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel } from './macroSources';
@@ -621,10 +621,11 @@ export function SourcesPage() {
   const settings = useLoaderData<typeof loadSettings>();
   const configured = settings.configured.includes(fredProvider);
   const otherSources = settings.configured.filter((name) => name !== fredProvider);
-  return <><PageHeading title="数据源管理" description="供应商顺序和凭据由服务端环境配置。" />
-    <div className="research-stack"><Panel title="当前数据源配置">
+  return <><PageHeading title="数据源管理" description="供应商顺序由部署配置决定。" />
+    <div className="research-stack"><Panel title="当前数据源配置" action={<Link className="text-link" to="/settings">管理 API 凭据</Link>}>
       <dl className="research-facts research-source-config">
-        <div><dt>{fredProvider}</dt><dd>{configured ? '已配置' : <>未配置。在服务端设置 <code>FRED_API_KEY</code> 并重启后可开始采集。</>}</dd></div>
+        <div><dt>{fredProvider}</dt><dd>{configured ? '已配置' : settings.credentials.includes('fred') ? '已保存凭据，来源未启用。' :
+          <>未配置。请前往<Link className="text-link" to="/settings">系统设置</Link>填写 FRED 密钥。</>}</dd></div>
         {otherSources.length > 0 && <div><dt>其他已启用来源</dt><dd>{otherSources.join('、')}</dd></div>}
         <div><dt>研究标的</dt><dd>{settings.instruments.join('、')}</dd></div>
       </dl>
@@ -671,6 +672,62 @@ function WatchlistPanel({ settings, instruments }: { settings: Settings; instrum
   </Panel>;
 }
 
+const credentialProviderLabel: Record<CredentialProvider, string> = {
+  alpaca: 'Alpaca', massive: 'Massive', alpha_vantage: 'Alpha Vantage', fred: 'FRED / ALFRED',
+  gdelt_cloud: 'GDELT Cloud', skewtape: 'SkewTape', openai: 'OpenAI', local_model: '自部署模型',
+};
+
+function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }) {
+  const [provider, setProvider] = useState<CredentialProvider>('alpaca');
+  const task = useResearchAction();
+  const configured = credentials.includes(provider);
+  const alpaca = provider === 'alpaca';
+  const path = `/settings/credentials/${provider}`;
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    void task.execute(async () => {
+      await writeResearch(path, { key: fields.get('key'), ...(alpaca && { secret: fields.get('secret') }) }, 'PUT');
+      form.reset();
+      await task.refresh();
+    }, '凭据已保存。');
+  }
+
+  return <>
+    <label className="research-field"><span>供应商</span><select value={provider} disabled={task.busy}
+      onChange={(event) => {
+        setProvider(event.currentTarget.value as CredentialProvider);
+        task.clearFeedback();
+      }}>
+      {(Object.keys(credentialProviderLabel) as CredentialProvider[]).map((id) => <option value={id} key={id}>
+        {credentialProviderLabel[id]} · {credentials.includes(id) ? '已配置' : '未配置'}
+      </option>)}
+    </select></label>
+    <form className="research-form" method="post" onSubmit={save}>
+      <label className="research-field"><span>{alpaca ? 'API Key ID' : 'API Key'}</span>
+        <input key={provider} name="key" type="password" autoComplete="new-password" required pattern={String.raw`.*\S.*`} disabled={task.busy} />
+      </label>
+      {alpaca && <label className="research-field"><span>API Secret</span>
+        <input name="secret" type="password" autoComplete="new-password" required pattern={String.raw`.*\S.*`} disabled={task.busy} />
+      </label>}
+      <div className="research-actions">
+        <button type="submit" className="research-primary" disabled={task.busy}>{configured ? '更新凭据' : '保存凭据'}</button>
+        {configured && <button type="button" className="secondary-button" disabled={task.busy} onClick={(event) => {
+          const form = event.currentTarget.form;
+          void task.execute(async () => {
+            await writeResearch(path, undefined, 'DELETE');
+            form?.reset();
+            await task.refresh();
+          }, '凭据已清除。');
+        }}>清除凭据</button>}
+      </div>
+      <Feedback {...task} />
+    </form>
+  </>;
+}
+
 export function SettingsPage() {
   const { settings, instruments } = useLoaderData<typeof loadInstrumentSettings>();
   const [modelTest, setModelTest] = useState<ModelDiagnostic | null>(null);
@@ -680,8 +737,12 @@ export function SettingsPage() {
       <Panel title="运行配置"><dl className="research-facts">
         <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div><div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
         <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
-        <div><dt>更改配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
+        <div><dt>部署配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
       </dl></Panel>
+      <Panel title="API 凭据">
+        <p className="research-note">更改会在下次使用供应商时生效。</p>
+        <CredentialEditor credentials={settings.credentials} />
+      </Panel>
       <WatchlistPanel settings={settings} instruments={instruments} />
       <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" disabled={task.busy}
         onClick={() => void task.execute(async () => {
@@ -693,7 +754,8 @@ export function SettingsPage() {
             ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</>
             : '未配置，使用本地规则。')}</dd></div>
         </dl>
-        <p className="research-note">设置 <code>RICHMAN_LOCAL_MODEL_URL</code> 和 <code>RICHMAN_LOCAL_MODEL</code> 可启用研究报告和工作台的模型解读。<code>OPENAI_API_KEY</code> 仅控制单标的云端解读。</p>
+        <p className="research-note">通过环境变量 <code>RICHMAN_LOCAL_MODEL_URL</code> 和 <code>RICHMAN_LOCAL_MODEL</code> 启用研究报告和工作台的模型解读。
+          如需信任额外主机，请设置 <code>RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS</code>。在上方填写自部署模型的 API 密钥（如需鉴权）。OpenAI 凭据用于单标的云端解读。</p>
         {modelTest && <p className="research-feedback" role="status">{modelDiagnosticLabel(modelTest)}</p>}
         <Feedback {...task} />
       </Panel>

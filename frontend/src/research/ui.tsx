@@ -34,6 +34,7 @@ const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, m
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const errorLabel: Record<string, string> = {
   research_running: '已有研究正在运行，请稍后刷新。', report_not_found: '找不到这份研究报告。',
+  invalid_credentials: '凭据无效，请检查填写的密钥。',
   thesis_changed: '主题刚被更新，请刷新后重试。', monitor_changed: '任务刚被更新，请刷新后重试。',
   counter_evidence_outdated: '原假设或失效条件已更新，请核对当前修订。',
   counter_evidence_not_found: '找不到这条归档反证。', research_claim_not_found: '找不到这条归档判断。',
@@ -404,11 +405,14 @@ export function useResearchAction() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [problem, setProblem] = useState('');
+  function clearFeedback() {
+    setProblem('');
+    setMessage('');
+  }
   async function execute(action: () => Promise<void>, success = '') {
     if (busy) return;
     setBusy(true);
-    setProblem('');
-    setMessage('');
+    clearFeedback();
     try {
       await action();
       setMessage(success);
@@ -420,7 +424,7 @@ export function useResearchAction() {
       setBusy(false);
     }
   }
-  return { busy, message, problem, execute, clearProblem: () => setProblem(''), refresh: revalidator.revalidate };
+  return { busy, message, problem, execute, clearFeedback, clearProblem: () => setProblem(''), refresh: revalidator.revalidate };
 }
 
 export function Feedback({ message, problem }: { message?: string; problem?: string }) {

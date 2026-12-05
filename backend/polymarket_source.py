@@ -116,14 +116,15 @@ class PublicPolymarket:
 class SkewtapePolymarket:
     name: Literal["polymarket"] = "polymarket"
 
-    def __init__(self, client: httpx.AsyncClient | None):
+    def __init__(self, client: httpx.AsyncClient, key: str):
         self.client = client
+        self.key = key
 
     async def _page(self, path: str, params: dict[str, str]) -> tuple[list[dict[str, Any]], str | None]:
-        if self.client is None:
-            raise UpstreamUnavailable
         try:
-            response = await self.client.get(f"/v1/{path}", params={"venue": "polymarket", **params})
+            response = await self.client.get(
+                f"/v1/{path}", params={"venue": "polymarket", **params}, headers={"X-API-Key": self.key},
+            )
             response.raise_for_status()
             payload = response.json(parse_float=Decimal)
         except (httpx.HTTPError, ValueError) as error:

@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from math import isfinite
-from os import getenv
 from threading import Lock
 from typing import Self
 
@@ -176,21 +175,17 @@ class CryptoMarketProvider:
         self._lock = Lock()
 
     @classmethod
-    def from_env(cls) -> Self:
+    def from_env(cls, *, massive_key: str = "", alpha_key: str = "") -> Self:
         order = vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
         enabled = order or vendor_order("RICHMAN_CRYPTO_SOURCES", (*SOURCE_ORDER["USD"], *SOURCE_ORDER["USDT"]))
         sources = [_exchange_source(name) for name in enabled if name in ("coinbase", "binance", "okx")]
         if "yfinance" in enabled:
             sources.append(CryptoSource("yfinance", VENUES["yfinance"], partial(_vendor_candles, yahoo_prices)))
-        if "alpha_vantage" in enabled and (key := getenv("ALPHA_VANTAGE_API_KEY", "").strip()):
+        if "alpha_vantage" in enabled and (key := alpha_key.strip()):
             sources.append(CryptoSource("alpha_vantage", VENUES["alpha_vantage"],
                                         partial(_vendor_candles, AlphaVantage(key).crypto_prices)))
-        if "massive" in enabled:
-            key = getenv("MASSIVE_API_KEY", "").strip()
-            if key:
-                sources.append(CryptoSource("massive", "Massive aggregate", partial(_massive_candles, massive_client(key))))
-            elif not order:
-                raise ValueError("MASSIVE_API_KEY is required for the massive crypto source")
+        if "massive" in enabled and (key := massive_key.strip()):
+            sources.append(CryptoSource("massive", "Massive aggregate", partial(_massive_candles, massive_client(key))))
         return cls(sources, order=order)
 
     def instruments(self) -> tuple[Instrument, ...]:

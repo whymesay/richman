@@ -7,12 +7,14 @@ from datetime import UTC, datetime, time, timedelta
 from itertools import chain, islice
 from os import getenv
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from exchange_calendars import get_calendar
 from fastapi.concurrency import run_in_threadpool
 from pydantic import TypeAdapter, ValidationError
 
+from .credentials import ApiCredential, CredentialProvider, CredentialStore
 from .crypto import CRYPTO_VENDORS, SOURCE_ORDER
 from .market import NEW_YORK, IntradayPrice
 from .market_vendors import EQUITY_VENDORS, NEWS_VENDORS
@@ -116,6 +118,7 @@ class ResearchEngine:
         intraday: Callable[[str], IntradayPrice | None] | None = None,
         overview_from: Callable[[str, str], Overview | None] | None = None,
         minute_closes: Callable[[str, datetime, datetime], tuple[str, float, float] | None] | None = None,
+        credentials: CredentialStore | None = None,
     ):
         self.store = store
         self.instruments = instruments
@@ -124,10 +127,12 @@ class ResearchEngine:
         self.intraday = intraday
         self.minute_closes = minute_closes
         self.automatic = automatic
-        self.sources = sources or ResearchSources.from_env()
+        self.credentials = credentials if credentials is not None else CredentialStore(store.path)
+        self._credential_lock = Lock()
+        self.sources = sources if sources is not None else self._configured_sources()
         self.cpi_replay = CpiReplay()
         self.now = clock or (lambda: datetime.now(UTC))
-        self.local_model, self.model_config_error = LocalResearchModel.from_env()
+        self.local_model, self.model_config_error = LocalResearchModel.from_env(api_key=self.credentials.get("local_model").key)
         self.notification_channels = research_notifiers_from_env()
         self.report_base_url = research_report_base_url()
         self.model_lock = asyncio.Lock()
@@ -146,6 +151,17 @@ class ResearchEngine:
         defaults = [asset for asset in DEFAULT_ASSETS if asset in instruments]
         self.assets = configured_assets or defaults or list(instruments)[:6]
 
+    def _configured_sources(self) -> ResearchSources:
+        return ResearchSources.from_env(fred_key=self.credentials.get("fred").key, gdelt_key=self.credentials.get("gdelt_cloud").key)
+
+    def set_credential(self, provider: CredentialProvider, credential: ApiCredential | None) -> None:
+        with self._credential_lock:
+            self.credentials.set(provider, credential)
+            if provider in ("fred", "gdelt_cloud"):
+                self.sources = self._configured_sources()
+            if provider == "local_model":
+                self.local_model, self.model_config_error = LocalResearchModel.from_env(api_key=self.credentials.get(provider).key)
+
     def _watched_assets(self) -> list[str]:
         return list(dict.fromkeys((*self.assets, *self.store.watched_instruments())))
 
@@ -158,15 +174,15 @@ class ResearchEngine:
         if not crypto:
             crypto = vendor_order("RICHMAN_CRYPTO_SOURCES", exchanges)
         market_vendors = set(equity).union(crypto, news)
-        skewtape = "skewtape" in prediction and bool(getenv("SKEWTAPE_API_KEY", "").strip())
+        credentials = self.credentials.configured()
         channels = {
             "Yahoo Finance": "yfinance" in market_vendors,
-            "Alpha Vantage": "alpha_vantage" in market_vendors and bool(getenv("ALPHA_VANTAGE_API_KEY", "").strip()),
-            "Alpaca": (not equity or "alpaca" in equity) and bool(getenv("APCA_API_KEY_ID") and getenv("APCA_API_SECRET_KEY")),
-            "Massive": (not equity or not news or "massive" in market_vendors) and bool(getenv("MASSIVE_API_KEY")),
+            "Alpha Vantage": "alpha_vantage" in market_vendors and "alpha_vantage" in credentials,
+            "Alpaca": (not equity or "alpaca" in equity) and "alpaca" in credentials,
+            "Massive": (not equity or not news or "massive" in market_vendors) and "massive" in credentials,
             "交易所现货": any(name in crypto for name in ("coinbase", "binance", "okx", "massive")),
             "Polymarket": "polymarket" in prediction or (not prediction and getenv("RICHMAN_POLYMARKET_MODE") == "live"),
-            "Skewtape": skewtape,
+            "Skewtape": "skewtape" in prediction and "skewtape" in credentials,
             "AIHOT": (not news or "aihot" in news) and bool(getenv("RICHMAN_AIHOT_URL") and getenv("RICHMAN_AIHOT_QUERIES")),
             "FRED / ALFRED": "fred" in self.sources.macro_vendors,
             "SEC EDGAR": "sec_edgar" in self.sources.filing_vendors,
@@ -177,9 +193,11 @@ class ResearchEngine:
         }
         latest = self.store.latest()
         watched = self._watched_assets()
-        return SourceSettings(automatic=self.automatic, localModel=self.local_model.name if self.local_model else None,
+        model = self.local_model
+        return SourceSettings(automatic=self.automatic, localModel=model.name if model else None,
                               modelConfigError=self.model_config_error,
                               notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
+                              credentials=credentials,
                               instruments=[asset for asset in watched if asset in self.instruments],
                               unknownInstruments=[asset for asset in watched if asset not in self.instruments],
                               conditionId=self.condition, statuses=latest.sources if latest else [],

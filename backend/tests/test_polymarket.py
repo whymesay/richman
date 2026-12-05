@@ -16,11 +16,13 @@ from polymarket import AsyncPublicClient
 from polymarket.clients.async_public import AsyncTransport
 
 from backend.app import create_app
+from backend.credentials import ApiCredential, CredentialStore
 from backend.polymarket import PredictionMarkets, get_prediction_markets
 from backend.polymarket_source import PublicPolymarket
 
 
 ROOT = "/api/v1/prediction-markets"
+SKEWTAPE_SETTINGS = "/api/v1/research/settings/credentials/skewtape"
 FIXTURE = json.loads(Path(__file__).with_name("polymarket_cases.json").read_text(encoding="utf-8"))
 MARKET_KEYS = tuple(FIXTURE["markets"])
 
@@ -302,6 +304,8 @@ class VendorUpstream:
         self.official.price_input(FIXTURE["cases"]["P01"]["input"])
         self.gamma_status = self.skew_status = self.fills_status = self.resolution_status = 200
         self.calls = []
+        self.skew_key = "test-skewtape"
+        self.skew_requests = []
         official = FIXTURE["markets"]["station-a"]
         self.condition = official["conditionId"]
         self.assets = official["clobTokenIds"]
@@ -324,7 +328,9 @@ class VendorUpstream:
             if path == "/v2/resolutions" and self.resolution_status != 200:
                 return httpx.Response(self.resolution_status)
             return self.official(request)
-        if request.headers.get("X-API-Key") != "test-skewtape" or request.url.params.get("venue") != "polymarket":
+        key = request.headers.get("X-API-Key")
+        self.skew_requests.append((path, key))
+        if key != self.skew_key or request.url.params.get("venue") != "polymarket":
             return httpx.Response(401)
         if path == "/v1/markets":
             status, rows = self.skew_status, self.markets
@@ -338,11 +344,14 @@ class VendorUpstream:
 
 
 class PredictionVendorTest(TestCase):
-    def client(self, upstream, **settings):
+    def client(self, upstream, *, skewtape_key="test-skewtape", **settings):
         transport = httpx.MockTransport(upstream)
-        self.enterContext(patch.dict(environ, {"SKEWTAPE_API_KEY": "test-skewtape", **settings}, clear=True))
+        credentials = CredentialStore()
+        if skewtape_key:
+            credentials.set("skewtape", ApiCredential(skewtape_key))
+        self.enterContext(patch.dict(environ, settings, clear=True))
         self.enterContext(patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=transport.handle_async_request))
-        return self.enterContext(TestClient(create_app()))
+        return self.enterContext(TestClient(create_app(credentials=credentials)))
 
     def test_official_success_short_circuits_backup_through_lifespan(self):
         upstream = VendorUpstream()
@@ -500,11 +509,48 @@ class PredictionVendorTest(TestCase):
 
     def test_missing_key_skips_skewtape_and_missing_detail_returns_existing_404(self):
         upstream = VendorUpstream()
-        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="skewtape,polymarket", SKEWTAPE_API_KEY="")
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="skewtape,polymarket", skewtape_key="")
         response = client.get(f"{ROOT}/0x{'f' * 64}")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json(), {"detail": "prediction_market_not_found"})
         self.assertEqual([path for path, _ in upstream.calls], ["/markets/keyset"])
+
+    def test_skewtape_key_changes_after_start_invalidate_vendor_caches(self):
+        upstream = VendorUpstream()
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="skewtape,polymarket", skewtape_key="")
+        detail_url = f"{ROOT}/{upstream.condition}"
+        official_question = FIXTURE["markets"]["station-a"]["question"]
+        self.assertEqual(client.get(ROOT).raise_for_status().json()[0]["question"], official_question)
+        self.assertEqual(upstream.skew_requests, [])
+
+        for key, question, status, prices in (
+            ("first-key", "First question", "pending", (0.41, 0.59)),
+            ("rotated-key", "Second question", "disputed", (0.42, 0.58)),
+            ("rotated-key", "Re-added key question", "pending", (0.43, 0.57)),
+        ):
+            if key == upstream.skew_key:
+                self.assertEqual(client.delete(SKEWTAPE_SETTINGS).status_code, 204)
+            upstream.skew_key = key
+            upstream.market["question"] = question
+            upstream.resolutions = [{"venue": "polymarket", "market_id": upstream.condition,
+                                     "is_current": True, "event_type": status}]
+            upstream.fills = [{"venue": "polymarket", "market_id": upstream.condition, "token_id": asset,
+                               "ts": upstream.stamp, "price": price} for asset, price in zip(upstream.assets, prices)]
+            upstream.skew_requests.clear()
+            self.assertEqual(client.put(SKEWTAPE_SETTINGS, json={"key": key}).status_code, 204)
+            self.assertEqual(client.get(ROOT).raise_for_status().json()[0]["question"], question)
+            detail = client.get(detail_url).raise_for_status().json()
+            self.assertEqual((detail["question"], detail["resolutionStatus"]), (question, status))
+            self.assertEqual([outcome["price"] for outcome in detail["outcomes"]], list(prices))
+            self.assertEqual(upstream.skew_requests, [(path, key) for path in (
+                "/v1/markets", "/v1/markets", "/v1/resolutions", "/v1/fills",
+            )])
+
+        upstream.skew_requests.clear()
+        self.assertEqual(client.delete(SKEWTAPE_SETTINGS).status_code, 204)
+        self.assertEqual(client.get(ROOT).raise_for_status().json()[0]["question"], official_question)
+        self.assertEqual(client.get(detail_url).raise_for_status().json()["question"], official_question)
+        self.assertEqual(upstream.skew_requests, [])
 
     def test_legacy_live_ignores_skewtape_key_without_chain(self):
         upstream = VendorUpstream()

@@ -53,8 +53,8 @@ class MassiveUsEquityProvider:
         self._blocked_until: dict[str, float] = {}
 
     @classmethod
-    def from_env(cls) -> Self | None:
-        api_key = getenv("MASSIVE_API_KEY", "").strip()
+    def from_env(cls, api_key: str = "") -> Self | None:
+        api_key = api_key.strip()
         if not api_key:
             return None
         path = getenv("RICHMAN_MASSIVE_CACHE") or str(Path.home() / ".cache/richman/massive-stocks.sqlite3")

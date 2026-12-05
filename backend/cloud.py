@@ -70,8 +70,8 @@ class OpenAIBrief:
         self._model = model
 
     @classmethod
-    def from_env(cls) -> Self | None:
-        api_key = getenv("OPENAI_API_KEY", "").strip()
+    def from_env(cls, api_key: str = "") -> Self | None:
+        api_key = api_key.strip()
         if not api_key:
             return None
         model = getenv("OPENAI_MODEL", "").strip() or "gpt-4.1-mini"

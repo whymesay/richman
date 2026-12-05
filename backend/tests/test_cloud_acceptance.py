@@ -14,6 +14,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.credentials import ApiCredential, CredentialStore
 from backend.demo import DemoUsEquityProvider
 from backend.models import News
 
@@ -128,9 +129,9 @@ def observe_network(endpoint):
 
 @contextmanager
 def cloud_environment(server, api_key=None):
-    environment = {"OPENAI_MODEL": MODEL}
+    credentials = CredentialStore()
     if api_key is not None:
-        environment["OPENAI_API_KEY"] = api_key
+        credentials.set("openai", ApiCredential(api_key))
 
     def route_to_capture(request):
         # 保留 SDK 和真实 HTTP 传输，只在本次测试重写目的地址。
@@ -143,10 +144,10 @@ def cloud_environment(server, api_key=None):
         return httpx.Client(trust_env=False, event_hooks={"request": [route_to_capture]}, **kwargs)
 
     with (
-        patch.dict(os.environ, environment, clear=True),
+        patch.dict(os.environ, {"OPENAI_MODEL": MODEL}, clear=True),
         patch("backend.cloud.DefaultHttpxClient", side_effect=client_for_capture),
     ):
-        yield
+        yield credentials
 
 
 def evidence_rows(body):
@@ -211,8 +212,11 @@ class CloudAcceptanceTest(TestCase):
     def test_no_key_has_zero_attempts(self):
         with capture_responses() as server:
             for api_key in (None, "  "):
-                with self.subTest(api_key=api_key), cloud_environment(server, api_key):
-                    with observe_network(server.server_address) as (attempts, denied), TestClient(create_app()) as client:
+                with self.subTest(api_key=api_key), cloud_environment(server, api_key) as credentials:
+                    with (
+                        observe_network(server.server_address) as (attempts, denied),
+                        TestClient(create_app(credentials=credentials)) as client,
+                    ):
                         overview = self.overview(client)
                         brief = self.brief(client, overview)
                         self.assertEqual(brief.status_code, 200, brief.text)
@@ -223,8 +227,11 @@ class CloudAcceptanceTest(TestCase):
                     self.assertEqual(denied, [])
 
     def test_key_requires_structured_output_and_resolves_citations(self):
-        with capture_responses() as server, cloud_environment(server, FAKE_KEY):
-            with observe_network(server.server_address) as (attempts, denied), TestClient(create_app()) as client:
+        with capture_responses() as server, cloud_environment(server, FAKE_KEY) as credentials:
+            with (
+                observe_network(server.server_address) as (attempts, denied),
+                TestClient(create_app(credentials=credentials)) as client,
+            ):
                 overview = self.overview(client)
                 bar = overview["bars"][-1]
                 values = overview["indicators"][-1]
@@ -271,11 +278,11 @@ class CloudAcceptanceTest(TestCase):
         mixed = replace(data, bars=[*data.bars[:-1], bar], news=[allowed, blocked],
                         market_meta=data.market_meta.model_copy(update={"source": "qa-local-market"}))
 
-        with capture_responses() as server, cloud_environment(server, FAKE_KEY):
+        with capture_responses() as server, cloud_environment(server, FAKE_KEY) as credentials:
             with (
                 observe_network(server.server_address) as (attempts, denied),
                 patch.object(DemoUsEquityProvider, "snapshot", return_value=mixed),
-                TestClient(create_app()) as client,
+                TestClient(create_app(credentials=credentials)) as client,
             ):
                 overview = self.overview(client)
                 self.assertEqual(overview["bars"][-1]["close"], 732418.56)

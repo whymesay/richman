@@ -8,6 +8,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.credentials import ApiCredential, CredentialStore
 from backend.demo import DemoUsEquityProvider
 from backend.models import News
 
@@ -28,10 +29,11 @@ def completed_response(content: list[dict]) -> httpx.Response:
 class OpenAIBriefTest(TestCase):
     def setUp(self) -> None:
         self.enterContext(patch.dict(environ, {
-            "OPENAI_API_KEY": "sk-test-transport-only",
             "OPENAI_MODEL": "gpt-4.1-mini-2025-04-14",
             "OPENAI_BASE_URL": "https://unapproved.invalid/v1",
         }))
+        self.credentials = CredentialStore()
+        self.credentials.set("openai", ApiCredential("sk-test-transport-only"))
         self.requests: list[httpx.Request] = []
         self.respond = self.valid_response
         self.enterContext(patch(
@@ -53,8 +55,7 @@ class OpenAIBriefTest(TestCase):
         }])
 
     def test_no_key_keeps_the_local_brief_without_outbound_requests(self) -> None:
-        environ.pop("OPENAI_API_KEY")
-        with TestClient(create_app()) as client:
+        with TestClient(create_app(credentials=CredentialStore())) as client:
             snapshot = client.get(f"{PATH}/overview").json()["snapshotId"]
             response = client.post(f"{PATH}/brief", json={"snapshotId": snapshot})
         self.assertEqual(response.status_code, 200)
@@ -62,7 +63,7 @@ class OpenAIBriefTest(TestCase):
         self.assertEqual(self.requests, [])
 
     def test_responses_request_uses_synthetic_fields_and_returns_local_citations(self) -> None:
-        with TestClient(create_app()) as client:
+        with TestClient(create_app(credentials=self.credentials)) as client:
             overview = client.get(f"{PATH}/overview").json()
             conflict = client.post(f"{PATH}/brief", json={"snapshotId": "0" * 64})
             self.assertEqual(conflict.status_code, 409)
@@ -116,7 +117,10 @@ class OpenAIBriefTest(TestCase):
         )
         mixed = replace(data, market_meta=data.market_meta.model_copy(update={"source": "unapproved-prices"}),
                         news=[allowed, blocked])
-        with patch.object(DemoUsEquityProvider, "snapshot", return_value=mixed), TestClient(create_app()) as client:
+        with (
+            patch.object(DemoUsEquityProvider, "snapshot", return_value=mixed),
+            TestClient(create_app(credentials=self.credentials)) as client,
+        ):
             overview = client.get(f"{PATH}/overview").json()
             self.assertEqual(len(overview["news"]), 2)
             body = {"snapshotId": overview["snapshotId"]}
@@ -143,7 +147,10 @@ class OpenAIBriefTest(TestCase):
             data, market_meta=data.market_meta.model_copy(update={"source": "local-prices"}),
             news_meta=data.news_meta.model_copy(update={"source": "local-news"}),
         )
-        with patch.object(DemoUsEquityProvider, "snapshot", return_value=local_only), TestClient(create_app()) as client:
+        with (
+            patch.object(DemoUsEquityProvider, "snapshot", return_value=local_only),
+            TestClient(create_app(credentials=self.credentials)) as client,
+        ):
             overview = client.get(f"{PATH}/overview").json()
             response = client.post(f"{PATH}/brief", json={"snapshotId": overview["snapshotId"]})
         self.assertEqual(response.status_code, 200)
@@ -152,7 +159,7 @@ class OpenAIBriefTest(TestCase):
         self.assertEqual(self.requests, [])
 
     def test_cloud_failure_keeps_overview_available(self) -> None:
-        with TestClient(create_app()) as client:
+        with TestClient(create_app(credentials=self.credentials)) as client:
             overview = client.get(f"{PATH}/overview").json()
             body = {"snapshotId": overview["snapshotId"]}
             self.respond = lambda _: httpx.Response(429, json={"error": {"message": "provider diagnostic"}})

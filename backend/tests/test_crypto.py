@@ -60,6 +60,13 @@ class CryptoTest(TestCase):
                                  ["2026-11-28", "2026-11-29", "2026-11-30"])
             connect.assert_not_called()
 
+    def test_unconfigured_legacy_massive_source_keeps_demo_available(self):
+        with patch.dict(environ, {"RICHMAN_CRYPTO_SOURCES": "massive"}, clear=True):
+            with patch("backend.crypto.massive_client") as massive:
+                snapshot = CryptoMarketProvider.from_env().snapshot(USD)
+        self.assertEqual(snapshot.market_meta.source, "demo")
+        massive.assert_not_called()
+
     def test_short_history_and_utc_gaps_do_not_make_up_indicator_values(self):
         def short(_instrument, _start, end):
             rows = list(week_rows(end + timedelta(days=1), count=5))
@@ -136,14 +143,14 @@ class CryptoTest(TestCase):
             return list(week_rows(day + timedelta(days=limit), count=limit, base=base + (day - TODAY).days * 2, step=2))
 
         with (
-            patch.dict(environ, {"MASSIVE_API_KEY": "sample-only", "RICHMAN_CRYPTO_SOURCES": "okx,coinbase,binance,massive"}, clear=True),
+            patch.dict(environ, {"RICHMAN_CRYPTO_SOURCES": "okx,coinbase,binance,massive"}, clear=True),
             patch("urllib3.PoolManager.request", side_effect=massive_reply) as massive,
             patch.object(ccxt.coinbaseexchange, "fetch_ohlcv", autospec=True, side_effect=exchange_reply),
             patch.object(ccxt.binance, "fetch_ohlcv", autospec=True, side_effect=exchange_reply),
             patch.object(ccxt.okx, "fetch_ohlcv", autospec=True, side_effect=exchange_reply),
             patch("backend.cloud.OpenAI") as openai,
         ):
-            provider = CryptoMarketProvider.from_env()
+            provider = CryptoMarketProvider.from_env(massive_key="sample-only")
             with patch.object(provider, "_clock", new=lambda: self.now):
                 with TestClient(create_app(interpret=OpenAIBrief("local-only", "test"), crypto_provider=provider)) as client:
                     usd = get_overview(client)

@@ -1401,6 +1401,124 @@
         }
       }
     },
+    "/api/v1/research/settings/credentials/{provider}": {
+      "put": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Save Credential",
+        "operationId": "save_credential_api_v1_research_settings_credentials__provider__put",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "alpaca",
+                "massive",
+                "alpha_vantage",
+                "fred",
+                "gdelt_cloud",
+                "skewtape",
+                "openai",
+                "local_model"
+              ],
+              "type": "string",
+              "title": "Provider"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Invalid provider or credential input (invalid_credentials).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Credential storage is unavailable (credential_storage_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Clear Credential",
+        "operationId": "clear_credential_api_v1_research_settings_credentials__provider__delete",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "alpaca",
+                "massive",
+                "alpha_vantage",
+                "fred",
+                "gdelt_cloud",
+                "skewtape",
+                "openai",
+                "local_model"
+              ],
+              "type": "string",
+              "title": "Provider"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Invalid provider or credential input (invalid_credentials).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Credential storage is unavailable (credential_storage_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/settings/model-test": {
       "post": {
         "tags": [
@@ -3151,6 +3269,35 @@
           "excessReturnRatio"
         ],
         "title": "CpiWindowReturn"
+      },
+      "CredentialInput": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "format": "password",
+            "title": "Key",
+            "writeOnly": true
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "password",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "CredentialInput"
       },
       "CurrencyAnalysis": {
         "properties": {
@@ -8628,6 +8775,23 @@
             "type": "array",
             "title": "Configured"
           },
+          "credentials": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "alpaca",
+                "massive",
+                "alpha_vantage",
+                "fred",
+                "gdelt_cloud",
+                "skewtape",
+                "openai",
+                "local_model"
+              ]
+            },
+            "type": "array",
+            "title": "Credentials"
+          },
           "instruments": {
             "items": {
               "type": "string"
@@ -8674,6 +8838,7 @@
           "localModel",
           "notify",
           "configured",
+          "credentials",
           "instruments",
           "unknownInstruments",
           "conditionId",

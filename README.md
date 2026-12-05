@@ -47,14 +47,16 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 | 配置变量 | 可选供应商 | 示例 |
 | --- | --- | --- |
-| `RICHMAN_EQUITY_VENDORS` | `yfinance`、`alpha_vantage`、`alpaca`、`massive` | `yfinance,alpha_vantage` |
+| `RICHMAN_EQUITY_VENDORS` | `yfinance`、`alpha_vantage`、`finnhub`、`alpaca`、`massive` | `yfinance,alpha_vantage` |
 | `RICHMAN_CRYPTO_VENDORS` | `yfinance`、`alpha_vantage`、`massive`、`coinbase`、`binance`、`okx` | `yfinance,alpha_vantage,coinbase,binance,okx` |
-| `RICHMAN_NEWS_VENDORS` | `yfinance`、`alpha_vantage`、`aihot`、`massive` | `yfinance,alpha_vantage` |
+| `RICHMAN_NEWS_VENDORS` | `yfinance`、`alpha_vantage`、`finnhub`、`aihot`、`massive` | `yfinance,alpha_vantage` |
 | `RICHMAN_FILINGS_VENDORS` | `sec_edgar`、`gdelt_cloud` | `sec_edgar,gdelt_cloud` |
 | `RICHMAN_MACRO_VENDORS` | `fred`、`gdelt_cloud` | `fred,gdelt_cloud` |
 | `RICHMAN_PREDICTION_VENDORS` | `polymarket`、`skewtape` | `polymarket,skewtape` |
 
 - Yahoo Finance 通过 `yfinance` 读取日线和标的新闻，无需 API Key。Alpha Vantage 凭据在系统设置中填写，完整拆股调整美股日线需要有权访问 `TIME_SERIES_DAILY_ADJUSTED` 完整历史的套餐。两家都覆盖 USD 加密交易对。USDT 日线可选 Binance 或 OKX。
+- Finnhub 凭据在「系统设置 → API 凭据」填写。用 `RICHMAN_EQUITY_VENDORS=finnhub,yfinance` 和 `RICHMAN_NEWS_VENDORS=finnhub,yfinance` 可优先读取 Finnhub 美股日线和标的新闻。拆股调整日线需要 Premium 权限，北美公司新闻支持免费档。两条链按各自的配置回退。 [日线接口](https://finnhub.io/docs/api/stock-candles) · [公司新闻接口](https://finnhub.io/docs/api/company-news)
+- `RICHMAN_EQUITY_VENDORS` 包含 `finnhub` 且保存凭据后，美股详情会读取最新价、相对昨收的涨跌幅和报价时间。报价按标的缓存 30 秒，独立于历史日线取数。 [最新报价接口](https://finnhub.io/docs/api/quote)
 - 行情和新闻各自回退。日线优先使用覆盖最近已收盘日期的 301 根连续历史，指标按选中的整段日线计算。新闻优先使用含过去七天内有效文章的来源。配置的研究 RSS 和 SEC 公告继续独立进入研究事件。
 - GDELT Cloud 需开通相应宏观或 SEC 财报模块。宏观观测和历史版本按序列回退，宏观回放在同一来源内识别修订。已配置的 FRED 和 ICS 独立提供发布日期。财报按标的回退。GDELT 公告只有申报日期时，从纽约时间次日零点起纳入研究。GDELT 财报事实缺少会计期间起始日时，工作台可引用数值和原文，净利率计算需要具备可核对的完整会计期间。
 - Skewtape 按原 Polymarket 条件 ID 回退。规则和结算状态按供应商提供的字段显示。成交报价需要 Builder 或以上权限，逐结果在最近一笔成交之前最多 24 小时内查找。缺失报价或兑付比例时保留可用详情。只有备用元数据时，结果标签采用上游的 `1` 和 `2`。Yes／No 监控使用 Polymarket 的实时盘口中点。
@@ -163,6 +165,7 @@ OpenAPI 契约位于 `backend/openapi.json`，运行时可从 `http://127.0.0.1:
 | `POST /api/v1/research/run` | 传入 `{ "period": "intraday" }` 生成并归档报告。`409 research_running` 表示已有研究运行。 |
 | `GET /api/v1/instruments` | 返回标的列表。美股 ID 包含交易所 MIC，例如 `XNAS:AAPL`、`XNYS:IBM`。加密货币 ID 形如 `CRYPTO:BTC-USD`。 |
 | `GET /api/v1/instruments/{id}/overview` | 返回 `snapshotId`、最多 252 根日 K、逐日 `indicators`、新闻、两组来源状态和 `evidence`。日 K 与指标按 `sessionDate` 升序，可按日期关联。 |
+| `GET /api/v1/instruments/{id}/quote` | 返回最新美股报价的 `source`、`price`、`asOf` 和 `dayChangePct`。无可用报价时返回 `null`。 |
 | `POST /api/v1/instruments/{id}/brief` | 传入 `{ "snapshotId": "…" }`，返回中文观察、风险、下一步研究建议和局限。 |
 
 `dayChangePct` 使用百分数，例如 `1.25` 表示上涨 1.25%。SMA20 和 SMA50 使用对应窗口的收盘价，历史样本不足时该值为 `null`。新闻限最近七天，按文章 ID 和 URL 去重，最多返回 20 条。两组来源状态各自返回 `source`、`fetchedAt`、`through`、`status`。自造样例的时间和 `fresh` 状态以固定的样例截点为准。

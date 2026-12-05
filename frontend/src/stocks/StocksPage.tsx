@@ -5,7 +5,7 @@ import {
   useRevalidator, useRouteError,
 } from 'react-router';
 import { UtcTime } from '../shared/display';
-import type { loadInstruments, loadOverview } from './api';
+import type { InstrumentDetail, loadInstruments } from './api';
 import { barsInRange } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
 import { cryptoPath, stockPath } from './contract';
@@ -113,8 +113,7 @@ function focusAndScroll(target: HTMLElement | null, block: ScrollLogicalPosition
   target.scrollIntoView({ block });
 }
 
-function StockOverview({ overview, panel, onSelectPanel, refreshed, setRefreshed }: {
-  overview: Overview;
+function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed, setRefreshed }: InstrumentDetail & {
   panel: ResearchPanel;
   onSelectPanel: (panel: ResearchPanel) => void;
   refreshed: boolean;
@@ -213,6 +212,7 @@ function StockOverview({ overview, panel, onSelectPanel, refreshed, setRefreshed
         instrument={instrument}
         marketMeta={marketMeta}
         quoteCurrency={quoteCurrency}
+        latestQuote={latestQuote}
         reading={reading}
         values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
         citationReturn={citationReturn}
@@ -257,17 +257,17 @@ function StockOverview({ overview, panel, onSelectPanel, refreshed, setRefreshed
   );
 }
 
-function InstrumentResearch({ overview }: { overview: Overview }) {
+function InstrumentResearch({ overview, latestQuote }: InstrumentDetail) {
   const [panel, setPanel] = useState<ResearchPanel>('news');
   // 数据刷新会重新挂载 StockOverview，刷新反馈跟随当前标的。
   const [refreshed, setRefreshed] = useState(false);
   return (
-    <StockOverview key={overview.snapshotId} overview={overview} panel={panel} onSelectPanel={setPanel}
+    <StockOverview key={overview.snapshotId} overview={overview} latestQuote={latestQuote} panel={panel} onSelectPanel={setPanel}
       refreshed={refreshed} setRefreshed={setRefreshed} />
   );
 }
 
 export function StockDetailPage() {
-  const overview = useLoaderData<typeof loadOverview>();
-  return <InstrumentResearch key={overview.instrument.id} overview={overview} />;
+  const detail = useLoaderData<InstrumentDetail>();
+  return <InstrumentResearch key={detail.overview.instrument.id} {...detail} />;
 }

@@ -1,7 +1,9 @@
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from hashlib import sha256
 from math import isfinite
+from threading import Lock
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -11,13 +13,14 @@ from pydantic import HttpUrl
 from yfinance.exceptions import YFException
 
 from .market import NEWS_WINDOW
-from .models import Instrument, News
+from .models import Instrument, LatestQuote, News
 
 
 type PriceRow = tuple[date, float, float, float, float, float | None]
-VENUES = {"yfinance": "Yahoo Finance", "alpha_vantage": "Alpha Vantage"}
+VENUES = {"yfinance": "Yahoo Finance", "alpha_vantage": "Alpha Vantage", "finnhub": "Finnhub"}
 FEED_ERRORS = (YFException, httpx.HTTPError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError)
 TIMEOUT = 5.0
+_QUOTE_TTL = 30
 
 
 def _yahoo_ticker(instrument: Instrument) -> str:
@@ -140,4 +143,85 @@ class AlphaVantage:
                 if article is not None:
                     yield article
             except (KeyError, AttributeError, TypeError, ValueError):
+                continue
+
+
+class Finnhub:
+    def __init__(self, key: str):
+        self._key = key
+        self._quotes: dict[str, tuple[float, LatestQuote | None]] = {}
+        self._quote_lock = Lock()
+
+    def _query(self, path: str, params: dict[str, str | int]) -> Any:
+        response = httpx.get(
+            f"https://finnhub.io/api/v1/{path}", params=params, headers={"X-Finnhub-Token": self._key},
+            timeout=TIMEOUT, follow_redirects=False, trust_env=False,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def _load_quote(self, instrument: Instrument) -> LatestQuote | None:
+        payload = self._query("quote", {"symbol": instrument.symbol})
+        if not isinstance(payload, dict):
+            return None
+        price, stamp = payload.get("c"), payload.get("t")
+        if type(price) not in (int, float) or type(stamp) is not int or stamp <= 0:
+            return None
+        previous = payload.get("pc")
+        change = (price / previous - 1) * 100 if type(previous) in (int, float) and isfinite(previous) and previous > 0 else None
+        return LatestQuote(source="finnhub", price=price, asOf=datetime.fromtimestamp(stamp, UTC),
+                           dayChangePct=change if change is None or isfinite(change) else None)
+
+    def latest_quote(self, instrument: Instrument) -> LatestQuote | None:
+        with self._quote_lock:
+            now = monotonic()
+            cached = self._quotes.get(instrument.symbol)
+            if cached is not None and now < cached[0]:
+                return cached[1]
+            try:
+                quote = self._load_quote(instrument)
+            except FEED_ERRORS:
+                quote = None
+            self._quotes[instrument.symbol] = (now + _QUOTE_TTL, quote)
+            return quote
+
+    def equity_prices(self, instrument: Instrument, start: date, end: date) -> Iterator[PriceRow]:
+        payload = self._query("stock/candle", {
+            "symbol": instrument.symbol, "resolution": "D",
+            "from": int(datetime.combine(start, time.min, UTC).timestamp()),
+            "to": int(datetime.combine(end, time.min, UTC).timestamp()) - 1,
+        })
+        if not isinstance(payload, dict) or payload.get("s") not in ("ok", "no_data"):
+            raise ValueError("Invalid Finnhub candle response")
+        if payload["s"] == "no_data":
+            return
+        columns = [payload.get(field) for field in ("t", "o", "h", "l", "c", "v")]
+        if not all(isinstance(column, list) for column in columns):
+            raise ValueError("Invalid Finnhub candle columns")
+        for stamp, open_, high, low, close, volume in zip(*columns, strict=True):
+            if type(stamp) is not int:
+                continue
+            try:
+                day = datetime.fromtimestamp(stamp, UTC).date()
+            except (OSError, OverflowError, ValueError):
+                continue
+            if start <= day < end:
+                yield day, open_, high, low, close, volume
+
+    def news(self, instrument: Instrument, now: datetime) -> Iterator[News]:
+        rows = self._query("company-news", {
+            "symbol": instrument.symbol, "from": (now - NEWS_WINDOW).date().isoformat(), "to": now.date().isoformat(),
+        })
+        if not isinstance(rows, list):
+            raise ValueError("Invalid Finnhub company news response")
+        for item in rows:
+            try:
+                if type(item["id"]) is not int or type(item["datetime"]) is not int:
+                    continue
+                published = datetime.fromtimestamp(item["datetime"], UTC)
+                article = _article("finnhub", str(item["id"]), item["headline"].strip(), item["source"].strip(),
+                                   HttpUrl(item["url"]), published)
+                if article is not None:
+                    yield article
+            except (KeyError, AttributeError, OSError, OverflowError, TypeError, ValueError):
                 continue

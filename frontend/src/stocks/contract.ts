@@ -53,6 +53,13 @@ export interface SourceMeta {
   venue?: string | null;
 }
 
+export interface LatestQuote {
+  source: string;
+  price: number;
+  asOf: string;
+  dayChangePct: number | null;
+}
+
 export type Evidence =
   | { id: string; kind: 'bar'; sessionDate: string }
   | { id: string; kind: 'indicator'; sessionDate: string; metric: Metric }

@@ -673,7 +673,7 @@ function WatchlistPanel({ settings, instruments }: { settings: Settings; instrum
 }
 
 const credentialProviderLabel: Record<CredentialProvider, string> = {
-  alpaca: 'Alpaca', massive: 'Massive', alpha_vantage: 'Alpha Vantage', fred: 'FRED / ALFRED',
+  alpaca: 'Alpaca', massive: 'Massive', alpha_vantage: 'Alpha Vantage', finnhub: 'Finnhub', fred: 'FRED / ALFRED',
   gdelt_cloud: 'GDELT Cloud', skewtape: 'SkewTape', openai: 'OpenAI', local_model: '自部署模型',
 };
 
@@ -705,6 +705,7 @@ function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }
         {credentialProviderLabel[id]} · {credentials.includes(id) ? '已配置' : '未配置'}
       </option>)}
     </select></label>
+    {provider === 'finnhub' && <p className="research-note">将 <code>finnhub</code> 加入 <code>RICHMAN_EQUITY_VENDORS</code> 可启用美股最新报价和日线，加入 <code>RICHMAN_NEWS_VENDORS</code> 可启用标的新闻。历史日线需要 Premium 权限。</p>}
     <form className="research-form" method="post" onSubmit={save}>
       <label className="research-field"><span>{alpaca ? 'API Key ID' : 'API Key'}</span>
         <input key={provider} name="key" type="password" autoComplete="new-password" required pattern={String.raw`.*\S.*`} disabled={task.busy} />

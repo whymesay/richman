@@ -14,13 +14,13 @@ from .market import (
 )
 from .massive_stocks import MassiveUsEquityProvider
 from .models import DailyBar, Instrument, News, SourceMeta
-from .quote_vendors import FEED_ERRORS, VENUES, AlphaVantage, PriceRow, yahoo_news, yahoo_prices
+from .quote_vendors import FEED_ERRORS, VENUES, AlphaVantage, Finnhub, PriceRow, yahoo_news, yahoo_prices
 from .stock_cache import CachedFeed
 from .vendor_config import vendor_order
 
 
-EQUITY_VENDORS = ("yfinance", "alpha_vantage", "alpaca", "massive")
-NEWS_VENDORS = ("yfinance", "alpha_vantage", "aihot", "massive")
+EQUITY_VENDORS = ("yfinance", "alpha_vantage", "finnhub", "alpaca", "massive")
+NEWS_VENDORS = ("yfinance", "alpha_vantage", "finnhub", "aihot", "massive")
 _UNAVAILABLE = SourceMeta(source="none", fetchedAt=None, through=None, status="unavailable")
 _RETRY = timedelta(minutes=1)
 _NEWS_TTL = timedelta(minutes=10)
@@ -84,12 +84,14 @@ class _EquityVendors:
     def __init__(
         self, order: tuple[str, ...], reads: dict[str, Callable[[str], MarketData]],
         alpaca: AlpacaUsEquityProvider | None, default_news: MassiveUsEquityProvider | None,
+        finnhub: Finnhub | None,
     ):
         self._names = order
         self._reads = {name: reads[name] for name in order if name in reads}
         self._default_news = default_news
         self._calendar = get_calendar("XNYS")
         self.intraday_price = alpaca.intraday_price if alpaca else None
+        self.latest_quote = finnhub.latest_quote if finnhub else None
 
     def instruments(self) -> tuple[Instrument, ...]:
         return US_EQUITY_INSTRUMENTS
@@ -139,6 +141,8 @@ class NewsVendors:
             return self._massive.snapshot(instrument.id, include_bars=False)
         if name == "aihot" and self._aihot is not None and instrument.id in self._aihot.queries:
             return self._aihot.apply(instrument.id, data)
+        if name == "finnhub" and instrument.assetClass != "equity":
+            return None
         if (load := self._remote.get(name)) is None:
             return None
         key = (name, instrument.id)
@@ -175,6 +179,7 @@ class NewsVendors:
 
 def equity_and_news_from_env(
     *, alpaca_key_id: str = "", alpaca_secret_key: str = "", massive_key: str = "", alpha_key: str = "",
+    finnhub_key: str = "",
 ) -> tuple[MarketDataProvider | None, NewsVendors | None]:
     equity_order = vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
     news_order = vendor_order("RICHMAN_NEWS_VENDORS", NEWS_VENDORS)
@@ -189,6 +194,8 @@ def equity_and_news_from_env(
     )
     alpha_key = alpha_key.strip()
     alpha = AlphaVantage(alpha_key) if alpha_key and "alpha_vantage" in (*equity_order, *news_order) else None
+    finnhub_key = finnhub_key.strip()
+    finnhub = Finnhub(finnhub_key) if finnhub_key and "finnhub" in (*equity_order, *news_order) else None
     equity: MarketDataProvider | None = alpaca or massive
     if equity_order:
         prices = {}
@@ -200,11 +207,16 @@ def equity_and_news_from_env(
             prices["yfinance"] = _RemoteEquity("yfinance", yahoo_prices).snapshot
         if alpha is not None and "alpha_vantage" in equity_order:
             prices["alpha_vantage"] = _RemoteEquity("alpha_vantage", alpha.equity_prices).snapshot
-        equity = _EquityVendors(equity_order, prices, alpaca, massive if not news_order else None)
+        if finnhub is not None and "finnhub" in equity_order:
+            prices["finnhub"] = _RemoteEquity("finnhub", finnhub.equity_prices).snapshot
+        equity = _EquityVendors(equity_order, prices, alpaca, massive if not news_order else None,
+                               finnhub if "finnhub" in equity_order else None)
 
     if not news_order:
         return equity, None
     remote: dict[str, NewsLoader] = {"yfinance": yahoo_news}
     if alpha is not None:
         remote["alpha_vantage"] = alpha.news
+    if finnhub is not None and "finnhub" in news_order:
+        remote["finnhub"] = finnhub.news
     return equity, NewsVendors(news_order, remote, massive, AIHotNews.from_env() if "aihot" in news_order else None)

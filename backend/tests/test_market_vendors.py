@@ -1,4 +1,5 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
+from functools import partial
 from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +16,7 @@ from yfinance.exceptions import YFRateLimitError
 
 from backend.app import create_app_from_env
 from backend.credentials import ApiCredential, CredentialStore
-from backend.market import HISTORY_SESSIONS
+from backend.market import HISTORY_SESSIONS, NEW_YORK
 from backend.models import DailyBar
 
 
@@ -145,6 +146,127 @@ class MarketVendorTest(TestCase):
         self.assertEqual(value["newsMeta"]["source"], "alpha_vantage")
         self.assertEqual([item["title"] for item in value["news"]], ["Alpha article"])
 
+    def finnhub(self, url, *, params, headers, candle_status=200, news_status=200, **_):
+        self.assertEqual(headers, {"X-Finnhub-Token": "test-finnhub-key"})
+        self.assertNotIn("token", params)
+        self.assertEqual(params["symbol"], "AAPL")
+        if url == "https://finnhub.io/api/v1/stock/candle":
+            self.assertEqual(params, {
+                "symbol": "AAPL", "resolution": "D",
+                "from": int(datetime.combine(self.sessions[0], time.min, UTC).timestamp()),
+                "to": int(datetime.combine(EXPECTED + timedelta(days=1), time.min, UTC).timestamp()) - 1,
+            })
+            count = len(self.sessions)
+            timestamps = [int(datetime.combine(day, time.min, NEW_YORK).timestamp()) for day in self.sessions]
+            timestamps[-1] = int(datetime.combine(EXPECTED, time.min, UTC).timestamp())
+            payload = {"s": "ok", "t": timestamps, "o": [199] * count, "h": [202] * count,
+                       "l": [198] * count, "c": [200] * count, "v": [150] * count}
+            status = candle_status
+        else:
+            self.assertEqual(url, "https://finnhub.io/api/v1/company-news")
+            self.assertEqual(params, {"symbol": "AAPL", "from": (NOW - timedelta(days=7)).date().isoformat(),
+                                      "to": NOW.date().isoformat()})
+            article = {"id": 42, "headline": "Finnhub article", "source": "Market Press", "url": "https://news.example/finnhub",
+                       "datetime": int((NOW - timedelta(hours=1)).timestamp())}
+            payload = [article, {**article, "id": 43, "datetime": article["datetime"] - 1},
+                       {**article, "id": 44, "datetime": int((NOW - timedelta(days=8)).timestamp())}]
+            status = news_status
+        return httpx.Response(status, json=payload, request=httpx.Request("GET", url))
+
+    def test_finnhub_settings_key_enables_both_equity_feeds(self):
+        environ.update(RICHMAN_EQUITY_VENDORS="finnhub", RICHMAN_NEWS_VENDORS="finnhub")
+        with patch("backend.quote_vendors.httpx.get", side_effect=self.finnhub) as upstream, \
+                TestClient(create_app_from_env(credentials=CredentialStore())) as client:
+            path = "/api/v1/research/settings/credentials/finnhub"
+            self.assertEqual(self.overview(client)["marketMeta"]["status"], "unavailable")
+            upstream.assert_not_called()
+            client.put(path, json={"key": "test-finnhub-key"}).raise_for_status()
+            value = self.overview(client)
+            self.assertEqual(value["marketMeta"]["source"], "finnhub")
+            self.assertEqual(value["bars"][-1]["sessionDate"], EXPECTED.isoformat())
+            self.assertEqual(len(value["bars"]), 252)
+            self.assertEqual(value["indicators"][0]["sma50"], 200)
+            self.assertEqual(value["newsMeta"]["source"], "finnhub")
+            self.assertEqual([(item["id"], item["publisher"]) for item in value["news"]], [("finnhub:42", "Market Press")])
+            self.assertNotIn("test-finnhub-key", str(value))
+            self.assertIn("Finnhub", client.get("/api/v1/research/settings").json()["configured"])
+            self.assertEqual(self.overview(client, BTC)["news"], [])
+            client.delete(path).raise_for_status()
+            self.assertEqual(self.overview(client)["marketMeta"]["status"], "unavailable")
+        self.assertEqual(upstream.call_count, 2)
+
+    def test_finnhub_candles_and_news_fall_back_independently(self):
+        environ.update(RICHMAN_EQUITY_VENDORS="finnhub,yfinance", RICHMAN_NEWS_VENDORS="finnhub,yfinance")
+        self.credentials.set("finnhub", ApiCredential("test-finnhub-key"))
+        for candle_status, news_status, expected in ((403, 200, ("yfinance", "finnhub")), (200, 429, ("finnhub", "yfinance"))):
+            with self.subTest(candle_status=candle_status, news_status=news_status):
+                upstream = partial(self.finnhub, candle_status=candle_status, news_status=news_status)
+                with patch("backend.quote_vendors.httpx.get", side_effect=upstream), \
+                        TestClient(create_app_from_env(credentials=self.credentials)) as client:
+                    overview = self.overview(client)
+                    self.assertEqual((overview["marketMeta"]["source"], overview["newsMeta"]["source"]), expected)
+
+    def test_finnhub_latest_quote_uses_the_saved_key_even_without_candle_access(self):
+        environ.update(RICHMAN_EQUITY_VENDORS="finnhub", RICHMAN_NEWS_VENDORS="")
+        authorization = []
+
+        def upstream(url, *, params, headers, **options):
+            if url.endswith("/stock/candle"):
+                return self.finnhub(url, params=params, headers=headers, candle_status=403, **options)
+            self.assertEqual(url, "https://finnhub.io/api/v1/quote")
+            self.assertEqual(params, {"symbol": "AAPL"})
+            key = headers["X-Finnhub-Token"]
+            authorization.append(key)
+            price = 205 if key == "test-finnhub-key" else 206
+            return httpx.Response(200, json={"c": price, "pc": 200, "t": int(NOW.timestamp())}, request=httpx.Request("GET", url))
+
+        with patch("backend.quote_vendors.httpx.get", side_effect=upstream), \
+                TestClient(create_app_from_env(credentials=CredentialStore())) as client:
+            key_path = "/api/v1/research/settings/credentials/finnhub"
+            quote_path = f"/api/v1/instruments/{AAPL}/quote"
+            self.assertIsNone(client.get(quote_path).raise_for_status().json())
+            client.put(key_path, json={"key": "test-finnhub-key"}).raise_for_status()
+            self.assertEqual(self.overview(client)["bars"], [])
+            quote = client.get(quote_path).raise_for_status().json()
+            self.assertEqual((quote["source"], quote["price"], quote["asOf"]), ("finnhub", 205, "2026-11-27T19:00:00Z"))
+            self.assertAlmostEqual(quote["dayChangePct"], 2.5)
+            self.assertEqual(client.get(quote_path).raise_for_status().json(), quote)
+            self.assertIsNone(client.get(f"/api/v1/instruments/{BTC}/quote").raise_for_status().json())
+            client.put(key_path, json={"key": "replacement-finnhub-key"}).raise_for_status()
+            self.assertEqual(client.get(quote_path).raise_for_status().json()["price"], 206)
+            client.delete(key_path).raise_for_status()
+            self.assertIsNone(client.get(quote_path).raise_for_status().json())
+        self.assertEqual(authorization, ["test-finnhub-key", "replacement-finnhub-key"])
+
+    def test_finnhub_quote_cache_expires_and_unavailable_quotes_return_null(self):
+        environ.update(RICHMAN_EQUITY_VENDORS="finnhub", RICHMAN_NEWS_VENDORS="")
+        self.credentials.set("finnhub", ApiCredential("test-finnhub-key"))
+        url = "https://finnhub.io/api/v1/quote"
+        responses = [
+            httpx.Response(200, json={"c": 205, "pc": 0, "t": int(NOW.timestamp())}, request=httpx.Request("GET", url)),
+            httpx.Response(200, json={"c": 0, "pc": 0, "t": 0}, request=httpx.Request("GET", url)),
+            httpx.Response(429, request=httpx.Request("GET", url)),
+        ]
+        with (
+            patch("backend.quote_vendors.monotonic", return_value=0) as clock,
+            patch("backend.quote_vendors.httpx.get", side_effect=responses) as upstream,
+            TestClient(create_app_from_env(credentials=self.credentials)) as client,
+        ):
+            path = f"/api/v1/instruments/{AAPL}/quote"
+            quote = client.get(path).raise_for_status().json()
+            self.assertEqual(quote["price"], 205)
+            self.assertIsNone(quote["dayChangePct"])
+            clock.return_value = 29
+            self.assertEqual(client.get(path).raise_for_status().json(), quote)
+            self.assertEqual(upstream.call_count, 1)
+            clock.return_value = 30
+            self.assertIsNone(client.get(path).raise_for_status().json())
+            self.assertIsNone(client.get(path).raise_for_status().json())
+            clock.return_value = 60
+            self.assertIsNone(client.get(path).raise_for_status().json())
+            self.assertEqual(upstream.call_count, 3)
+
+
     def test_three_price_vendors_follow_config_order_through_rate_limits(self):
         environ["RICHMAN_EQUITY_VENDORS"] = " alpha_vantage, yfinance,alpha_vantage,alpaca "
         self.credentials.set("alpaca", ApiCredential("test-key", "test-secret"))
@@ -210,5 +332,5 @@ class MarketVendorTest(TestCase):
 
     def test_unknown_vendor_is_rejected_without_echoing_the_value(self):
         environ["RICHMAN_NEWS_VENDORS"] = "yfinance,secret-value"
-        with self.assertRaisesRegex(ValueError, r"^RICHMAN_NEWS_VENDORS accepts yfinance, alpha_vantage, aihot, massive$"):
+        with self.assertRaisesRegex(ValueError, r"^RICHMAN_NEWS_VENDORS accepts yfinance, alpha_vantage, finnhub, aihot, massive$"):
             create_app_from_env(credentials=self.credentials)

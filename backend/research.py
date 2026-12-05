@@ -178,6 +178,7 @@ class ResearchEngine:
         channels = {
             "Yahoo Finance": "yfinance" in market_vendors,
             "Alpha Vantage": "alpha_vantage" in market_vendors and "alpha_vantage" in credentials,
+            "Finnhub": "finnhub" in market_vendors and "finnhub" in credentials,
             "Alpaca": (not equity or "alpaca" in equity) and "alpaca" in credentials,
             "Massive": (not equity or not news or "massive" in market_vendors) and "massive" in credentials,
             "交易所现货": any(name in crypto for name in ("coinbase", "binance", "okx", "massive")),

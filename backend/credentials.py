@@ -7,7 +7,9 @@ from threading import Lock
 from typing import Literal
 
 
-CredentialProvider = Literal["alpaca", "massive", "alpha_vantage", "fred", "gdelt_cloud", "skewtape", "openai", "local_model"]
+CredentialProvider = Literal[
+    "alpaca", "massive", "alpha_vantage", "finnhub", "fred", "gdelt_cloud", "skewtape", "openai", "local_model",
+]
 
 
 @dataclass(frozen=True, repr=False)

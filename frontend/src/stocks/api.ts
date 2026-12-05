@@ -1,6 +1,11 @@
 import type { LoaderFunctionArgs } from 'react-router';
 import { instrumentsApiPath } from './contract';
-import type { Brief, Instrument, Overview } from './contract';
+import type { Brief, Instrument, LatestQuote, Overview } from './contract';
+
+export interface InstrumentDetail {
+  overview: Overview;
+  latestQuote: Promise<LatestQuote | null> | null;
+}
 
 async function fetchJson<T>(path: string, options: RequestInit): Promise<T> {
   const headers = new Headers(options.headers);
@@ -14,10 +19,13 @@ export function loadInstruments({ request }: LoaderFunctionArgs) {
   return fetchJson<Instrument[]>(instrumentsApiPath, { signal: request.signal });
 }
 
-export function loadOverview({ params, request }: LoaderFunctionArgs) {
+export async function loadOverview({ params, request }: LoaderFunctionArgs): Promise<InstrumentDetail> {
   if (!params.instrumentId) throw new Response(null, { status: 404 });
-  const instrumentId = encodeURIComponent(params.instrumentId);
-  return fetchJson<Overview>(`${instrumentsApiPath}/${instrumentId}/overview`, { signal: request.signal });
+  const path = `${instrumentsApiPath}/${encodeURIComponent(params.instrumentId)}`;
+  const latestQuote = params.instrumentId.startsWith('CRYPTO:') ? null
+    : fetchJson<LatestQuote | null>(`${path}/quote`, { signal: request.signal, cache: 'no-store' }).catch(() => null);
+  const overview = await fetchJson<Overview>(`${path}/overview`, { signal: request.signal });
+  return { overview, latestQuote };
 }
 
 export function generateBrief(instrumentId: string, snapshotId: string, signal: AbortSignal) {

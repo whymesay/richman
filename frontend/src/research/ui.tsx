@@ -19,7 +19,7 @@ export const natureLabel: Record<Nature, string> = { official: '官方公告', r
 export const thesisLabel: Record<ThesisStatus, string> = { watch: '跟踪中', supported: '暂获支持', challenged: '受到挑战', invalidated: '已失效' };
 export const sourceLabel: Record<string, string> = {
   demo: '本地样例', alpaca: 'Alpaca', massive: 'Massive', aihot: 'AIHOT', polymarket: 'Polymarket', coinbase: 'Coinbase',
-  yfinance: 'Yahoo Finance', alpha_vantage: 'Alpha Vantage',
+  yfinance: 'Yahoo Finance', alpha_vantage: 'Alpha Vantage', finnhub: 'Finnhub',
   binance: 'Binance', 'binance-futures': 'Binance 合约', okx: 'OKX', none: '未接入', fresh: '可用', stale: '已过期', empty: '暂无数据', unavailable: '暂不可用',
   calculation: '本地计算',
   'bls:cpi': 'BLS 官方 CPI 公告', 'kibot:SOXX': 'Kibot 访客 · SOXX', 'kibot:QQQ': 'Kibot 访客 · QQQ',

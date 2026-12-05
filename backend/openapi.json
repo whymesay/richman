@@ -83,6 +83,66 @@
         }
       }
     },
+    "/api/v1/instruments/{id}/quote": {
+      "get": {
+        "tags": [
+          "Research"
+        ],
+        "summary": "Get the latest equity quote",
+        "operationId": "get_quote_api_v1_instruments__id__quote_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LatestQuote"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Quote Api V1 Instruments  Id  Quote Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown instrument (instrument_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/instruments/{id}/brief": {
       "post": {
         "tags": [
@@ -1418,6 +1478,7 @@
                 "alpaca",
                 "massive",
                 "alpha_vantage",
+                "finnhub",
                 "fred",
                 "gdelt_cloud",
                 "skewtape",
@@ -1481,6 +1542,7 @@
                 "alpaca",
                 "massive",
                 "alpha_vantage",
+                "finnhub",
                 "fred",
                 "gdelt_cloud",
                 "skewtape",
@@ -4726,6 +4788,44 @@
           "demoStatistics"
         ],
         "title": "Lab"
+      },
+      "LatestQuote": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "price": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Price"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "dayChangePct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daychangepct",
+            "description": "Percent change from the previous close."
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "price",
+          "asOf",
+          "dayChangePct"
+        ],
+        "title": "LatestQuote"
       },
       "MacroPoint": {
         "properties": {
@@ -8782,6 +8882,7 @@
                 "alpaca",
                 "massive",
                 "alpha_vantage",
+                "finnhub",
                 "fred",
                 "gdelt_cloud",
                 "skewtape",

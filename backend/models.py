@@ -74,6 +74,15 @@ class SourceMeta(BaseModel):
     venue: str | None = None
 
 
+class LatestQuote(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    source: str
+    price: PositiveFloat
+    asOf: UtcDatetime
+    dayChangePct: float | None = Field(description="Percent change from the previous close.")
+
+
 class BarEvidence(BaseModel):
     id: str
     kind: Literal["bar"]

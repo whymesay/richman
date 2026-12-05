@@ -1,11 +1,12 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart } from 'lightweight-charts';
 import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
-import { FixtureBadge } from '../shared/display';
+import { Await } from 'react-router';
+import { FixtureBadge, UtcTime } from '../shared/display';
 import { chartRanges } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
-import type { DailyBar, DailyIndicators, Instrument, SourceMeta } from './contract';
+import type { DailyBar, DailyIndicators, Instrument, LatestQuote, SourceMeta } from './contract';
 import { SourceNote, barTarget, formatChange, formatPrice, formatVolume, indicatorTarget, isDemoSource, metricLabels } from './display';
 
 const venues: Record<string, string> = { XNAS: 'Nasdaq', XNYS: 'NYSE' };
@@ -297,10 +298,11 @@ function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
 
 type CitationReturn = { targetId: string; button: ReactNode } | null;
 
-export function StockQuote({ instrument, marketMeta, quoteCurrency, reading, values, citationReturn, action }: {
+export function StockQuote({ instrument, marketMeta, quoteCurrency, latestQuote, reading, values, citationReturn, action }: {
   instrument: Instrument;
   marketMeta: SourceMeta;
   quoteCurrency: string;
+  latestQuote: Promise<LatestQuote | null> | null;
   reading: DailyBar | undefined;
   values: DailyIndicators | undefined;
   citationReturn: CitationReturn;
@@ -331,6 +333,16 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, reading, val
         {action}
       </div>
       <div className="stock-snapshot">
+        <Suspense fallback={null}>
+          <Await resolve={latestQuote}>{(quote: LatestQuote | null) => quote && (
+            <p className="stock-latest-quote">
+              最新报价 <strong>{formatPrice(quote.price)} {quoteCurrency}</strong>
+              {quote.dayChangePct !== null && <> <span className={quote.dayChangePct > 0 ? 'change-up' : quote.dayChangePct < 0 ? 'change-down' : undefined}>
+                {formatChange(quote.dayChangePct)}</span></>}
+              {' · '}{quote.source === 'finnhub' ? 'Finnhub' : quote.source}{' · '}<UtcTime value={quote.asOf} />
+            </p>
+          )}</Await>
+        </Suspense>
         <SourceNote meta={marketMeta} />
         {reading && <p className="stock-reading-date">读数日期 <time dateTime={reading.sessionDate}>{reading.sessionDate}</time></p>}
       </div>

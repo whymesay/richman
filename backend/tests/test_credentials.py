@@ -29,7 +29,7 @@ class CredentialsTest(TestCase):
         return TestClient(create_app_from_env())
 
     def test_settings_persist_credentials_and_only_return_provider_ids(self):
-        providers = ("alpha_vantage", "alpaca", "fred", "gdelt_cloud", "local_model", "massive", "openai", "skewtape")
+        providers = ("alpha_vantage", "alpaca", "finnhub", "fred", "gdelt_cloud", "local_model", "massive", "openai", "skewtape")
         with self.client() as client:
             self.assertEqual(client.get(SETTINGS).json()["credentials"], [])
             for provider in providers:

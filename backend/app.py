@@ -21,7 +21,7 @@ from .demo import DemoUsEquityProvider, demo_brief
 from .market import IntradayPrice, MarketDataProvider, overview_for
 from .market_vendors import NewsVendors, equity_and_news_from_env
 from .massive_stocks import MassiveUsEquityProvider
-from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, Overview
+from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, LatestQuote, Overview
 from .notifications import brief_notifier_from_env, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
 from .research import ResearchEngine, research_database_path
@@ -114,6 +114,18 @@ def create_app(
     def get_overview(id: str) -> Overview:
         return current_overview(id)
 
+    @app.get(
+        "/api/v1/instruments/{id}/quote", tags=["Research"], summary="Get the latest equity quote",
+        responses={404: not_found},
+    )
+    def get_quote(id: str) -> LatestQuote | None:
+        entry = resolve_market().instruments.get(id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="instrument_not_found")
+        instrument, feed = entry
+        load = getattr(feed, "latest_quote", None)
+        return load(instrument) if load is not None else None
+
     @app.post(
         "/api/v1/instruments/{id}/brief", tags=["Research"], summary="Generate a brief with verified citations",
         responses={
@@ -183,15 +195,16 @@ def create_app_from_env(*, credentials: CredentialStore | None = None) -> FastAP
     credential_store = credentials if credentials is not None else CredentialStore(path)
 
     @lru_cache(maxsize=1)
-    def configure_market(alpaca: ApiCredential, massive_key: str, alpha_key: str) -> _InstrumentProviders:
+    def configure_market(alpaca: ApiCredential, massive_key: str, alpha_key: str, finnhub_key: str) -> _InstrumentProviders:
         provider, news = equity_and_news_from_env(
             alpaca_key_id=alpaca.key, alpaca_secret_key=alpaca.secret, massive_key=massive_key, alpha_key=alpha_key,
+            finnhub_key=finnhub_key,
         )
         return _InstrumentProviders(provider, CryptoMarketProvider.from_env(massive_key=massive_key, alpha_key=alpha_key), news)
 
     def market_services() -> _InstrumentProviders:
         return configure_market(credential_store.get("alpaca"), credential_store.get("massive").key,
-                                credential_store.get("alpha_vantage").key)
+                                credential_store.get("alpha_vantage").key, credential_store.get("finnhub").key)
 
     return create_app(
         credentials=credential_store,

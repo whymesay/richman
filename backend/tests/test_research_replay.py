@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from backend.alpaca_stocks import AlpacaUsEquityProvider
 from backend.app import create_app
 from backend.models import SourceMeta
-from backend.research_materials import EarningsOutlook, ResearchMaterial
+from backend.research_materials import EarningsOutlook, MaterialExcerpt, ResearchMaterial
 from backend.research_mcp import price_replay
 from backend.research_sources import MacroPoint, ResearchSources, SourceBatch, SourceDocument, _series
 from backend.research_store import ResearchStore
@@ -43,6 +43,8 @@ class ResearchReplayTest(TestCase):
         provider = AlpacaUsEquityProvider("sample-key", "sample-secret", clock=lambda: self.now)
 
         def upstream(method, url, *, fields, **kwargs):
+            if self.prices is None:
+                return Mock(status=503)
             bars = [{"t": f"{day.isoformat()}T05:00:00Z", "o": close, "c": close, "l": close, "h": close, "v": 100}
                     for day, close in sorted(self.prices.items()) if day <= self.now.date()]
             return Mock(status=200, json=lambda: {"bars": {fields["symbols"]: bars}, "next_page_token": None})
@@ -153,6 +155,38 @@ class ResearchReplayTest(TestCase):
             self.assertEqual((updated["entryClose"], updated["endClose"]), (150, 180))
             self.assertAlmostEqual(updated["returnRatio"], 0.2)
             self.assertIn("收益使用当前可用的日线", revised["limitations"][1])
+
+    def test_failed_cold_collection_keeps_last_valid_prices_for_valuation_and_replay(self):
+        params = {"instrument": QQQ, "lookback": 2, "horizon": 1}
+        with TestClient(self.app) as client:
+            self.collect(client, 7)
+            client.put(f"{ROOT}/portfolio/positions", json={"instrumentId": QQQ, "quantity": 2}).raise_for_status()
+            original = client.get(f"{ROOT}/lab/backtest", params=params).raise_for_status().json()
+            self.assertTrue(original["samples"])
+
+        prices = self.prices
+        self.prices = None
+        with TestClient(self.make_app(QQQ)) as client:
+            self.collect(client, 8)
+            report = client.get(f"{ROOT}/overview").raise_for_status().json()
+            self.assertTrue(any(source["source"] == "alpaca" and source["status"] == "unavailable" for source in report["sources"]))
+            portfolio = client.get(f"{ROOT}/portfolio").raise_for_status().json()
+            position, = portfolio["analysis"]["positions"]
+            self.assertEqual((position["status"], position["priceDate"], position["marketValue"]), ("stale", "2026-12-07", 280))
+            replay = client.get(f"{ROOT}/lab/backtest", params=params).raise_for_status().json()
+            self.assertEqual(replay["samples"], original["samples"])
+            self.assertIn("日线截至 2026-12-07", replay["limitations"][0])
+
+            self.prices = prices
+            self.collect(client, 9)
+            portfolio = client.get(f"{ROOT}/portfolio").raise_for_status().json()
+            self.assertEqual(portfolio["analysis"]["positions"][0]["priceDate"], "2026-12-08")
+            workspace = client.post(f"{ROOT}/workspace", json={
+                "question": "截至 2026-12-08，QQQ 连续两天同向后，接下来一个交易日的价格表现",
+            }).raise_for_status().json()
+            finding, = workspace["tools"]
+            self.assertEqual(finding["sampleCount"], original["sampleCount"])
+            self.assertIn("日线截至 2026-12-07", finding["text"])
 
     def test_price_replay_uses_archive_before_entry_in_api_workspace_and_mcp(self):
         self.prices[date(2026, 11, 30)] = 90
@@ -294,6 +328,41 @@ class ResearchReplayTest(TestCase):
                         sample, = replay["samples"]
                         self.assertEqual((sample["title"], sample["availableAt"], sample["entryDate"], sample["endDate"]),
                                          (title, "2026-12-02T16:00:00Z", "2026-12-03", "2026-12-04"))
+
+    def test_news_topic_replay_uses_first_matching_version_even_after_revision(self):
+        first = SourceDocument(id="update", title="MU 运营更新", publisher="Issuer fixture",
+                               url="https://disclosures.example/update", publishedAt=self.now.replace(hour=14),
+                               kind="official", source="rss:fixture", instruments=[MU])
+        follow_up = SourceDocument.model_validate({
+            **first.model_dump(), "id": "follow-up", "url": "https://disclosures.example/follow-up",
+            "publishedAt": first.publishedAt + timedelta(days=1),
+            "material": ResearchMaterial(excerpts=[MaterialExcerpt(label="业务", text="HBM demand increased.")]),
+        })
+        revision = follow_up.model_copy(update={"material": ResearchMaterial(excerpts=[
+            MaterialExcerpt(label="业务", text="Service demand increased.", url="https://disclosures.example/follow-up"),
+        ])})
+        documents = {2: [first], 3: [follow_up], 8: [revision]}
+        app = self.make_app(MU)
+        app.state.research.sources = Mock(collect=lambda now: SourceBatch(documents=documents.get(now.day, [])))
+        path = f"{ROOT}/lab/event-study"
+        params = {"instrument": MU, "q": "存储", "horizon": 1}
+        with TestClient(app) as client:
+            self.collect(client, 2, 16)
+            self.assertEqual(client.get(path, params=params).raise_for_status().json()["candidateCount"], 0)
+            self.collect(client, 3, 16)
+            self.collect(client, 7)
+            replay = client.get(path, params=params).raise_for_status().json()
+            sample, = replay["samples"]
+            self.assertEqual((sample["availableAt"], sample["entryDate"], sample["endDate"]),
+                             ("2026-12-03T16:00:00Z", "2026-12-04", "2026-12-07"))
+            evidence = client.get(f"{ROOT}/evidence/{sample['evidenceId']}").raise_for_status().json()
+            self.assertEqual(evidence["url"], str(follow_up.url))
+            self.assertEqual(client.get(path, params={**params, "end": "2026-12-02"}).json()["candidateCount"], 0)
+
+            self.collect(client, 8)
+            event, = client.get(f"{ROOT}/events").raise_for_status().json()
+            self.assertNotIn("存储", event["topics"])
+            self.assertEqual(client.get(path, params=params).raise_for_status().json()["samples"], [sample])
 
     def test_news_replay_keeps_the_calendar_window_when_entry_bars_are_missing(self):
         self.now = datetime(2024, 1, 8, 13, tzinfo=UTC)

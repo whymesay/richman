@@ -1,11 +1,12 @@
 import asyncio
 import json
 from base64 import b64encode
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from yfinance.pricing_pb2 import PricingData
 
 from backend.app import create_app_from_env
 from backend.credentials import ApiCredential, CredentialStore
+from backend.market_live import EquityQuotes, _equity_timeout
 
 
 AAPL = "/api/v1/live/instruments/XNAS:AAPL"
@@ -145,3 +147,71 @@ class LiveMarketTest(TestCase):
                         socket.receive_json()
                 self.assertEqual(error.exception.code, 1008)
         self.assertFalse(self.connections)
+
+
+class EquitySilenceTest(IsolatedAsyncioTestCase):
+    def test_shortened_session_and_holiday_wait_for_next_session(self):
+        silence = timedelta(seconds=90)
+        with patch("backend.market_live.EQUITY_QUOTE_SILENCE", silence):
+            for now, next_open in ((datetime(2026, 11, 26, 15, tzinfo=UTC), datetime(2026, 11, 27, 14, 30, tzinfo=UTC)),
+                                   (datetime(2026, 11, 27, 17, 59, tzinfo=UTC), datetime(2026, 11, 30, 14, 30, tzinfo=UTC)),
+                                   (datetime(2026, 11, 27, 18, 1, tzinfo=UTC), datetime(2026, 11, 30, 14, 30, tzinfo=UTC))):
+                with self.subTest(now=now):
+                    self.assertEqual(now + timedelta(seconds=_equity_timeout(now, now)), next_open + silence)
+
+    async def test_silent_equity_falls_back_without_switching_other_symbols(self):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        market_open = datetime(2026, 12, 1, 14, 31, tzinfo=UTC)
+
+        def clock():
+            return market_open + timedelta(seconds=loop.time() - started)
+
+        aapl_trade = {"T": "t", "S": "AAPL", "p": 204, "t": market_open.isoformat()}
+        ibm_trade = {"T": "t", "S": "IBM", "p": 230, "t": market_open.isoformat()}
+        alpaca = Upstream([{"T": "success", "msg": "authenticated"}], [aapl_trade, ibm_trade])
+        fallback_stamp = int((market_open + timedelta(seconds=1)).timestamp() * 1000)
+        finnhub = Upstream({"type": "trade", "data": [{"s": "AAPL", "p": 205, "t": fallback_stamp}]})
+        connections = []
+
+        @asynccontextmanager
+        async def connect(url, **kwargs):
+            host = urlsplit(url).hostname
+            connections.append(host)
+            stream = {"stream.data.alpaca.markets": alpaca, "ws.finnhub.io": finnhub}[host]
+            try:
+                yield stream
+            finally:
+                stream.closed = True
+
+        async def keep_ibm_active():
+            while True:
+                correction = {**aapl_trade, "p": 203}
+                await alpaca.frames.put([{"T": "ping"}, aapl_trade, correction, {**ibm_trade, "t": clock().isoformat()}])
+                await asyncio.sleep(0.02)
+
+        credentials = CredentialStore()
+        credentials.set("alpaca", ApiCredential("fixture-id", "fixture-secret"))
+        credentials.set("finnhub", ApiCredential("fixture-key"))
+        feed = EquityQuotes(("AAPL", "IBM"), credentials, clock=clock)
+        with (patch.dict(environ, {"RICHMAN_EQUITY_VENDORS": "alpaca,finnhub"}, clear=True),
+              patch("backend.market_live.connect", connect),
+              patch("backend.market_live.EQUITY_QUOTE_SILENCE", timedelta(milliseconds=250))):
+            async with aclosing(feed.updates("AAPL")) as aapl, aclosing(feed.updates("IBM")) as ibm, asyncio.timeout(3):
+                original_aapl, original_ibm = await asyncio.gather(anext(aapl), anext(ibm))
+                self.assertEqual((original_aapl.price, original_ibm.price), (204, 230))
+                publisher = asyncio.create_task(keep_ibm_active())
+                try:
+                    async for quote in aapl:
+                        if quote.source == "finnhub":
+                            self.assertEqual(quote.price, 205)
+                            break
+                    self.assertFalse(alpaca.closed)
+                    next_ibm = await anext(ibm)
+                    self.assertEqual(next_ibm.source, "alpaca_iex")
+                    self.assertGreater(next_ibm.asOf, original_ibm.asOf)
+                    self.assertEqual(connections, ["stream.data.alpaca.markets", "ws.finnhub.io"])
+                finally:
+                    publisher.cancel()
+                    await asyncio.gather(publisher, return_exceptions=True)
+            self.assertTrue(alpaca.closed and finnhub.closed)

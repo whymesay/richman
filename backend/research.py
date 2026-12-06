@@ -42,7 +42,7 @@ from .research_models import (
 from .research_numbers import market_numeric_claims
 from .research_query import InvalidWorkspaceDateRange, correlation_findings, plan_workspace, research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch, _FRED_TIMEZONE
-from .research_store import ProbabilityObservation, ProbabilityWindow, ResearchConflict, ResearchStore
+from .research_store import ProbabilityObservation, ProbabilityWindow, ResearchConflict, ResearchStore, calendar_revision
 from .vendor_config import demo_data_enabled, vendor_order
 
 
@@ -207,6 +207,7 @@ class ResearchEngine:
                               notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
                               credentials=credentials,
                               calendarSubscriptions=calendars,
+                              calendarSubscriptionsRevision=calendar_revision(calendars),
                               instruments=[asset for asset in watched if asset in self.instruments],
                               unknownInstruments=[asset for asset in watched if asset not in self.instruments],
                               conditionId=self.condition, statuses=latest.sources if latest else [],

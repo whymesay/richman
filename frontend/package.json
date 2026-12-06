@@ -10,7 +10,8 @@
     "dev": "vite --host 127.0.0.1 --strictPort",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
-    "preview": "vite preview --host 127.0.0.1 --strictPort"
+    "preview": "vite preview --host 127.0.0.1 --strictPort",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "lightweight-charts": "^5.3.0",
@@ -19,6 +20,7 @@
     "react-router": "^7.18.7"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@types/node": "^22.0.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

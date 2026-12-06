@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
@@ -30,12 +30,13 @@ from .research_metrics import (
     prediction_close_at, prediction_window, summarize_predictions,
 )
 from .research_models import (
-    Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, MarkStatus, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit,
-    Nature, PlanInput, ReportClaimRef, ReportSummary, ResearchPeriod, ResearchQuery, ResearchReport, RunRecord, RunRequest,
-    SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
+    CalendarSubscriptionsEdit, Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, MarkStatus, ModelDiagnostic,
+    Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput, ReportClaimRef, ReportSummary, ResearchPeriod, ResearchQuery,
+    ResearchReport, RunRecord, RunRequest, SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit,
+    WatchlistEntry, WorkspaceResult,
 )
 from .research_query import InvalidWorkspaceDateRange
-from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, CalendarSubscription, FundamentalFact, MacroSeries
+from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ArchiveFilters, ArchivePage, ResearchConflict
 
 
@@ -378,14 +379,16 @@ def settings(engine: Engine) -> SourceSettings:
 
 
 @router.put("/settings/calendars", status_code=204, responses={
-    409: {"model": ApiError, "description": "Duplicate subscription (calendar_subscription_duplicate)."},
+    409: {"model": ApiError, "description": "Duplicate subscription (calendar_subscription_duplicate) or stale revision (calendar_subscriptions_changed)."},
     503: {"model": ApiError, "description": "Calendar storage unavailable (calendar_storage_unavailable)."},
 })
-def save_calendar_subscriptions(subscriptions: Annotated[list[CalendarSubscription], Body(max_length=4)], engine: Engine) -> None:
-    if len({subscription.source for subscription in subscriptions}) != len(subscriptions):
+def save_calendar_subscriptions(edit: CalendarSubscriptionsEdit, engine: Engine) -> None:
+    if len({subscription.source for subscription in edit.subscriptions}) != len(edit.subscriptions):
         raise HTTPException(409, "calendar_subscription_duplicate")
     try:
-        engine.store.save_calendar_subscriptions(subscriptions)
+        engine.store.save_calendar_subscriptions(edit.subscriptions, edit.revision)
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
     except (OSError, sqlite3.Error):
         raise HTTPException(503, "calendar_storage_unavailable") from None
 
@@ -680,12 +683,13 @@ def import_positions(request: PortfolioCSV, engine: Engine) -> list[PortfolioPos
         for row in reader:
             if None in row or len(rows) >= 100:
                 raise ValueError
-            position = PortfolioPosition(
-                instrumentId=(row.get("instrumentId") or "").strip(), quantity=float(row.get("quantity") or 0),
-                entryPrice=float(row["entryPrice"]) if row.get("entryPrice") else None,
-                sector=(row.get("sector") or "未分类").strip(), leverage=float(row.get("leverage") or 1),
-                thesisId=(row.get("thesisId") or "").strip() or None,
-            )
+            values = {"instrumentId": (row.get("instrumentId") or "").strip(), "quantity": float(row.get("quantity") or 0)}
+            for name, convert, default in (("entryPrice", float, None), ("sector", str, "未分类"),
+                                           ("leverage", float, 1), ("thesisId", str, None)):
+                if (cell := row.get(name)) is not None:
+                    value = cell.strip()
+                    values[name] = convert(value) if value else default
+            position = PortfolioPosition.model_validate(values)
             if position.instrumentId in seen:
                 raise ValueError
             _check_position(position, engine)
@@ -695,8 +699,7 @@ def import_positions(request: PortfolioCSV, engine: Engine) -> list[PortfolioPos
         raise HTTPException(422, f"portfolio_csv_row:{reader.line_num}") from None
     if not rows:
         raise HTTPException(422, "portfolio_csv_empty")
-    engine.store.save_positions(rows)
-    return rows
+    return engine.store.save_positions(rows, preserve_missing=True)
 
 
 @router.delete("/portfolio/positions/{instrument}", status_code=204)

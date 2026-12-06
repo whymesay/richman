@@ -1472,12 +1472,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "items": {
-                  "$ref": "#/components/schemas/CalendarSubscription"
-                },
-                "type": "array",
-                "maxItems": 4,
-                "title": "Subscriptions"
+                "$ref": "#/components/schemas/CalendarSubscriptionsEdit"
               }
             }
           },
@@ -1488,7 +1483,7 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "Duplicate subscription (calendar_subscription_duplicate).",
+            "description": "Duplicate subscription (calendar_subscription_duplicate) or stale revision (calendar_subscriptions_changed).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2789,6 +2784,30 @@
         ],
         "title": "BriefRequest"
       },
+      "CalculationSample": {
+        "properties": {
+          "sessionDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Sessiondate"
+          },
+          "leftReturn": {
+            "type": "number",
+            "title": "Leftreturn"
+          },
+          "rightReturn": {
+            "type": "number",
+            "title": "Rightreturn"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sessionDate",
+          "leftReturn",
+          "rightReturn"
+        ],
+        "title": "CalculationSample"
+      },
       "CalculationTrace": {
         "properties": {
           "formula": {
@@ -2870,6 +2889,21 @@
           "alignment": {
             "type": "string",
             "title": "Alignment"
+          },
+          "pairedReturns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CalculationSample"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Close-to-close return ratios in evidence instrument order. Null for older archives.",
+            "title": "Pairedreturns"
           }
         },
         "type": "object",
@@ -2972,6 +3006,30 @@
           "name"
         ],
         "title": "CalendarSubscription"
+      },
+      "CalendarSubscriptionsEdit": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
+          },
+          "subscriptions": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSubscription"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Subscriptions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "subscriptions"
+        ],
+        "title": "CalendarSubscriptionsEdit"
       },
       "CalibrationBucket": {
         "properties": {
@@ -8992,6 +9050,10 @@
             "type": "array",
             "title": "Calendarsubscriptions"
           },
+          "calendarSubscriptionsRevision": {
+            "type": "string",
+            "title": "Calendarsubscriptionsrevision"
+          },
           "instruments": {
             "items": {
               "type": "string"
@@ -9040,6 +9102,7 @@
           "configured",
           "credentials",
           "calendarSubscriptions",
+          "calendarSubscriptionsRevision",
           "instruments",
           "unknownInstruments",
           "conditionId",

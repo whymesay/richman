@@ -10,7 +10,9 @@ from .market import NEW_YORK
 from .models import Instrument
 from .research_analysis import BENCHMARK_ID, COMPANY_ALIASES, MACRO_NAMES, assets_for, key, news_available_at
 from .research_metrics import analyze_portfolio, earnings_windows, event_study, session_returns, summarize_predictions
-from .research_models import CalculationTrace, CalculationWindow, EvidenceItem, ResearchReport, ToolFinding, WorkspacePlan
+from .research_models import (
+    CalculationSample, CalculationTrace, CalculationWindow, EvidenceItem, ResearchReport, ToolFinding, WorkspacePlan,
+)
 from .research_numbers import numeric_claim
 from .research_sources import GDELT_FILINGS_SOURCE, FundamentalFact
 from .research_store import ResearchStore
@@ -393,22 +395,25 @@ def correlation_findings(
     for offset in range(2 if plan.comparePrevious else 1):
         last = end - timedelta(days=offset * days)
         start = last - timedelta(days=days - 1)
-        dates = sorted(day for day in common if start <= day <= last)
-        counts.append(len(dates))
+        samples = [CalculationSample(sessionDate=day, leftReturn=left_returns[day], rightReturn=right_returns[day])
+                   for day in sorted(day for day in common if start <= day <= last)]
+        count = len(samples)
+        counts.append(count)
         value = None
-        if len(dates) >= 5:
-            xs, ys = [left_returns[day] for day in dates], [right_returns[day] for day in dates]
+        if count >= 5:
+            xs, ys = [row.leftReturn for row in samples], [row.rightReturn for row in samples]
             if len(set(xs)) > 1 and len(set(ys)) > 1:
                 value = correlation(xs, ys)
-        window = CalculationWindow(startDate=start, endDate=last, sampleCount=len(dates), sources=sources,
-                                   firstSampleDate=dates[0] if dates else None, lastSampleDate=dates[-1] if dates else None,
-                                   alignment=_CORRELATION_ALIGNMENT)
+        window = CalculationWindow(startDate=start, endDate=last, sampleCount=count, sources=sources,
+                                   firstSampleDate=samples[0].sessionDate if samples else None,
+                                   lastSampleDate=samples[-1].sessionDate if samples else None,
+                                   alignment=_CORRELATION_ALIGNMENT, pairedReturns=samples)
         result = (f"相关系数 {value:.2f}" if value is not None else
                   "日收益样本不足或缺少有效变化" if comparable else "缺少同为样例或同为实际的两项行情")
-        description = f"{start} 至 {last}，{len(dates)} 个共同日期，{result}。"
+        description = f'{start} 至 {last}，{count} 个共同日期，{result}。'
         descriptions.append(description)
         evidence.append(EvidenceItem(
-            id=key("daily_return_correlation", *plan.instruments, start, last, *(s.snapshotId for s in snapshots.values())),
+            id=key('daily_return_correlation:v2', *plan.instruments, start, last, *(s.snapshotId for s in snapshots.values())),
             kind="calculation", title=f"{title} · 日收益相关性", source="calculation", observedAt=now,
             eventDate=last, instruments=plan.instruments, value=value, detail=description,
             calculation=CalculationTrace(formula=formula, inputEvidenceIds=[], window=window),

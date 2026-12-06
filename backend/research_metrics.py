@@ -619,6 +619,12 @@ def _replay_metrics(samples: list[BacktestSample]) -> ReplayMetrics:
                                                           for row in samples))
 
 
+def _stale_replay_note(overview: Overview) -> str:
+    if overview.marketMeta.status == "stale" and overview.bars:
+        return f"行情已过期，日线截至 {overview.bars[-1].sessionDate}。"
+    return ""
+
+
 @validate_call
 def backtest_direction(
     overview: Overview, horizon: _Horizon, lookback: _Lookback, *, archives: Iterable[tuple[datetime, Overview]] = (),
@@ -672,7 +678,7 @@ def backtest_direction(
         instrumentId=overview.instrument.id, source=overview.marketMeta.source, horizon=horizon, lookback=lookback,
         rule=f"连续 {lookback} 个收盘涨幅为正则看涨，为负则看跌。下一交易日收盘入场，第 {horizon} 个后续交易日收盘离场。",
         limitations=[
-            signal_basis,
+            signal_basis + _stale_replay_note(overview),
             "日线缺口使窗口失效。收益使用当前可用的日线，可能经过复权或修订。",
             "持有窗口可能重叠。方向收益为看涨的标的收益或看跌的标的收益取反，未计费用、股息和实际成交约束。",
             "这些样本是历史规则信号，独立于已发布预测的统计。",
@@ -716,13 +722,14 @@ def event_study(
             continue
         samples.append(EventStudySample(title=title, evidenceId=evidence_id, availableAt=available, entryDate=entry,
                                         endDate=end, returnRatio=_return_ratio(closes[entry], closes[end])))
+    timing = ("宏观样本使用本地报告首次捕获的宏观观测更新，再从首个完整交易日收盘开始观察。" if macro else
+              "新闻样本按匹配证据的原始发布时间与本地采集时间中的较晚者计时，再从首个完整交易日收盘开始观察。")
     return EventStudy(instrumentId=overview.instrument.id, source=overview.marketMeta.source, horizon=horizon,
                       candidateCount=len(samples) + len(exclusions), sampleCount=len(samples),
                       meanReturnRatio=_mean(sample.returnRatio for sample in samples),
                       samples=sorted(samples, key=lambda item: item.availableAt, reverse=True),
                       exclusions=sorted(exclusions, key=lambda item: item.availableAt, reverse=True), limitations=[
-                          "宏观样本使用本地报告首次捕获的宏观观测更新，再从首个完整交易日收盘开始观察。"
-                          if macro else "新闻样本使用原始发布时间和本地实际采集时间中的较晚者，再从首个完整交易日收盘开始观察。",
+                          timing + _stale_replay_note(overview),
                           "使用可获得且连续的历史日线。事件窗口可能重叠，缺少完整样本时不报告平均值。",
                       ])
 

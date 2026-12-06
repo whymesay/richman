@@ -30,6 +30,12 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class CalculationSample(BaseModel):
+    sessionDate: Date
+    leftReturn: FiniteFloat
+    rightReturn: FiniteFloat
+
+
 class CalculationWindow(BaseModel):
     startDate: Date
     endDate: Date
@@ -38,6 +44,9 @@ class CalculationWindow(BaseModel):
     sampleCount: int
     sources: dict[str, str]
     alignment: str
+    pairedReturns: list[CalculationSample] | None = Field(
+        default=None, description='Close-to-close return ratios in evidence instrument order. Null for older archives.',
+    )
 
 
 class CalculationTrace(BaseModel):
@@ -404,6 +413,11 @@ class StoredRun(RunRecord):
     scheduled: bool = False
 
 
+class CalendarSubscriptionsEdit(Input):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    subscriptions: list[CalendarSubscription] = Field(max_length=4)
+
+
 class SourceSettings(BaseModel):
     automatic: bool
     localModel: str | None
@@ -412,6 +426,7 @@ class SourceSettings(BaseModel):
     configured: list[str]
     credentials: list[CredentialProvider]
     calendarSubscriptions: list[CalendarSubscription]
+    calendarSubscriptionsRevision: str
     instruments: list[str]
     unknownInstruments: list[str]
     conditionId: str | None

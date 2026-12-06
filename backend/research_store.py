@@ -15,7 +15,7 @@ from pydantic import BaseModel, TypeAdapter
 from .models import Instrument, Overview
 from .research_analysis import (
     EVENT_WINDOW, ROLLING_PROBABILITY_SAMPLE_INTERVAL, assets_for, event_evidence_versions, filing_archive,
-    macro_evidence, news_available_at, with_event_analysis,
+    key, macro_evidence, news_available_at, news_matches, with_event_analysis,
 )
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
@@ -184,6 +184,14 @@ def _row(row: sqlite3.Row | None, model: type[Model]) -> Model | None:
 
 def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
     return [model.model_validate_json(row[0]) for row in cursor]
+
+
+def _calendar_subscriptions(db: sqlite3.Connection) -> list[CalendarSubscription]:
+    return _rows(db.execute("SELECT data FROM research_calendar_subscription ORDER BY position"), CalendarSubscription)
+
+
+def calendar_revision(subscriptions: Collection[CalendarSubscription]) -> str:
+    return key(*(subscription.model_dump_json() for subscription in subscriptions))
 
 
 def _latest_report_row(
@@ -398,10 +406,13 @@ class ResearchStore:
 
     def calendar_subscriptions(self) -> list[CalendarSubscription]:
         with self.connect() as db:
-            return _rows(db.execute("SELECT data FROM research_calendar_subscription ORDER BY position"), CalendarSubscription)
+            return _calendar_subscriptions(db)
 
-    def save_calendar_subscriptions(self, subscriptions: Collection[CalendarSubscription]) -> None:
+    def save_calendar_subscriptions(self, subscriptions: Collection[CalendarSubscription], revision: str) -> None:
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if calendar_revision(_calendar_subscriptions(db)) != revision:
+                raise ResearchConflict("calendar_subscriptions_changed")
             db.execute("DELETE FROM research_calendar_subscription")
             db.executemany("INSERT INTO research_calendar_subscription VALUES (?, ?)",
                            ((index, subscription.model_dump_json()) for index, subscription in enumerate(subscriptions)))
@@ -634,10 +645,26 @@ class ResearchStore:
     def snapshot(self, instrument_id: str, *, before: datetime | None = None) -> Overview | None:
         cutoff = _iso(before) if before else None
         with self.connect() as db:
-            return _row(db.execute("""
+            db.execute("BEGIN")
+            query = """
                 SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
-                WHERE instrument_id = ? AND (? IS NULL OR r.observed < ?) ORDER BY observed DESC LIMIT 1
-            """, (instrument_id, cutoff, cutoff)).fetchone(), Overview)
+                WHERE r.instrument_id = ? AND (? IS NULL OR r.observed < ?)
+            """
+            order = " ORDER BY r.observed DESC, r.rowid DESC LIMIT 1"
+            params = (instrument_id, cutoff, cutoff)
+            latest = _row(db.execute(query + order, params).fetchone(), Overview)
+            if latest is None or (latest.bars and latest.marketMeta.through is not None
+                                  and latest.marketMeta.status in ("fresh", "stale")):
+                return latest
+            previous = _row(db.execute(query + """
+                AND (json_extract(s.data, '$.marketMeta.source') = 'demo') = ?
+                AND json_extract(s.data, '$.marketMeta.status') IN ('fresh', 'stale')
+                AND json_extract(s.data, '$.marketMeta.through') IS NOT NULL
+                AND json_array_length(s.data, '$.bars') > 0
+            """ + order, (*params, latest.marketMeta.source == "demo")).fetchone(), Overview)
+        if previous is None:
+            return latest
+        return previous.model_copy(update={"marketMeta": previous.marketMeta.model_copy(update={"status": "stale"})})
 
     def price_replay(self, snapshot: Overview, horizon: int, lookback: int, *, before: datetime | None = None) -> BacktestResult:
         cutoff = _iso(before) if before else None
@@ -803,16 +830,27 @@ class ResearchStore:
             db.create_function("casefold", 1, str.casefold, deterministic=True)
             db.create_function("mentions_asset", 1, lambda title: bool(assets_for(title, names)), deterministic=True)
             rows = db.execute("""
-                SELECT event.id, member.value FROM financial_event AS event CROSS JOIN json_each(event.data, '$.evidence') AS member
-                WHERE (json_extract(member.value, '$.source') = 'demo') = ?
-                  AND (EXISTS (SELECT 1 FROM json_each(member.value, '$.instruments') WHERE value = ?)
+                WITH versions(id, data) AS (
+                    SELECT id, data FROM financial_event
+                    UNION ALL
+                    SELECT json_extract(event.value, '$.id'), event.value
+                    FROM research_report AS report CROSS JOIN json_each(report.data, '$.events') AS event
+                    WHERE :search <> ''
+                )
+                SELECT DISTINCT event.id, member.value
+                FROM versions AS event CROSS JOIN json_each(event.data, '$.evidence') AS member
+                WHERE (json_extract(member.value, '$.source') = 'demo') = :demo
+                  AND (EXISTS (SELECT 1 FROM json_each(member.value, '$.instruments') WHERE value = :instrument)
                        OR (coalesce(json_array_length(member.value, '$.instruments'), 0) = 0
                            AND mentions_asset(json_extract(member.value, '$.title'))))
-                  AND (? = '' OR instr(casefold(json_extract(member.value, '$.title')), ?) > 0
-                       OR EXISTS (SELECT 1 FROM json_each(event.data, '$.topics') WHERE instr(casefold(value), ?) > 0))
-            """, (demo, instrument.id, search, search, search))
+                  AND (:search = '' OR instr(casefold(json_extract(member.value, '$.title')), :search) > 0
+                       OR EXISTS (SELECT 1 FROM json_each(event.data, '$.topics') WHERE instr(casefold(value), :search) > 0))
+            """, {"demo": demo, "instrument": instrument.id, "search": search})
             for event_id, data in rows:
                 item = EvidenceItem.model_validate_json(data)
+                # A later member can introduce a topic to the event without changing earlier evidence.
+                if search and not news_matches(item, search):
+                    continue
                 published = news_available_at(item)
                 if published is None or item.observedAt is None:
                     continue
@@ -956,11 +994,21 @@ class ResearchStore:
         with self.connect() as db:
             return _rows(db.execute("SELECT data FROM portfolio_position ORDER BY instrument_id"), PortfolioPosition)
 
-    def save_positions(self, positions: list[PortfolioPosition]) -> None:
+    def save_positions(self, positions: list[PortfolioPosition], *, preserve_missing: bool = False) -> list[PortfolioPosition]:
         with self.connect() as db:
+            if preserve_missing:
+                db.execute("BEGIN IMMEDIATE")
+                placeholders = ",".join("?" for _ in positions)
+                existing = {position.instrumentId: position for position in _rows(db.execute(
+                    f"SELECT data FROM portfolio_position WHERE instrument_id IN ({placeholders})",
+                    tuple(position.instrumentId for position in positions),
+                ), PortfolioPosition)}
+                positions = [old.model_copy(update=position.model_dump(exclude_unset=True))
+                             if (old := existing.get(position.instrumentId)) is not None else position for position in positions]
             db.executemany("""
                 INSERT INTO portfolio_position VALUES (?, ?) ON CONFLICT(instrument_id) DO UPDATE SET data = excluded.data
             """, [(position.instrumentId, position.model_dump_json()) for position in positions])
+        return positions
 
     def remove_position(self, instrument_id: str) -> bool:
         with self.connect() as db:

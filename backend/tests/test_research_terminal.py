@@ -1,9 +1,12 @@
 import json
 import sqlite3
 from contextlib import closing, contextmanager
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
+from statistics import correlation
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
@@ -69,10 +72,15 @@ class ResearchTerminalTest(TestCase):
             "RICHMAN_RESEARCH_CALENDARS": '[{"name":"Legacy","url":"https://example.com/legacy.ics"}]',
         }))
         with TestClient(self.make_app()) as client:
-            self.assertEqual(client.put(path, json=[subscription]).status_code, 204)
-            self.assertEqual(client.put(path, json=[subscription] * 2).status_code, 409)
+            revision = client.get(f"{ROOT}/settings").json()["calendarSubscriptionsRevision"]
+            self.assertEqual(client.put(path, json={"revision": revision, "subscriptions": [subscription]}).status_code, 204)
+            stale = client.put(path, json={"revision": revision, "subscriptions": [{**subscription, "name": "Other"}]})
+            self.assertEqual((stale.status_code, stale.json()), (409, {"detail": "calendar_subscriptions_changed"}))
+            revision = client.get(f"{ROOT}/settings").json()["calendarSubscriptionsRevision"]
+            duplicate = client.put(path, json={"revision": revision, "subscriptions": [subscription] * 2})
+            self.assertEqual((duplicate.status_code, duplicate.json()), (409, {"detail": "calendar_subscription_duplicate"}))
             invalid = {**subscription, "url": "http://127.0.0.1/calendar.ics"}
-            self.assertEqual(client.put(path, json=[invalid]).status_code, 422)
+            self.assertEqual(client.put(path, json={"revision": revision, "subscriptions": [invalid]}).status_code, 422)
 
         def upstream(request):
             self.assertEqual(str(request.url), url)
@@ -89,7 +97,8 @@ class ResearchTerminalTest(TestCase):
                 self.assertEqual(client.post(f"{ROOT}/run", json={"period": "intraday"}).status_code, 201)
                 calendar = client.get(f"{ROOT}/macro").json()["calendar"]
                 self.assertEqual([(item["title"], item["scheduledAt"]) for item in calendar], [("GDP release", "2026-12-03T13:30:00Z")])
-                self.assertEqual(client.put(path, json=[]).status_code, 204)
+                self.assertEqual(settings["calendarSubscriptionsRevision"], revision)
+                self.assertEqual(client.put(path, json={"revision": revision, "subscriptions": []}).status_code, 204)
                 client.app.state.research.now = lambda: NOW + timedelta(minutes=1)
                 self.assertEqual(client.get(f"{ROOT}/settings").json()["calendarSubscriptions"], [])
                 self.assertEqual(client.post(f"{ROOT}/run", json={"period": "intraday"}).status_code, 201)
@@ -541,37 +550,95 @@ class ResearchTerminalTest(TestCase):
             self.assertTrue(all((item["observedAt"] or "") < "2026-12-03T05:00:00Z" for item in answer["evidence"]))
 
     def test_workspace_correlates_only_the_requested_pair_and_persists_the_calculation(self):
-        with TestClient(self.make_app()) as client:
-            client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
-            answer = client.post(f"{ROOT}/workspace", json={
-                "question": "MU 和 BTC 最近 30 天的相关性如何？",
-            }).raise_for_status().json()
-            finding, = answer["tools"]
-            self.assertEqual((finding["title"], finding["tool"]), ("XNAS:MU / CRYPTO:BTC-USD", "correlation"))
-            plan = answer["plan"]
-            self.assertEqual((plan["kind"], plan["instruments"], plan["metric"], plan["windowDays"]),
-                             ("correlation", ["XNAS:MU", "CRYPTO:BTC-USD"], "pearson_daily_returns", 30))
-            ref, = finding["evidenceIds"]
-            cited, = answer["evidence"]
-            self.assertEqual(client.get(f"{ROOT}/evidence/{ref}").raise_for_status().json(), cited)
-            self.assertIsNotNone(cited["value"])
-            window = cited["calculation"]["window"]
-            self.assertEqual(window["sources"], {"XNAS:MU": "demo", "CRYPTO:BTC-USD": "demo"})
-            self.assertEqual((date.fromisoformat(window["endDate"]) - date.fromisoformat(window["startDate"])).days, 29)
-            self.assertGreaterEqual(window["sampleCount"], 5)
-            self.assertEqual(window["sampleCount"], finding["sampleCount"])
-            for fragment in ("美股", "UTC", "sessionDate"):
-                self.assertIn(fragment, window["alignment"])
-            self.assertEqual(client.get(f"{ROOT}/workspace/{answer['id']}").raise_for_status().json(), answer)
+        app = self.make_app()
+        engine = app.state.research
+        left, right = assets = ['XNAS:MU', 'CRYPTO:BTC-USD']
+        session_days = (10, 11, 12, 13, 16, 17, 18, 19, 20, 23, 24, 25, 27, 30)
+        stock_closes = dict(zip((date(2026, 11, day) for day in session_days),
+                                [100] * 9 + [107, 104, 113, 114, 110], strict=True))
+        crypto_closes = {date(2026, 11, day): 1000 + day * 17 % 61 + day / 3 for day in range(10, 31)}
+        through = datetime(2026, 12, 1, tzinfo=UTC)
+        snapshots = {asset: timing_snapshot(engine.instruments[asset], 'fixture', through, closes.items())
+                     for asset, closes in zip(assets, (stock_closes, crypto_closes), strict=True)}
+        engine.assets = assets
+        engine.overview = snapshots.__getitem__
+        engine.sources = Mock(collect=lambda _: SourceBatch())
+        expected = [
+            {'sessionDate': day.isoformat(), 'leftReturn': (stock_closes[day] - stock_closes[prior]) / stock_closes[prior],
+             'rightReturn': (crypto_closes[day] - crypto_closes[day - timedelta(days=1)]) / crypto_closes[day - timedelta(days=1)]}
+            for prior, day in pairwise(stock_closes)
+        ]
+        workspace = f'{ROOT}/workspace'
+        short_question = {'question': 'MU 和 BTC 最近 3 天的相关性如何？'}
+        with TestClient(app) as client:
+            report = client.post(f'{ROOT}/run', json={'period': 'close'}).raise_for_status().json()
+            answer = client.post(workspace, json={'question': 'MU 和 BTC 最近 10 天的相关性变化？'}).raise_for_status().json()
+            self.assertEqual(answer['reportId'], report['id'])
+            plan = answer['plan']
+            self.assertEqual((plan['kind'], plan['instruments'], plan['metric'], plan['windowDays'], plan['comparePrevious']),
+                             ('correlation', assets, 'pearson_daily_returns', 10, True))
+            finding, = answer['tools']
+            self.assertEqual((finding['title'], finding['tool']), (f'{left} / {right}', 'correlation'))
+            current, previous = answer['evidence']
+            self.assertEqual(finding['evidenceIds'], [current['id'], previous['id']])
+            self.assertEqual([claim['evidenceIds'] for claim in answer['reading']['summary']], [[current['id']], [previous['id']]])
+            for cited, start, end in ((current, '2026-11-21', '2026-11-30'), (previous, '2026-11-11', '2026-11-20')):
+                with self.subTest(window=start):
+                    window = cited['calculation']['window']
+                    rows = [row for row in expected if start <= row['sessionDate'] <= end]
+                    self.assertEqual(cited['instruments'], assets)
+                    self.assertEqual((window['startDate'], window['endDate']), (start, end))
+                    self.assertEqual(window['sources'], dict.fromkeys(assets, 'fixture'))
+                    self.assertEqual(window['pairedReturns'], rows)
+                    self.assertEqual((window['sampleCount'], window['firstSampleDate'], window['lastSampleDate']),
+                                     (len(rows), rows[0]['sessionDate'], rows[-1]['sessionDate']))
+                    for fragment in ('美股', 'UTC', 'sessionDate'):
+                        self.assertIn(fragment, window['alignment'])
+            rows = current['calculation']['window']['pairedReturns']
+            self.assertEqual(finding['sampleCount'], len(rows))
+            self.assertEqual(current['value'], correlation([row['leftReturn'] for row in rows], [row['rightReturn'] for row in rows]))
+            self.assertIsNone(previous['value'])
 
-            before_archive = client.post(f"{ROOT}/workspace", json={
-                "question": "截至 2026-12-01，MU 和 BTC 最近 30 天的相关性变化？",
+            short = client.post(workspace, json=short_question).raise_for_status().json()
+            short_citation, = short['evidence']
+            self.assertIsNone(short_citation['value'])
+            self.assertEqual(short_citation['calculation']['window']['pairedReturns'], expected[-1:])
+
+            legacy = deepcopy(short)
+            legacy['id'] = '0' * 32
+            legacy_citation, = legacy['evidence']
+            legacy_window = legacy_citation['calculation']['window']
+            old_ref = key('daily_return_correlation', *assets, legacy_window['startDate'], legacy_window['endDate'],
+                          *(snapshots[asset].snapshotId for asset in assets))
+            self.assertNotEqual(old_ref, short_citation['id'])
+            del legacy_window['pairedReturns']
+            legacy_citation['id'] = old_ref
+            legacy['tools'][0]['evidenceIds'] = [old_ref]
+            legacy['reading']['summary'][0]['evidenceIds'] = [old_ref]
+            with engine.store.connect() as db:
+                db.execute('INSERT INTO research_evidence VALUES (?, ?)', (old_ref, json.dumps(legacy_citation)))
+                db.execute('INSERT INTO workspace_answer VALUES (?, ?)', (legacy['id'], json.dumps(legacy)))
+            repeated = client.post(workspace, json=short_question).raise_for_status().json()
+            self.assertEqual(repeated['evidence'], [short_citation])
+
+            empty = client.post(workspace, json={
+                'question': '截至 2026-12-01，MU 和 BTC 最近 30 天的相关性变化？',
             }).raise_for_status().json()
-            self.assertIsNone(before_archive["reportId"])
-            self.assertTrue(before_archive["plan"]["comparePrevious"])
-            current, previous = [item["calculation"]["window"] for item in before_archive["evidence"]]
-            self.assertEqual((current["endDate"], previous["endDate"], current["sampleCount"], previous["sampleCount"]),
-                             ("2026-12-01", "2026-11-01", 0, 0))
+            self.assertIsNone(empty['reportId'])
+            self.assertTrue(empty['plan']['comparePrevious'])
+            empty_windows = [item['calculation']['window'] for item in empty['evidence']]
+            self.assertEqual([(window['endDate'], window['sampleCount'], window['pairedReturns']) for window in empty_windows],
+                             [('2026-12-01', 0, []), ('2026-11-01', 0, [])])
+
+        legacy_window['pairedReturns'] = None
+        with TestClient(self.make_app()) as restarted:
+            for saved in (answer, short, empty, legacy):
+                self.assertEqual(restarted.get(f'{workspace}/{saved["id"]}').raise_for_status().json(), saved)
+                for item in saved['evidence']:
+                    self.assertEqual(restarted.get(f'{ROOT}/evidence/{item["id"]}').raise_for_status().json(), item)
+            price = next(item for item in report['evidence'] if item['kind'] == 'price' and item['instruments'] == [left])
+            response = restarted.get(f'{ROOT}/evidence/{price["id"]}', params={'reportId': answer['reportId']})
+            self.assertEqual(response.raise_for_status().json(), price)
 
     def test_workspace_declines_month_windows_and_runs_explicit_day_windows(self):
         app = self.make_app()
@@ -1306,6 +1373,28 @@ class ResearchTerminalTest(TestCase):
             self.assertIn("ratesUp", report["demoByCurrency"]["USD"]["scenarioImpacts"])
             self.assertEqual(client.delete(f"{ROOT}/portfolio/positions/XNAS:MU").status_code, 204)
             self.assertEqual(client.delete(f"{ROOT}/portfolio/positions/XNAS:MU").status_code, 404)
+
+    def test_csv_updates_quantity_and_only_resets_explicitly_blank_fields(self):
+        with TestClient(self.make_app()) as client:
+            thesis = client.post(f"{ROOT}/theses", json={
+                "title": "存储研究", "hypotheses": [{"text": "核对增长"}],
+            }).raise_for_status().json()
+            original = {"instrumentId": "XNAS:MU", "quantity": 2, "entryPrice": 80,
+                        "sector": "科技", "leverage": 3, "thesisId": thesis["id"]}
+            client.put(f"{ROOT}/portfolio/positions", json=original).raise_for_status()
+            path = f"{ROOT}/portfolio/import"
+            updated = client.post(path, json={"csv": "instrumentId,quantity\nXNAS:MU,5\nXNYS:IBM,1"}).raise_for_status().json()
+            self.assertEqual(updated, [{**original, "quantity": 5}, {"instrumentId": "XNYS:IBM", "quantity": 1,
+                             "entryPrice": None, "sector": "未分类", "leverage": 1, "thesisId": None}])
+            bad = client.post(path, json={"csv": "instrumentId,quantity\nXNAS:MU,6\nXNYS:IBM,invalid"})
+            self.assertEqual(bad.status_code, 422)
+            self.assertEqual(client.get(f"{ROOT}/portfolio").json()["positions"], updated)
+
+            cleared = client.post(path, json={
+                "csv": "instrumentId,quantity,entryPrice,thesisId,sector,leverage\nXNAS:MU,7, , , , ",
+            }).raise_for_status().json()
+            self.assertEqual(cleared, [{**updated[1], "instrumentId": "XNAS:MU", "quantity": 7}])
+            self.assertEqual(client.get(f"{ROOT}/portfolio").json()["positions"], [cleared[0], updated[1]])
 
     def test_forecast_freezes_baseline_and_price_replay_is_available(self):
         with TestClient(self.make_app()) as client:

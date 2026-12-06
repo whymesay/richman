@@ -21,6 +21,8 @@ const liveStatusLabels: Record<LiveStatus, string> = {
   unavailable: '实时盘口暂不可用',
 };
 
+const settlementRetryDelays = [2_000, 61_000, 61_000];
+
 function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
   const method = outcome.method ?? 'unavailable';
   const ratio = method === 'unavailable' ? null : outcome.impliedProbability ?? null;
@@ -141,30 +143,80 @@ export function MarketDetailPage() {
   return <MarketDetailView key={market.conditionId} snapshot={market} />;
 }
 
+function mergeClosedMarket(current: MarketDetail, detail: MarketDetail): MarketDetail {
+  if (current.resolutionStatus === 'settled' && detail.resolutionStatus !== 'settled') return current;
+  const prior = current.settlementResult;
+  if (!prior) return detail;
+  return { ...detail, settlementResult: {
+    payouts: detail.settlementResult?.payouts ?? prior.payouts,
+    winningOutcome: detail.settlementResult?.winningOutcome ?? prior.winningOutcome,
+    resolvedAt: detail.settlementResult?.resolvedAt ?? prior.resolvedAt,
+  } };
+}
+
 function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
   const { conditionId } = snapshot;
-  const canStream = snapshot.source === 'polymarket' && snapshot.tradingStatus === 'open' && snapshot.resolutionStatus !== 'settled';
+  const [updated, setUpdated] = useState<MarketDetail | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const market = updated ?? snapshot;
+  const canStream = market.source === 'polymarket' && market.tradingStatus === 'open' && market.resolutionStatus !== 'settled';
   const { data, status } = useLiveFeed<MarketLiveMessage>(canStream ? marketLivePath(conditionId) : null);
   const resolved = data?.type === 'resolved' ? data : null;
-  const [settledMarket, setSettledMarket] = useState<MarketDetail | null>(null);
-
-  useEffect(() => {
-    if (resolved === null) return;
-    const controller = new AbortController();
-    void readMarketDetail(conditionId, controller.signal).then((detail) => {
-      if (!controller.signal.aborted && detail.resolutionStatus === 'settled') setSettledMarket(detail);
-    }, () => undefined);
-    return () => controller.abort();
-  }, [conditionId, resolved]);
-
-  const market = settledMarket ?? snapshot;
   const resolutionStatus = resolved ? 'settled' : market.resolutionStatus;
   const tradingStatus = resolved ? 'closed' : market.tradingStatus;
   const settlement = market.settlementResult ?? (resolved && {
     payouts: null, winningOutcome: resolved.winningOutcome, resolvedAt: resolved.resolvedAt,
   });
+  const needsRefresh = (canStream && (status === 'reconnecting' || status === 'unavailable')) ||
+    (market.source === 'polymarket' && resolutionStatus === 'settled' && !settlement?.payouts);
+
+  useEffect(() => {
+    if (resolved) {
+      setUpdated((current) => mergeClosedMarket(current ?? snapshot, {
+        ...(current ?? snapshot), tradingStatus: 'closed', resolutionStatus: 'settled',
+        settlementResult: { payouts: null, winningOutcome: resolved.winningOutcome, resolvedAt: resolved.resolvedAt },
+      }));
+      setRecovering(true);
+    }
+  }, [resolved, snapshot]);
+
+  useEffect(() => {
+    if (needsRefresh) setRecovering(true);
+  }, [needsRefresh]);
+
+  useEffect(() => {
+    if (!recovering) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let retry = 0;
+    async function refresh() {
+      try {
+        const detail = await readMarketDetail(conditionId, controller.signal);
+        if (controller.signal.aborted) return;
+        if (detail.tradingStatus === 'closed' || detail.resolutionStatus === 'settled') {
+          setUpdated((current) => mergeClosedMarket(current ?? snapshot, detail));
+        }
+        if (detail.resolutionStatus === 'settled' && detail.settlementResult?.payouts) {
+          setRecovering(false);
+          return;
+        }
+      } catch {
+        // A subsequent attempt can recover from an upstream failure or an expired cache.
+      }
+      if (controller.signal.aborted) return;
+      const delay = settlementRetryDelays[retry++];
+      if (delay === undefined) setRecovering(false);
+      else timer = window.setTimeout(() => void refresh(), delay);
+    }
+    void refresh();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [conditionId, recovering, snapshot]);
+
   const outcomes = market.outcomes.map((outcome) => {
-    const live = data?.type === 'quotes' && data.outcomes.find(({ assetId, label }) =>
+    const live = canStream && data?.type === 'quotes' && data.outcomes.find(({ assetId, label }) =>
       outcome.assetId === null ? label === outcome.label : assetId === outcome.assetId);
     return live ? { ...live, label: outcome.label } : outcome;
   });

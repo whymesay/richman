@@ -13,7 +13,7 @@ docker compose up --build --wait
 命令构建前后端镜像，等待 FastAPI、网页和同源 `/api` 通过健康检查。启动后在 Chrome 打开 `http://127.0.0.1:5173/`。首次运行会在后台生成报告，也可点击「生成研究」。默认使用 Yahoo Finance 等真实行情源和 Polymarket 公共 API。缺少凭据或上游不可用时，页面显示相应的来源状态。
 
 ```sh
-curl -fsS http://127.0.0.1:5173/api/v1/research/overview
+curl -fsS http://127.0.0.1:5173/api/v1/research/status
 ```
 
 可在仓库根目录创建 `.env` 或导出同名环境变量，再运行同一个启动命令。
@@ -32,6 +32,32 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 用 `docker compose ps` 查看健康状态，用 `docker compose logs backend frontend` 查看启动日志。`docker compose down` 停止服务。在原项目目录重新运行启动命令时，挂载于 `/var/cache/richman` 的 `massive-cache` 命名卷会保留研究归档、行情缓存和通知去重状态。自定义 SQLite 路径时使用该卷内的绝对路径。Compose 默认仅绑定宿主机回环地址，研究 API 可修改本机主题、任务、预测和持仓，适合受信任的单用户环境。
 
+### 备份和恢复研究归档
+
+研究状态接口会检查 SQLite 归档能否读取。可在服务运行时备份已提交的报告、证据、预测和持仓。下面的命令将备份保存到宿主机目录。备份中含个人研究数据，凭据文件和行情缓存单独保管。
+
+```sh
+mkdir -p -m 700 research-backups
+docker compose run --rm --no-deps -T \
+  --volume "$PWD/research-backups:/backups" backend \
+  python -m backend.research_backup backup /backups/research-backup.sqlite3
+```
+
+恢复时停服务，将备份恢复到命名卷里的新文件，再用新文件启动。示例关闭自动研究及通知，便于先打开一份旧报告及其引用，并核对预测和持仓。确认后再调整正式部署配置。
+
+```sh
+docker compose stop frontend backend
+docker compose run --rm --no-deps -T \
+  --volume "$PWD/research-backups:/backups:ro" backend \
+  python -m backend.research_backup restore \
+  /backups/research-backup.sqlite3 /var/cache/richman/research-restored.sqlite3
+RICHMAN_RESEARCH_DB=/var/cache/richman/research-restored.sqlite3 \
+  RICHMAN_RESEARCH_AUTO=0 RICHMAN_RESEARCH_NOTIFICATION_URLS= RICHMAN_POLYMARKET_WEBHOOK_URL= \
+  docker compose up --wait
+```
+
+直接运行后端时，可在仓库根目录运行 `.venv/bin/python -m backend.research_backup backup 备份路径 --source 研究库路径` 和 `.venv/bin/python -m backend.research_backup restore 备份路径 新库路径`。目标目录需要已存在并支持硬链接。命令会拒绝覆盖现有文件。
+
 ## API 凭据
 
 打开「系统设置 → API 凭据」，选择供应商后保存、更新或清除密钥。Alpaca 同时填写 Key ID 和 Secret Key。后续请求使用保存的凭据，页面只显示配置状态。升级旧版部署时，将此前在环境中配置的密钥在此处重新录入一次。
@@ -40,7 +66,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业率、10 年期国债收益率和广义美元指数，并支持按日期查询历史版本。保存 FRED 凭据后，服务通过 FRED API 读取观测和发布日历。[ALFRED 历史版本](https://alfred.stlouisfed.org/help/downloaddata)
 
-免密钥的 FRED 公开日历提供 CPI 和就业报告发布日期。在「系统设置 → 发布日历」添加 BEA 的公开 ICS 地址，即可订阅 GDP、个人收入与支出等官方日程。订阅保存在研究库中，下一轮研究会采集日程。选填关联标的时，条目进入相关持仓的风险日历。[FRED 发布日历](https://fred.stlouisfed.org/releases/calendar) · [BEA 日历订阅](https://www.bea.gov/news/schedule/icalendar)
+免密钥的 FRED 公开日历提供 CPI 和就业报告发布日期。在「系统设置 → 发布日历」添加 BEA 的公开 ICS 地址，即可订阅 GDP、个人收入与支出等官方日程。订阅保存在研究库中，下一轮研究会采集日程。选填关联标的时，条目进入相关持仓的风险日历。多个页面同时修改订阅时，过期的提交会提示冲突并保留草稿。[FRED 发布日历](https://fred.stlouisfed.org/releases/calendar) · [BEA 日历订阅](https://www.bea.gov/news/schedule/icalendar)
 
 ## 数据供应商和回退顺序
 
@@ -64,7 +90,7 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 个股和加密货币详情在日 K 图上标出 WebSocket 最新价，同时显示来源和报价时间。图表支持滚轮缩放、拖动和触屏双指缩放，点击 K 线可查看当日 OHLC 和指标。展示的日 K 使用已完成的交易日，实时报价单独标示。
 
-美股推送优先使用配置的 Alpaca IEX 或 Finnhub，随后回退到 Yahoo Finance。IEX 仅覆盖该交易所，Yahoo Finance 的时效随标的和数据授权而异。加密货币 USD 用 Coinbase Exchange，USDT 按配置使用欧易或币安。离线样例保留固定行情。断线时详情显示最后一次成功收到的报价并自动重连。
+美股推送优先使用配置的 Alpaca IEX 或 Finnhub，随后回退到 Yahoo Finance。常规交易时段内，一个标的连续 90 秒没有时间更新的有效报价时会尝试下一来源。IEX 仅覆盖该交易所，Yahoo Finance 的时效随标的和数据授权而异。加密货币 USD 用 Coinbase Exchange，USDT 按配置使用欧易或币安。离线样例保留固定行情。断线时详情显示最后一次成功收到的报价并自动重连。
 
 ## 研究终端配置
 
@@ -106,6 +132,8 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 工作台将每次问答和当时的证据、计算输入一同保存在研究 SQLite。提交后可保留地址栏里的问答链接，服务重启后仍可打开。点开引用可在抽屉核对当时的材料并返回原回答。
 
+相关性证据保存每个窗口实际参与计算的共同交易日期和两项日收益。证据抽屉可查看逐日样本，并打开完整精度的 JSON 复算 Pearson 相关系数。
+
 问「MU 最近四次财报发布后三个交易日的表现」时，工作台使用已归档的公司业绩公告或 SEC 8-K 业绩披露。它从公告后的首个完整交易日数起，将前一交易日收盘和第 3 个交易日收盘比较。每个财季只取最早披露，缺少财季标签的 8-K 可按报告日或相邻披露时间归并。可用 `2025-04-01 至 2025-10-31` 指定区间，按美东首发日期筛选，含首尾两日，再取最近 N 期。日线有缺口的期次仍显示原公告和缺失日期，平均收益只纳入窗口完整的期次。连续同向价格问题使用价格回放规则。归档问答保留研究计划、工具结果和实际样本数。
 
 投资主题报告按新公告复核假设及失效条件，并引用对应标题和原文。指定标的的主题逐条核对证据的来源映射，缺少映射时从该条标题识别标的。内置规则按公告中的事实表述匹配同文或明确表示数量翻倍的同义表述。配置本地模型后，可核对更多同义的官方公告。报告给出待核对的线索，主题判断和修订由用户保存。
@@ -116,7 +144,9 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 美股评估等待到期收盘和 20 分钟日线延迟。到期后显示行情缺失、来源变化、基准修订或无法评分等状态。已评估结果及原研究引用从归档读取。升级前的预测沿用旧收盘口径，新字段在读取时补默认值，SQLite 无需迁移。旧版程序回滚时使用升级前数据库副本，以免尝试读取新版预测字段。
 
-预测与回测页按信号类型和模型版本统计到期评估。价格回放用下一交易日收盘前首次归档的行情计算信号。时点归档和缺少时点归档的回溯样本分别列出样本量、命中率和平均方向收益，收益按当前可用的完整日线计算。新闻回放使用原始发布时间和本机采集时间中的较晚者。宏观回放使用本机报告首次捕获的宏观新值和历史观测修订。分析 CPI 预期差还需要独立的历史一致预期数据。回放范围由实际可用的完整日线和归档材料决定。持仓可手动维护，也可导入含 `instrumentId,quantity` 的 UTF-8 CSV，可选列为 `entryPrice,sector,leverage,thesisId`。同一标的会更新，整份文件通过验证后一次写入。
+预测与回测页按信号类型和模型版本统计到期评估。价格回放用下一交易日收盘前首次归档的行情计算信号。时点归档和缺少时点归档的回溯样本分别列出样本量、命中率和平均方向收益，收益按当前可用的完整日线计算。新闻回放按符合标的及关键词的最早归档证据入样，使用该证据原始发布时间和本机采集时间中的较晚者。宏观回放使用本机报告首次捕获的宏观新值和历史观测修订。分析 CPI 预期差还需要独立的历史一致预期数据。回放范围由实际可用的完整日线和归档材料决定。采集暂时无行情时，持仓估值和回放可沿用最近有效的归档日线，并标明截止日期和过期状态。
+
+持仓可手动维护，也可导入含 `instrumentId,quantity` 的 UTF-8 CSV，可选列为 `entryPrice,sector,leverage,thesisId`。更新已有标的时，省略的字段保留原值。明确留空会清除成本或主题关联，并将行业或杠杆重置为「未分类」或 1。整份文件通过验证后一次写入。
 
 在「预测与回测 → 历史回放」选择「CPI 公告事件研究」。内置的 BLS 公告索引覆盖 2023 年 11 月至 2026 年 10 月参考月。2025 年 10 月和 11 月因停摆缺少可比的单月初值。每次运行通过 Kibot 免费访客接口获取 SOXX 和 QQQ 的拆股与现金分红复权日线，无需账号或 API Key。两只标的均有完整窗口的公告才参与统计，收益以公告前一交易日收盘为基准。数据源管理会显示本次服务启动以来最近一次运行的来源状态。行情供本机个人研究使用。[BLS 公告档案](https://www.bls.gov/bls/news-release/cpi.htm) · [Kibot 免费访客接口](https://www.kibot.com/api/api-access.html) · [Kibot 使用许可](https://www.kibot.com/license.html)
 
@@ -287,7 +317,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS%3AAAPL/overview
 
 列表接口 `GET /api/v1/prediction-markets` 返回二元市场摘要。选择市场后，页面调用 `GET /api/v1/prediction-markets/{conditionId}`，展示市场隐含概率、原始规则、澄清、判定来源和结算。列表按交易状态筛选，已结算的详情展示官方结果和各结果兑付比例。
 
-交易中的官方市场详情订阅 Polymarket 公共盘口 WebSocket。买一、卖一、价差和隐含概率随行情更新。价差不超过 0.10 时使用盘口中点，价差更宽时使用最近成交。结算规则仍可在详情页查看。
+交易中的官方市场详情订阅 Polymarket 公共盘口 WebSocket。买一、卖一、价差和隐含概率随行情更新。价差不超过 0.10 时使用盘口中点，价差更宽时使用最近成交。断线时详情重新查询交易和结算状态，兑付数据尚未发布时会在页面打开期间有限补查。结算规则仍可在详情页查看。
 
 | 离线样例 `conditionId` | 浏览器验收 |
 | --- | --- |
@@ -328,6 +358,13 @@ Webhook 接收 JSON，包含事件链接、子市场条件 ID、每边成交均�
 .venv/bin/python -m pip install -r backend/requirements-dev.txt
 .venv/bin/python -m unittest discover -s backend/tests -v
 npm --prefix frontend run build
+```
+
+CI 运行后端契约检查、前端构建和离线 Chromium 验收。在本机运行下列命令前，先按前面的步骤安装依赖并构建前端。浏览器验收用独立的临时研究库生成报告，从证据和研究历史核对同一份归档。
+
+```sh
+npm --prefix frontend exec -- playwright install chromium
+npm --prefix frontend run test:e2e
 ```
 
 用公开 AAPL 日线复算指标。回放 2015-12-08 至 2017-02-16 的 301 个交易日，读取样本的 OHLC 和 Volume 列，用 Decimal 分别核对 252 个交易日的七项指标。2017-02-16 的对照值为前 20 日均量 33,015,870 股、相对成交量 0.669920 倍、Wilder RSI(14) 88.716980 和 ATR(14) 1.577531 USD。回放以独立结果模拟 SMA 和 RSI 端点，检查上游字段的日期对齐。 [固定版本样本](https://github.com/plotly/datasets/blob/6a88de1c9a95f0019566d3b568eb26444feda686/finance-charts-apple.csv)

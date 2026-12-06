@@ -5,6 +5,7 @@ import type { LinkProps } from 'react-router';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
+import { researchApi } from './api';
 import type { ClaimSource } from './api';
 import type { CalendarRelease, Claim, CounterEvidenceDecision, CounterEvidenceRef, Evidence, FinancialEvent, Method, ModelDiagnostic,
   Monitor, Nature, Period, ReportClaimRef, ResearchMaterial, Thesis, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
@@ -31,11 +32,13 @@ const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
   invalid_json: '研究模型返回无效 JSON。', invalid_output: '研究模型输出不符合要求的结构。', invalid_citations: '研究模型引用无效。',
 };
 const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+const pairedReturnFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 6 });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const errorLabel: Record<string, string> = {
   research_running: '已有研究正在运行，请稍后刷新。', report_not_found: '找不到这份研究报告。',
   invalid_credentials: '凭据无效，请检查填写的密钥。',
   calendar_subscription_duplicate: '已保存相同的日历订阅。',
+  calendar_subscriptions_changed: '发布日历已由其他页面修改。列表已刷新，请核对后再保存。',
   calendar_storage_unavailable: '暂时无法保存日历订阅，请检查研究归档。',
   thesis_changed: '主题刚被更新，请刷新后重试。', monitor_changed: '任务刚被更新，请刷新后重试。',
   counter_evidence_outdated: '原假设或失效条件已更新，请核对当前修订。',
@@ -176,6 +179,7 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
   const { filing, calculation } = item;
   const conceptUrl = safeSourceUrl(filing?.conceptUrl);
   const sampleWindow = calculation?.window;
+  const pairedReturns = sampleWindow?.pairedReturns;
   const sampleSources = Object.entries(sampleWindow?.sources ?? {});
   const rules = item.polymarket?.rulesText;
   return (
@@ -217,6 +221,20 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
             <div><dt>截点与对齐</dt><dd>{sampleWindow.alignment}</dd></div>
           </>}
         </dl>
+        {sampleWindow && (pairedReturns == null ? <p className="research-muted">此归档未保存逐日收益。</p>
+          : pairedReturns.length === 0 ? <p className="research-muted">此窗口没有匹配的日收益。</p>
+            : <>
+              <DataTable caption="计算使用的逐日收益" labels={['会话日期', ...item.instruments]}>
+                {pairedReturns.map(({ sessionDate, leftReturn, rightReturn }) => <tr key={sessionDate}>
+                  <th scope="row">{sessionDate}</th>
+                  <td>{pairedReturnFormat.format(leftReturn)}</td>
+                  <td>{pairedReturnFormat.format(rightReturn)}</td>
+                </tr>)}
+              </DataTable>
+              <p><a className="text-link" target="_blank" rel="noreferrer"
+                href={`${researchApi}/evidence/${encodeURIComponent(item.id)}${reportId ? `?reportId=${encodeURIComponent(reportId)}` : ''}`}>
+                查看完整精度数据（JSON） ↗</a></p>
+            </>)}
         {calculation.inputEvidenceIds.length > 0 && <p>计算输入（按公式顺序）
           <EvidenceLinks ids={calculation.inputEvidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></p>}
       </>}

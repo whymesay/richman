@@ -429,7 +429,7 @@ export function PortfolioPage() {
             await writeResearch('/portfolio/import', { csv: await file.text() });
             await csv.refresh();
           }, '持仓已导入。');
-        }}><p className="research-muted">UTF-8 文件至少包含 instrumentId 和 quantity。同一标的更新已有持仓。</p>
+        }}><p className="research-muted">UTF-8 文件至少包含 instrumentId 和 quantity。更新已有持仓时，省略的可选字段会保留，留空的字段会重置。</p>
           <label className="research-field"><span>选择持仓 CSV</span><input type="file" name="file" accept=".csv,text/csv" required /></label>
           <div><button className="research-primary" type="submit" disabled={csv.busy}>导入持仓</button></div><Feedback {...csv} />
         </form></Panel>

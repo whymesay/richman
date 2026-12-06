@@ -155,7 +155,7 @@ class LocalResearchModel:
                 row.update(formula=item.calculation.formula,
                            inputRefs=[alias_by_id[ref] for ref in item.calculation.inputEvidenceIds if ref in alias_by_id])
                 if item.calculation.window is not None:
-                    row["window"] = item.calculation.window.model_dump(mode="json")
+                    row["window"] = item.calculation.window.model_dump(mode="json", exclude={"pairedReturns"})
             if item.material is not None:
                 row.update(material=item.material.model_dump(mode="json", exclude_none=True), url=item.url)
             model_evidence.append(row)

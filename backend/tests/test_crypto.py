@@ -86,6 +86,29 @@ class CryptoTest(TestCase):
                 self.assertIsNone(row["sma20"])
                 self.assertIsNone(row["sma50"])
 
+    def test_short_history_recovers_on_the_same_utc_day(self):
+        sizes = iter([2, 1, 301])
+
+        def load(_instrument, _start, end):
+            return week_rows(end, count=next(sizes))
+
+        provider = CryptoMarketProvider([CryptoSource("coinbase", "Coinbase Exchange", load)], clock=lambda: self.now)
+        with TestClient(create_app(interpret=demo_brief, crypto_provider=provider)) as client:
+            short = get_overview(client)
+            self.assertEqual(len(short["bars"]), 2)
+            self.assertIsNone(short["indicators"][-1]["sma50"])
+            self.now += timedelta(seconds=30)
+            self.assertEqual(get_overview(client), short)
+            self.now += timedelta(seconds=30)
+            self.assertEqual(get_overview(client), short)
+            self.now += timedelta(minutes=1)
+            complete = get_overview(client)
+            self.assertEqual(len(complete["bars"]), 252)
+            self.assertEqual(complete["marketMeta"]["through"], short["marketMeta"]["through"])
+            self.assertIsNotNone(complete["indicators"][0]["sma50"])
+            self.now += timedelta(minutes=1)
+            self.assertEqual(get_overview(client), complete)
+
     def test_fallback_replaces_all_rows_and_recalculates_indicators(self):
         def primary(_instrument, _start, end):
             if end == TODAY:

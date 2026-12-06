@@ -732,14 +732,21 @@ function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }
   </>;
 }
 
-function CalendarEditor({ subscriptions }: { subscriptions: CalendarSubscription[] }) {
-  const [editing, setEditing] = useState<number | null>(null);
+function CalendarEditor({ subscriptions, revision }: { subscriptions: CalendarSubscription[]; revision: string }) {
+  const [editing, setEditing] = useState<CalendarSubscription | null>(null);
   const task = useResearchAction();
-  const subscription = editing === null ? undefined : subscriptions[editing];
+  const editingKey = editing && JSON.stringify(editing);
+  const editingIndex = editing ? subscriptions.findIndex((item) => JSON.stringify(item) === editingKey) : -1;
+  const targetChanged = editing !== null && editingIndex < 0;
 
   function update(next: CalendarSubscription[], form?: HTMLFormElement) {
     void task.execute(async () => {
-      await writeResearch('/settings/calendars', next, 'PUT');
+      try {
+        await writeResearch('/settings/calendars', { revision, subscriptions: next }, 'PUT');
+      } catch (error) {
+        if (error instanceof Error && error.message === 'calendar_subscriptions_changed') await task.refresh();
+        throw error;
+      }
       form?.reset();
       setEditing(null);
       await task.refresh();
@@ -748,13 +755,14 @@ function CalendarEditor({ subscriptions }: { subscriptions: CalendarSubscription
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (targetChanged) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
     const entry = {
       name: String(fields.get('calendarName')).trim(), url: String(fields.get('calendarUrl')).trim(),
       instruments: splitLines(String(fields.get('calendarInstruments'))),
     };
-    update(editing === null ? [...subscriptions, entry] : subscriptions.map((item, index) => index === editing ? entry : item), form);
+    update(editing === null ? [...subscriptions, entry] : subscriptions.map((item, index) => index === editingIndex ? entry : item), form);
   }
 
   return <Panel title="发布日历">
@@ -764,26 +772,29 @@ function CalendarEditor({ subscriptions }: { subscriptions: CalendarSubscription
         <th scope="row">{item.name}</th><td>{item.instruments.join('、') || '宏观日程'}</td>
         <td><div className="research-actions">
           <button type="button" className="secondary-button" aria-label={`编辑 ${item.name}`} disabled={task.busy}
-            onClick={() => { task.clearFeedback(); setEditing(index); }}>编辑</button>
+            onClick={() => { task.clearFeedback(); setEditing(item); }}>编辑</button>
           <button type="button" className="secondary-button" aria-label={`移除 ${item.name}`} disabled={task.busy}
             onClick={() => update(subscriptions.filter((_, position) => position !== index))}>移除</button>
         </div></td>
       </tr>)}
     </DataTable>}
-    {(subscription || subscriptions.length < 4) && <form key={editing ?? 'new'} className="research-form" onSubmit={save}>
+    <form key={editingKey ?? 'new'} className="research-form" onSubmit={save}>
       <div className="research-fields">
         <label className="research-field"><span>日历名称</span><input name="calendarName" required maxLength={120}
-          defaultValue={subscription?.name} disabled={task.busy} /></label>
+          defaultValue={editing?.name} disabled={task.busy} /></label>
         <label className="research-field"><span>公开 ICS 地址</span><input name="calendarUrl" type="url" required maxLength={2048}
-          defaultValue={subscription?.url} disabled={task.busy} /></label>
+          defaultValue={editing?.url} disabled={task.busy} /></label>
         <label className="research-field"><span>关联标的（选填，逗号分隔）</span><input name="calendarInstruments"
-          defaultValue={subscription?.instruments.join('，')} disabled={task.busy} /></label>
+          defaultValue={editing?.instruments.join('，')} disabled={task.busy} /></label>
       </div>
+      {targetChanged && <p className="research-note" role="status">原订阅已修改或移除。可保留草稿内容，再选择最新订阅编辑。</p>}
+      {!editing && subscriptions.length >= 4 && <p className="research-note">最多保存 4 个日历。移除一个订阅后可继续添加。</p>}
       <div className="research-actions">
-        <button type="submit" className="research-primary" disabled={task.busy}>{subscription ? '保存订阅' : '添加订阅'}</button>
-        {subscription && <button type="button" className="secondary-button" disabled={task.busy} onClick={() => setEditing(null)}>取消</button>}
+        <button type="submit" className="research-primary" disabled={task.busy || targetChanged || (!editing && subscriptions.length >= 4)}>
+          {editing ? '保存订阅' : '添加订阅'}</button>
+        {editing && <button type="button" className="secondary-button" disabled={task.busy} onClick={() => setEditing(null)}>取消</button>}
       </div>
-    </form>}
+    </form>
     <Feedback {...task} />
   </Panel>;
 }
@@ -804,7 +815,7 @@ export function SettingsPage() {
         <CredentialEditor credentials={settings.credentials} />
       </Panel>
       <WatchlistPanel settings={settings} instruments={instruments} />
-      <CalendarEditor subscriptions={settings.calendarSubscriptions} />
+      <CalendarEditor subscriptions={settings.calendarSubscriptions} revision={settings.calendarSubscriptionsRevision} />
       <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" disabled={task.busy}
         onClick={() => void task.execute(async () => {
           setModelTest(null);

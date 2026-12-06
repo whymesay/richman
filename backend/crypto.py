@@ -200,7 +200,7 @@ class CryptoMarketProvider:
         if source.name in self._denied_until and now < self._denied_until[source.name]:
             return None
         end = now.date()
-        if cached is not None and cached.latest == end - DAY:
+        if cached is not None and cached.latest == end - DAY and len(cached.bars) == HISTORY_SESSIONS:
             return cached
         if key in self._retry_at and now < self._retry_at[key]:
             return cached
@@ -221,7 +221,7 @@ class CryptoMarketProvider:
             bars = []
 
         self._retry_at[key] = now + RETRY_DELAY
-        if bars and (cached is None or bars[-1].sessionDate >= cached.latest):
+        if bars and (cached is None or (bars[-1].sessionDate, len(bars)) >= (cached.latest, len(cached.bars))):
             cached = self._history[key] = _History(source, now, bars)
         return cached
 

@@ -42,7 +42,7 @@ services:
         - -c
         - >-
           import httpx;
-          httpx.get('http://127.0.0.1:8000/api/v1/instruments', timeout=2, trust_env=False).raise_for_status()
+          httpx.get('http://127.0.0.1:8000/api/v1/research/status', timeout=2, trust_env=False).raise_for_status()
       interval: 5s
       timeout: 3s
       retries: 12
@@ -60,7 +60,7 @@ services:
         - CMD-SHELL
         - >-
           wget -qO /dev/null http://127.0.0.1/
-          && wget -qO /dev/null http://127.0.0.1/api/v1/instruments
+          && wget -qO /dev/null http://127.0.0.1/api/v1/research/status
       interval: 5s
       timeout: 3s
       retries: 12

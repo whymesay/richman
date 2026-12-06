@@ -234,7 +234,7 @@ def event_groups(
         instruments = sorted({instrument for source in evidence for instrument in source.instruments}
                              | set(assets_for(article.title, names)))
         descriptions = [text for entry in evidence for text in _material_text(entry)]
-        topics = [topic for topic, terms in TOPICS.items() if any(_mentions(text, term) for text in descriptions for term in terms)]
+        topics = _news_topics(descriptions)
         thesis_ids = [thesis.id for thesis in theses if set(thesis.instruments).intersection(instruments) or any(
             _mentions(text, term) for term in thesis.keywords for text in descriptions)]
         leading = evidence[0]
@@ -623,6 +623,14 @@ def _statement(text: str, prefixes: dict[str, re.Pattern[str]]) -> tuple[str | N
 
 def _material_text(item: EvidenceItem) -> list[str]:
     return [item.title, *(excerpt.text for excerpt in item.material.excerpts)] if item.material else [item.title]
+
+
+def _news_topics(texts: list[str]) -> list[str]:
+    return [topic for topic, terms in TOPICS.items() if any(_mentions(text, term) for text in texts for term in terms)]
+
+
+def news_matches(item: EvidenceItem, search: str) -> bool:
+    return search in item.title.casefold() or any(search in topic.casefold() for topic in _news_topics(_material_text(item)))
 
 
 def thesis_statements(

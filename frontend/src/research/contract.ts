@@ -32,6 +32,7 @@ export interface Evidence {
   calculation: { formula: string; inputEvidenceIds: string[]; window: {
     startDate: string; endDate: string; firstSampleDate: string | null; lastSampleDate: string | null;
     sampleCount: number; sources: Record<string, string>; alignment: string;
+    pairedReturns?: { sessionDate: string; leftReturn: number; rightReturn: number }[] | null;
   } | null } | null;
   polymarket: {
     conditionId: string; marketEndUtc: string | null; rulesText: string | null;
@@ -140,6 +141,7 @@ export interface Settings {
   automatic: boolean; localModel: string | null; modelConfigError: string | null; notify: boolean; configured: string[];
   credentials: CredentialProvider[];
   calendarSubscriptions: CalendarSubscription[];
+  calendarSubscriptionsRevision: string;
   instruments: string[]; unknownInstruments: string[]; conditionId: string | null; statuses: SourceMeta[];
   cpiStudySources: CpiSourceStatus[];
 }

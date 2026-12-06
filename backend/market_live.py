@@ -1,9 +1,10 @@
 import asyncio
 import json
 from base64 import b64decode
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import aclosing
-from datetime import UTC, datetime
+from collections.abc import AsyncGenerator, Callable, Iterator
+from contextlib import aclosing, asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from math import isfinite
 from urllib.parse import urlencode
 
@@ -15,6 +16,7 @@ from yfinance.pricing_pb2 import PricingData
 from .credentials import ApiCredential, CredentialStore
 from .crypto import CRYPTO_VENDORS
 from .live import FeedInactive, FeedUnavailable
+from .market import NEW_YORK, equity_calendar
 from .market_vendors import EQUITY_VENDORS
 from .models import Instrument, LatestQuote
 from .vendor_config import vendor_order
@@ -22,6 +24,7 @@ from .vendor_config import vendor_order
 
 UPSTREAM_ERRORS = (FeedUnavailable, WebSocketException, OSError, TimeoutError)
 CRYPTO_FEEDS = {"USD": ("coinbase",), "USDT": ("okx", "binance")}
+EQUITY_QUOTE_SILENCE = timedelta(seconds=90)
 
 
 def _json(raw: str | bytes):
@@ -181,16 +184,28 @@ async def _equity_feed(
                 yield tick
 
 
-class EquityQuotes:
-    """Share one upstream equity connection across open instrument pages."""
+@lru_cache(maxsize=8)
+def _equity_hours(day: date) -> tuple[datetime, datetime, datetime]:
+    calendar = equity_calendar(day.year)
+    session = calendar.date_to_session(day, direction="next")
+    return (calendar.session_open(session).to_pydatetime(), calendar.session_close(session).to_pydatetime(),
+            calendar.session_open(calendar.next_session(session)).to_pydatetime())
 
-    def __init__(self, symbols: tuple[str, ...], credentials: CredentialStore):
-        self._symbols = symbols
-        self._credentials = credentials
-        self._latest: dict[str, LatestQuote] = {}
-        self._listeners: dict[str, set[asyncio.Queue[LatestQuote | None]]] = {}
-        self._task: asyncio.Task[None] | None = None
-        self._lock = asyncio.Lock()
+
+def _equity_timeout(now: datetime, last_update: datetime) -> float:
+    opens, closes, next_open = _equity_hours(now.astimezone(NEW_YORK).date())
+    deadline = max(opens, last_update) + EQUITY_QUOTE_SILENCE
+    if now >= closes or deadline >= closes:
+        deadline = next_open + EQUITY_QUOTE_SILENCE
+    return (deadline - now).total_seconds()
+
+
+class _SharedEquityFeed:
+    def __init__(self, source: str, credential: ApiCredential, symbols: tuple[str, ...], clock: Callable[[], datetime]):
+        self.latest: dict[str, LatestQuote] = {}
+        self.last_updates: dict[str, datetime] = {}
+        self.listeners: dict[str, set[asyncio.Queue[LatestQuote | None]]] = {}
+        self.task = asyncio.create_task(self._run(source, credential, symbols, clock))
 
     @staticmethod
     def _offer(queue: asyncio.Queue[LatestQuote | None], quote: LatestQuote | None) -> None:
@@ -198,49 +213,86 @@ class EquityQuotes:
             queue.get_nowait()
         queue.put_nowait(quote)
 
-    async def _run(self) -> None:
+    async def _run(self, source: str, credential: ApiCredential, symbols: tuple[str, ...], clock: Callable[[], datetime]) -> None:
         try:
-            for source, credential in _equity_feeds(self._credentials):
-                async with aclosing(_equity_feed(source, credential, self._symbols)) as ticks:
-                    try:
-                        async for symbol, quote in ticks:
-                            if symbol not in self._symbols:
-                                continue
-                            previous = self._latest.get(symbol)
-                            if previous and (quote.asOf < previous.asOf or quote == previous):
-                                continue
-                            self._latest[symbol] = quote
-                            for queue in self._listeners.get(symbol, ()):
-                                self._offer(queue, quote)
-                    except UPSTREAM_ERRORS:
+            async with aclosing(_equity_feed(source, credential, symbols)) as ticks:
+                async for symbol, quote in ticks:
+                    if symbol not in symbols:
                         continue
+                    previous = self.latest.get(symbol)
+                    if previous and (quote.asOf < previous.asOf or quote == previous):
+                        continue
+                    self.latest[symbol] = quote
+                    listeners = self.listeners.get(symbol)
+                    if listeners:
+                        if previous is None or quote.asOf > previous.asOf:
+                            self.last_updates[symbol] = clock()
+                        for queue in listeners:
+                            self._offer(queue, quote)
+        except UPSTREAM_ERRORS:
+            pass
         finally:
-            self._latest.clear()
-            for queues in self._listeners.values():
+            for queues in self.listeners.values():
                 for queue in queues:
                     self._offer(queue, None)
+
+
+class EquityQuotes:
+    """Share one connection per vendor while each symbol follows its own fallback chain."""
+
+    def __init__(self, symbols: tuple[str, ...], credentials: CredentialStore, *,
+                 clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
+        self._symbols = symbols
+        self._credentials = credentials
+        self._clock = clock
+        self._feeds: dict[tuple[str, ApiCredential], _SharedEquityFeed] = {}
+
+    @asynccontextmanager
+    async def _subscribe(
+        self, symbol: str, source: str, credential: ApiCredential,
+    ) -> AsyncGenerator[tuple[_SharedEquityFeed, asyncio.Queue[LatestQuote | None]]]:
+        key = (source, credential)
+        feed = self._feeds.get(key)
+        if feed is None or feed.task.done():
+            feed = self._feeds[key] = _SharedEquityFeed(source, credential, self._symbols, self._clock)
+        queue: asyncio.Queue[LatestQuote | None] = asyncio.Queue(maxsize=1)
+        listeners = feed.listeners.setdefault(symbol, set())
+        listeners.add(queue)
+        if quote := feed.latest.get(symbol):
+            queue.put_nowait(quote)
+        try:
+            yield feed, queue
+        finally:
+            listeners.remove(queue)
+            if not listeners:
+                del feed.listeners[symbol]
+                feed.last_updates.pop(symbol, None)
+            if not feed.listeners:
+                if self._feeds.get(key) is feed:
+                    del self._feeds[key]
+                feed.task.cancel()
+                await asyncio.gather(feed.task, return_exceptions=True)
 
     async def updates(self, symbol: str) -> AsyncGenerator[LatestQuote, None]:
         if symbol not in self._symbols:
             raise FeedInactive
-        queue: asyncio.Queue[LatestQuote | None] = asyncio.Queue(maxsize=1)
-        async with self._lock:
-            self._listeners.setdefault(symbol, set()).add(queue)
-            if quote := self._latest.get(symbol):
-                queue.put_nowait(quote)
-            if self._task is None or self._task.done():
-                self._task = asyncio.create_task(self._run())
-        try:
-            while (quote := await queue.get()) is not None:
-                yield quote
-            raise FeedUnavailable
-        finally:
-            async with self._lock:
-                listeners = self._listeners[symbol]
-                listeners.remove(queue)
-                if not listeners:
-                    del self._listeners[symbol]
-                if not self._listeners and self._task is not None:
-                    task, self._task = self._task, None
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
+        latest = None
+        for source, credential in _equity_feeds(self._credentials):
+            async with self._subscribe(symbol, source, credential) as (feed, queue):
+                started = self._clock()
+                while True:
+                    last_update = max(started, feed.last_updates.get(symbol, started))
+                    delay = _equity_timeout(self._clock(), last_update)
+                    if delay <= 0:
+                        break
+                    try:
+                        async with asyncio.timeout(delay):
+                            quote = await queue.get()
+                    except TimeoutError:
+                        continue
+                    if quote is None:
+                        break
+                    if latest is None or (quote.asOf >= latest.asOf and quote != latest):
+                        latest = quote
+                        yield quote
+        raise FeedUnavailable

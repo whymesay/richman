@@ -187,9 +187,9 @@ export function LabPage() {
       </div>}>
         <PredictionMetrics result={statistics} />
         <details className="research-details"><summary>概率校准与分组表现</summary>
-          <DataTable caption="概率校准" labels={['预测概率区间', '已验证样本', '平均概率', '实际命中率']}>
+          <DataTable caption="概率校准" labels={['预测概率区间', '已验证样本', '平均概率', '实际命中率']} numericColumns={[1, 2, 3]}>
             {statistics.calibration.map((bucket) => <tr key={bucket.lowerProbability}><th scope="row">{ratio(bucket.lowerProbability)} 至 {ratio(bucket.upperProbability)}</th>
-              <td>{bucket.sampleCount}</td><td>{ratio(bucket.meanProbability)}</td><td>{ratio(bucket.hitRate)}</td></tr>)}
+              <td className="table-number">{bucket.sampleCount}</td><td className="table-number">{ratio(bucket.meanProbability)}</td><td className="table-number">{ratio(bucket.hitRate)}</td></tr>)}
           </DataTable>
           {Object.entries({ '信号类型': statistics.bySignalType, '模型版本': statistics.byModelVersion }).map(([label, groups]) => Object.keys(groups).length > 0 && (
             <DataTable key={label} caption={`按${label}比较`} labels={[label, '已验证 / 样本', '命中率', '相对基准', '最大不利波动', 'Brier Score']}>
@@ -628,7 +628,7 @@ export function PortfolioPage() {
             <div><dt>已估值持仓</dt><dd>{summary.pricedPositionCount}</dd></div>
             <div><dt>过期行情</dt><dd>{summary.stalePositionCount}</dd></div>
           </dl>
-          <p className="research-meta">最早报价 <UtcTime value={summary.oldestPriceAt} /></p>
+          <p className="research-meta"><span>最早报价 <UtcTime value={summary.oldestPriceAt} /></span></p>
           <div className="research-grid">
             <div className="research-subsection">
               <SectorAllocation exposures={summary.sectorExposures} currency={currency} />
@@ -693,8 +693,10 @@ export function PortfolioPage() {
           </form></Panel>
         </div>
       </div>
-      {analysis.correlations.length > 0 && <Panel title="收益相关性"><DataTable caption="持仓和基准相关性" labels={['标的组合', '共同样本', '相关系数']}>
-        {analysis.correlations.map((item) => <tr key={`${item.instrumentId}-${item.otherInstrumentId}`}><th scope="row">{labelSymbol(item.instrumentId)} / {labelSymbol(item.otherInstrumentId)}</th><td>{item.sampleCount}</td><td>{formatNumber(item.correlation)}</td></tr>)}
+      {analysis.correlations.length > 0 && <Panel title="收益相关性"><DataTable caption="持仓和基准相关性" labels={['标的组合', '共同样本', '相关系数']} numericColumns={[1, 2]}>
+        {analysis.correlations.map((item) => <tr key={`${item.instrumentId}-${item.otherInstrumentId}`}>
+          <th scope="row">{labelSymbol(item.instrumentId)} / {labelSymbol(item.otherInstrumentId)}</th>
+          <td className="table-number">{item.sampleCount}</td><td className="table-number">{formatNumber(item.correlation)}</td></tr>)}
       </DataTable></Panel>}
       <div className="research-grid">
         <Panel title="相关情报"><EventList events={portfolio.events} detailed /></Panel>

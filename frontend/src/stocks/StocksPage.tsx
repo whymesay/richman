@@ -202,7 +202,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   } : null;
 
   return (
-    <>
+    <div className="stock-overview">
       <StockQuote
         instrument={instrument}
         marketMeta={marketMeta}
@@ -256,7 +256,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
           </div>
         </aside>
       </div>
-    </>
+    </div>
   );
 }
 

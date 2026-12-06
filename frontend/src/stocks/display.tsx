@@ -36,8 +36,8 @@ export function SourceNote({ meta }: { meta: SourceMeta }) {
         <span>来源 {isDemoSource(meta) ? '本地样例' : meta.source}</span>
         <span className={`stock-source-status source-${meta.status}`}>{sourceStatuses[meta.status]}</span>
       </div>
-      {meta.through && <span>数据截至 <UtcTime value={meta.through} /></span>}
-      {meta.fetchedAt && <span>采集时间 <UtcTime value={meta.fetchedAt} /></span>}
+      {meta.through && <span className="stock-source-line">数据截至 <UtcTime value={meta.through} /></span>}
+      {meta.fetchedAt && <span className="stock-source-line">采集时间 <UtcTime value={meta.fetchedAt} /></span>}
     </div>
   );
 }

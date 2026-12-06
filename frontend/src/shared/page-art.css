@@ -1,4 +1,5 @@
 .page-hero {
+  --hero-action-gap: 16px;
   position: relative;
   isolation: isolate;
   display: grid;
@@ -14,6 +15,7 @@
 }
 
 .page-hero[data-theme='dashboard'] {
+  --hero-action-gap: 19px;
   min-block-size: clamp(190px, 20vw, 246px);
   padding: clamp(22px, 3vw, 38px);
 }
@@ -71,17 +73,24 @@
 }
 
 .page-hero-content { min-inline-size: 0; max-inline-size: 37rem; }
-.page-hero-title { display: flex; align-items: center; gap: 9px; }
+.page-hero-title { display: flex; align-items: center; gap: 10px; }
 .page-hero h1 {
+  min-inline-size: 0;
   color: var(--ink);
-  font: 770 clamp(1.9rem, 3.25vw, 2.85rem)/1.09 var(--heading-font);
-  letter-spacing: -.04em;
+  font: 770 clamp(1.65rem, 3.25vw, 2.85rem)/1.16 var(--heading-font);
+  letter-spacing: -.025em;
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 .page-hero[data-theme='dashboard'] h1 { font-size: clamp(2rem, 4.25vw, 3.55rem); }
-.page-hero-content > p { margin-block-start: 8px; color: var(--secondary); font-size: .9rem; }
-.page-hero-actions { gap: 8px; margin-block-start: 15px; }
-.page-hero[data-theme='dashboard'] .page-hero-actions { margin-block-start: 19px; }
+.page-hero-content > p {
+  margin-block-start: 10px;
+  color: var(--secondary);
+  font-size: .9rem;
+  line-height: 1.65;
+  text-wrap: balance;
+}
+.page-hero .page-hero-actions { gap: 8px 10px; margin-block-start: var(--hero-action-gap); }
 .page-hero .research-ghost-link {
   --button-fill: rgb(21 22 34 / 84%);
   --button-line: color-mix(in srgb, var(--accent) 25%, var(--rule));
@@ -114,7 +123,7 @@
 }
 
 @media (max-width: 720px) {
-  .page-hero, .page-hero[data-theme='dashboard'] { min-block-size: 150px; padding: 18px 16px; }
+  .page-hero, .page-hero[data-theme='dashboard'] { --hero-action-gap: 14px; min-block-size: 150px; padding: 18px 16px; }
   .page-hero[data-theme='dashboard'] { min-block-size: 192px; }
   .page-hero-art { inline-size: 100%; }
   .page-hero-art img { object-position: 70% center; }
@@ -124,8 +133,8 @@
   }
   .page-hero-ambience { inset-inline-start: 46%; }
   .page-hero-content > p { font-size: .82rem; }
-  .page-hero .page-hero-actions { gap: 6px; margin-block-start: 13px; }
-  .page-hero .page-hero-actions > :is(a, button) { --button-pad: 8px; font-size: .76rem; }
+  .page-hero .page-hero-actions { gap: 8px; }
+  .page-hero .page-hero-actions > :is(a, button) { --button-pad: 9px; font-size: .8rem; }
   .page-art-icon { inline-size: 36px; block-size: 36px; }
 }
 

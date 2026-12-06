@@ -333,7 +333,7 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
         defaultValue={draft.conditionId ?? ''} readOnly={!!tracking} spellCheck={false} autoCapitalize="none" placeholder="0x…"
         aria-describedby={tracking ? undefined : 'monitor-condition-help'} /></label>
       {!tracking && <p className="research-meta" id="monitor-condition-help">输入以 0x 开头的 64 位十六进制条件 ID，可从 Polymarket 市场详情复制。</p>}
-      {tracking && !market && <p className="research-meta">合约结束时间 <UtcTime value={tracking.marketEndUtc ?? null} /></p>}
+      {tracking && !market && <p className="research-meta"><span>合约结束时间 <UtcTime value={tracking.marketEndUtc ?? null} /></span></p>}
       <div className="research-fields">
         <label className="research-field"><span>跟踪结果</span><select name="probabilityOutcome" value={outcome} onChange={(event) => setOutcome(event.target.value)}>
           {outcomeOptions.map((label) => <option key={label}>{label}</option>)}</select></label>
@@ -404,7 +404,7 @@ export function AgentsPage() {
         {source && <ArchivedClaim source={source} />}
         {market && <div className="research-origin">
           <Link className="text-link" to={origin}>{market.question}</Link>
-          <p className="research-meta">合约结束时间 <UtcTime value={market.marketEndUtc} /></p>
+          <p className="research-meta"><span>合约结束时间 <UtcTime value={market.marketEndUtc} /></span></p>
           {market.rulesText && <details className="quote-details"><summary>查看结算规则</summary><p className="source-text">{market.rulesText}</p></details>}
         </div>}
         {market && !canTrackMarket(market) ? <Notice tone="warning">此合约当前无法创建跟踪任务。</Notice> :
@@ -440,16 +440,17 @@ export function AgentsPage() {
           return <li className="research-list-item" key={monitor.id}>
             <div className="research-row-title"><h3>{monitor.name}</h3>
               <span className="research-tag" data-tone={monitor.enabled ? undefined : 'quiet'}>{monitor.enabled ? '已启用' : expired ? '已到期' : '已暂停'}</span></div>
-            <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次例行 <LocalTime value={monitor.nextRunAt} /></>}
+            <p className="research-meta"><span>{triggerLabel[monitor.trigger]}</span>
+              {monitor.enabled && <span>下次例行 <LocalTime value={monitor.nextRunAt} /></span>}
               {monitor.sourceClaim && <Link className="text-link" to={claimPath(monitor.sourceClaim)}>原研究结论</Link>}
               {monitor.trigger === 'probability' && monitor.conditionId && <Link className="text-link" to={marketDetailPath(monitor.conditionId)}>
                 查看合约 · {monitor.probabilityOutcome}
               </Link>}</p>
-            {tracking && <p className="research-meta">{probabilityModeLabel[tracking.mode ?? 'adjacent']}
-              {deadline && <> · 截止 <UtcTime value={deadline} /></>}</p>}
-            {monitor.lastSuccessAt && <p className="research-meta">最近成功 <LocalTime value={monitor.lastSuccessAt} /></p>}
-            {monitor.lastError && <p className="research-meta">{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次
-              {monitor.nextRetryAt && <> · 下次重试 <LocalTime value={monitor.nextRetryAt} /></>}</p>}
+            {tracking && <p className="research-meta"><span>{probabilityModeLabel[tracking.mode ?? 'adjacent']}</span>
+              {deadline && <span>截止 <UtcTime value={deadline} /></span>}</p>}
+            {monitor.lastSuccessAt && <p className="research-meta"><span>最近成功 <LocalTime value={monitor.lastSuccessAt} /></span></p>}
+            {monitor.lastError && <p className="research-meta"><span>{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次</span>
+              {monitor.nextRetryAt && <span>下次重试 <LocalTime value={monitor.nextRetryAt} /></span>}</p>}
             <div className="research-actions research-row-actions"><button className="secondary-button" type="button" aria-label={`编辑 ${monitor.name}`} disabled={!!sourceDraft || planning} onClick={() => startEdit(monitor)}>编辑</button>
               <button className="secondary-button" type="button" aria-label={`${running ? '正在运行' : '立即运行'} ${monitor.name}`}
                 aria-busy={running} disabled={action.busy || expired} onClick={() => void action.execute(async () => {
@@ -493,7 +494,7 @@ export function MacroPage() {
       <Panel title="最新宏观观测" action={seriesIds.size > 0 && <Link className="text-link" to="/sources">来源设置</Link>}>
         {seriesIds.size > 0 && configured === false && <Notice>尚未启用宏观数据源。可在来源设置中查看当前配置。</Notice>}
         {seriesIds.size > 0 && invalidConfig && <Notice tone="warning">最近一次研究发现宏观数据源的凭据缺失或无效。</Notice>}
-        {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测">
+        {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测" numericColumns={[2]}>
           {[...seriesIds].map((id) => {
             const series = observations.get(id);
             const status = getMacroSource(source.statuses, id)?.status;
@@ -503,8 +504,9 @@ export function MacroPage() {
             return <tr key={id}>
               <th scope="row">{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{label}</a> : label}</th>
               <td>{status ? <span className="research-tag" data-state={status}>{macroStatusLabel[status]}</span> : '—'}</td>
-              <td>{formatNumber(last?.value)}{last && series?.unit === 'Percent' ? ' %' : ''}</td>
-              <td>{last?.date ?? '—'}</td><td>{last?.vintageDate ?? '—'}</td>
+              <td className="table-number">{formatNumber(last?.value)}{last && series?.unit === 'Percent' ? ' %' : ''}</td>
+              <td>{last?.date ? <time dateTime={last.date}>{last.date}</time> : '—'}</td>
+              <td>{last?.vintageDate ? <time dateTime={last.vintageDate}>{last.vintageDate}</time> : '—'}</td>
             </tr>;
           })}
         </DataTable> : invalidConfig ? <StatePanel layout="compact" kind="error" title="宏观数据源凭据缺失或无效"
@@ -538,8 +540,9 @@ export function MacroPage() {
         </form><Feedback {...task} />
           {task.busy && !vintage && <LoadingSkeleton variant="table" label="正在获取历史观测…" />}
           {vintage && <div className="research-subsection"><h3>{vintage.title} · 截至 {vintageDate} 可用的观测</h3>
-            {vintage.observations.length ? <DataTable labels={['观测日期', '数值', '查询版本']} caption="宏观历史版本">
-              {vintage.observations.slice(-12).reverse().map((row) => <tr key={row.date}><th scope="row">{row.date}</th><td>{formatNumber(row.value)}</td><td>{row.vintageDate}</td></tr>)}
+            {vintage.observations.length ? <DataTable labels={['观测日期', '数值', '查询版本']} caption="宏观历史版本" numericColumns={[1]}>
+              {vintage.observations.slice(-12).reverse().map((row) => <tr key={row.date}><th scope="row"><time dateTime={row.date}>{row.date}</time></th>
+                <td className="table-number">{formatNumber(row.value)}</td><td><time dateTime={row.vintageDate}>{row.vintageDate}</time></td></tr>)}
             </DataTable> : <StatePanel layout="compact" title="此次查询未返回观测" description="可选择其他指标或截至日期。" />}
           </div>}
         </Panel>
@@ -670,7 +673,7 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
     <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}>
       <div className="research-origin">
         <p>{result.question}</p>
-        <p className="research-meta">保存于 <UtcTime value={result.createdAt} /></p>
+        <p className="research-meta"><span>保存于 <UtcTime value={result.createdAt} /></span></p>
       </div>
       {result.plan && <WorkspacePlanDetails plan={result.plan} headline={result.reading.headline} />}
       <Claims items={result.reading.summary} evidence={result.evidence} evidenceLink={evidenceLink} />
@@ -925,7 +928,7 @@ export function SettingsPage() {
   </PageHeading>
     <div className="research-stack">
       <Panel title="运行配置" action={<Link className="text-link" to="/agents">管理自动研究任务</Link>}>
-        <dl className="research-metrics">
+        <dl className="research-metrics settings-metrics">
           <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div>
           <div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
           <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>

@@ -365,9 +365,10 @@ function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
           {!isCrypto && instrument.name !== instrument.symbol && <span className="stock-name">{instrument.name}</span>}
           {isDemoSource(marketMeta) && <FixtureBadge />}
         </div>
-        {isCrypto
-          ? <p>交易场所 {venue ?? '暂不可用'} · 报价币种 {quoteCurrency} · {instrument.timezone}</p>
-          : <p>{[venue, quoteCurrency, instrument.timezone].filter(Boolean).join(' · ')}</p>}
+        <p className="stock-identity-meta">
+          {isCrypto ? <span>交易场所 {venue ?? '暂不可用'}</span> : venue && <span>{venue}</span>}{' '}
+          <span>{isCrypto && '报价币种 '}{[quoteCurrency, instrument.timezone].filter(Boolean).join(' · ')}</span>
+        </p>
       </div>
     </div>
   );
@@ -389,7 +390,7 @@ function QuoteDetails({ quote, currency }: { quote: LatestQuote | null; currency
   return (
     <div className="stock-latest-quote">
       <span>最新报价</span>
-      <strong>{formatPrice(quote.price)} <span>{currency}</span></strong>
+      <strong className="stock-price-reading">{formatPrice(quote.price)} <span className="stock-quote-currency">{currency}</span></strong>
       {change !== null && <span className={`stock-latest-change ${change > 0 ? 'change-up' : change < 0 ? 'change-down' : ''}`}>{formatChange(change)}</span>}
       <span className="stock-latest-source">{quoteSources[quote.source] ?? quote.source} · <UtcTime value={quote.asOf} /></span>
     </div>
@@ -420,7 +421,8 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, latestQuote,
         <div className="stock-quote-metrics">
           <dl className="stock-metrics" aria-label={`${reading.sessionDate} 指标`}>
             <div className="stock-close">
-              <dt>收盘价</dt><dd>{formatPrice(reading.close)} <span>{quoteCurrency}</span></dd>
+              <dt>收盘价</dt>
+              <dd className="stock-price-reading">{formatPrice(reading.close)} <span className="stock-quote-currency">{quoteCurrency}</span></dd>
             </div>
             <div id={indicatorTarget('dayChangePct')} tabIndex={-1}>
               <dt>{metricLabels.dayChangePct}</dt>

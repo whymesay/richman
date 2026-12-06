@@ -154,6 +154,7 @@ h1[tabindex='-1']:focus { outline: none; }
 .market-cell-date { color: var(--secondary); font-size: 0.78rem; }
 .market-table .market-time, .market-detail .market-time { font-family: var(--mono-font); }
 .market-time { font-variant-numeric: tabular-nums; }
+.market-time-clock { white-space: nowrap; }
 
 .back-link, .text-link {
   color: var(--accent);

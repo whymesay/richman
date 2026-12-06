@@ -85,8 +85,7 @@
 .ui-state[data-layout='compact'] .ui-state-actions { grid-column: 2; margin-block-start: 0; justify-content: flex-start; }
 .ui-state[data-illustrated] {
   container-type: inline-size;
-  grid-template-columns: auto minmax(0, max-content);
-  justify-content: center;
+  grid-template-columns: auto minmax(0, 1fr);
   justify-items: start;
   align-items: center;
   gap: 7px clamp(10px, 2.8vw, 24px);
@@ -96,7 +95,9 @@
   background: radial-gradient(ellipse at 25% 35%, var(--accent-soft), transparent 62%), var(--surface);
   text-align: start;
 }
-.ui-state[data-illustrated] .ui-state-illustration { grid-row: 1 / span 2; }
+.ui-state[data-illustrated] .ui-state-illustration { grid-row: 1; }
+.ui-state[data-illustrated]:has(.ui-state-actions) .ui-state-illustration { grid-row: 1 / span 2; }
+.ui-state[data-illustrated] .ui-state-copy { grid-column: 2; }
 .ui-state[data-illustrated] .ui-state-actions { grid-column: 2; justify-content: flex-start; }
 @media (prefers-reduced-motion: no-preference) {
   .ui-state :is(.ui-state-icon, .ui-state-illustration) { animation: ui-state-art-in var(--motion-enter) backwards; }
@@ -211,5 +212,8 @@
 
 @media (forced-colors: active) {
   .ui-state, .ui-state-icon, .ui-loading-status { border-color: CanvasText; }
+  .ui-state[data-illustrated] { grid-template-columns: minmax(0, 1fr); }
+  .ui-state-illustration { display: none; }
+  .ui-state[data-illustrated] :is(.ui-state-copy, .ui-state-actions) { grid-column: 1; }
   .ui-skeleton span { background: GrayText; forced-color-adjust: none; }
 }

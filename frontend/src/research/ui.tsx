@@ -107,7 +107,7 @@ export function DataTable({ labels, children, caption, stickyFirst, numericColum
   labels: string[]; caption: string; stickyFirst?: boolean; numericColumns?: number[];
 }>) {
   return (
-    <TableFrame label={caption}>
+    <TableFrame label={caption} className="research-table">
       <table className="ui-table research-data-table" data-sticky={stickyFirst ? 'first' : undefined}><caption className="sr-only">{caption}</caption>
         <thead><tr>{labels.map((label, index) => (
           <th key={label} scope="col" className={numericColumns.includes(index) ? 'table-number' : undefined}>{label}</th>
@@ -123,6 +123,7 @@ export type EvidenceLinkFor = (id: string) => Pick<LinkProps, 'to' | 'state' | '
 export function EvidenceLinks({ ids, evidence = [], reportId, evidenceLink }: {
   ids: string[]; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
 }) {
+  if (!ids.length) return null;
   const titles = new Map(evidence.map((item) => [item.id, item.title]));
   const query = reportId ? `?reportId=${encodeURIComponent(reportId)}` : '';
   return <span className="research-citations">{[...new Set(ids)].map((id, index) => (
@@ -138,27 +139,28 @@ function MaterialDetails({ material, nature }: { material: ResearchMaterial; nat
   return <>
     {material.accession && <p>SEC 文件编号 {material.accession} · {material.form}
       {material.filed && ` · 申报日 ${material.filed}`}{material.reportDate && ` · 报告日期 ${material.reportDate}`}</p>}
-    {material.financials.length > 0 && <DataTable caption="已披露财务数据" labels={['指标', '报告期', '披露值', '对照期', '对照值', '变动']}>
+    {material.financials.length > 0 && <DataTable caption="已披露财务数据" labels={['指标', '报告期', '披露值', '对照期', '对照值', '变动']}
+      numericColumns={[2, 4, 5]}>
       {material.financials.map((row) => {
         const url = safeSourceUrl(row.url);
         const delta = row.previousValue === null ? null : row.value - row.previousValue;
         return <tr key={row.label}>
           <th scope="row">{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{row.label} ↗</a> : row.label}</th>
-          <td>{row.start ? `${row.start} 至 ` : '截至 '}{row.end}</td><td>{formatNumber(row.value)} {row.unit}</td>
+          <td>{row.start ? `${row.start} 至 ` : '截至 '}{row.end}</td><td className="table-number">{formatNumber(row.value)} {row.unit}</td>
           <td>{row.previousEnd ? `${row.previousStart ? `${row.previousStart} 至 ` : '截至 '}${row.previousEnd}` : '—'}</td>
-          <td>{row.previousValue === null ? '—' : `${formatNumber(row.previousValue)} ${row.unit}`}</td>
-          <td>{delta === null ? '—' : `${delta > 0 ? '+' : ''}${formatNumber(delta)} ${row.unit === '%' ? '个百分点' : row.unit}`}</td>
+          <td className="table-number">{row.previousValue === null ? '—' : `${formatNumber(row.previousValue)} ${row.unit}`}</td>
+          <td className="table-number">{delta === null ? '—' : `${delta > 0 ? '+' : ''}${formatNumber(delta)} ${row.unit === '%' ? '个百分点' : row.unit}`}</td>
         </tr>;
       })}
     </DataTable>}
     {outlook && <>
       <p>{outlookUrl ? <a className="text-link" href={outlookUrl} target="_blank" rel="noreferrer">{outlook.period} 管理层指引 ↗</a> : `${outlook.period} 管理层指引`}
         {outlook.comparisonPeriod && ` · 公告对照财季 ${outlook.comparisonPeriod}`} · 待实际披露验证</p>
-      <DataTable caption="管理层指引区间" labels={['指标', '口径', '下限', '上限']}>
+      <DataTable caption="管理层指引区间" labels={['指标', '口径', '下限', '上限']} numericColumns={[2, 3]}>
         {outlook.ranges.map((row) => <tr key={`${row.label}-${row.basis}`}>
           <th scope="row">{row.label}</th><td>{row.basis}</td>
-          {row.approximate ? <td colSpan={2}>约 {formatNumber(row.low)} {row.unit}</td>
-            : <><td>{formatNumber(row.low)} {row.unit}</td><td>{formatNumber(row.high)} {row.unit}</td></>}
+          {row.approximate ? <td colSpan={2} className="table-number">约 {formatNumber(row.low)} {row.unit}</td>
+            : <><td className="table-number">{formatNumber(row.low)} {row.unit}</td><td className="table-number">{formatNumber(row.high)} {row.unit}</td></>}
         </tr>)}
       </DataTable>
     </>}
@@ -229,11 +231,11 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
         {sampleWindow && (pairedReturns == null ? <p className="research-muted">此归档未保存逐日收益。</p>
           : pairedReturns.length === 0 ? <p className="research-muted">此窗口没有匹配的日收益。</p>
             : <>
-              <DataTable caption="计算使用的逐日收益" labels={['会话日期', ...item.instruments]}>
+              <DataTable caption="计算使用的逐日收益" labels={['会话日期', ...item.instruments]} numericColumns={[1, 2]}>
                 {pairedReturns.map(({ sessionDate, leftReturn, rightReturn }) => <tr key={sessionDate}>
                   <th scope="row">{sessionDate}</th>
-                  <td>{pairedReturnFormat.format(leftReturn)}</td>
-                  <td>{pairedReturnFormat.format(rightReturn)}</td>
+                  <td className="table-number">{pairedReturnFormat.format(leftReturn)}</td>
+                  <td className="table-number">{pairedReturnFormat.format(rightReturn)}</td>
                 </tr>)}
               </DataTable>
               <p><a className="text-link" target="_blank" rel="noreferrer"

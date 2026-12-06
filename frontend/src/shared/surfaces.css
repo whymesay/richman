@@ -26,6 +26,7 @@
 }
 .ui-table-hint-arrow {
   display: inline-grid;
+  flex: none;
   inline-size: 21px;
   block-size: 20px;
   place-items: center;
@@ -36,8 +37,8 @@
   font: 650 .85rem/1 var(--heading-font);
 }
 .ui-table {
-  --table-padding-x: 11px;
-  --table-padding-y: 9px;
+  --table-padding-x: 12px;
+  --table-padding-y: 10px;
   inline-size: 100%;
   border-spacing: 0;
   font-size: .84rem;
@@ -68,7 +69,7 @@
 }
 :where(.ui-table) tbody th { color: var(--ink); font-weight: 650; }
 :where(.ui-table) tbody tr:last-child > :is(th, td) { border-block-end: 0; }
-:where(.ui-table) tbody td time { white-space: nowrap; }
+:where(.ui-table) tbody time { white-space: nowrap; }
 :where(.ui-table[data-sticky='first']) tr > :is(th, td):first-child {
   position: sticky;
   z-index: 1;
@@ -200,6 +201,7 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
 }
 .ui-notice-icon::before { content: var(--notice-glyph); }
 .ui-notice-copy { min-inline-size: 0; overflow-wrap: anywhere; }
+.ui-notice-copy p + p { margin-block-start: 6px; }
 .ui-notice-copy a { text-underline-offset: 3px; }
 @keyframes ui-notice-in { from { opacity: .7; translate: 0 4px; } }
 

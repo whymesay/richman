@@ -138,7 +138,11 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
         </div>
         <div className="ui-dialog-actions stock-picker-footer">
           <span role="status">{options.length} 个匹配标的</span>
-          <span className="stock-picker-keys" id={`${id}-keys`}><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>Enter</kbd> 确认 <kbd>Esc</kbd> 关闭</span>
+          <span className="stock-picker-keys" id={`${id}-keys`}>
+            <span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span>{' '}
+            <span><kbd>Enter</kbd> 确认</span>{' '}
+            <span><kbd>Esc</kbd> 关闭</span>
+          </span>
         </div>
       </dialog>
     </>

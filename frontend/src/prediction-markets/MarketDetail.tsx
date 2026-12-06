@@ -40,17 +40,19 @@ function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
         <h3>{outcome.label}</h3>
         {probability !== null && <span className="outcome-method">{quoteMethodLabels[method]}</span>}
       </div>
-      {probability === null || ratio === null ? (
-        <>
-          <p className="outcome-value outcome-empty">暂无报价</p>
-          <p className="outcome-context missing-reason">{outcome.reason ? quoteReasonLabels[outcome.reason] : '数据源未提供有效报价。'}</p>
-        </>
-      ) : (
-        <>
-          <p className="outcome-value">{probability}</p>
-          <RatioTrack value={ratio} />
-        </>
-      )}
+      <div>
+        {probability === null || ratio === null ? (
+          <>
+            <p className="outcome-value outcome-empty">暂无报价</p>
+            <p className="outcome-context missing-reason">{outcome.reason ? quoteReasonLabels[outcome.reason] : '数据源未提供有效报价。'}</p>
+          </>
+        ) : (
+          <>
+            <p className="outcome-value">{probability}</p>
+            <RatioTrack value={ratio} />
+          </>
+        )}
+      </div>
     </div>
   );
 }

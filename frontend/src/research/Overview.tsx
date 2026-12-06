@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { PointerEvent, ReactNode } from 'react';
 import { Link, useLoaderData, useSearchParams } from 'react-router';
 import { BrandIcon } from '../shared/brand-icon';
@@ -68,6 +68,7 @@ function MarkTime({ mark }: { mark: Mark }) {
 }
 
 function Tile({ mark, report }: { mark: Mark; report: Report }) {
+  const contextId = useId();
   const [pressedPointer, setPressedPointer] = useState<number | null>(null);
   const change = report.changes.find((item) => item.id === mark.id);
   const move = mark.category === 'probability' ? change?.delta ?? null : mark.move;
@@ -78,7 +79,10 @@ function Tile({ mark, report }: { mark: Mark; report: Report }) {
     <MarketCategoryIcon category={mark.category} />
     <span className="dash-tile-identity-text">
       <strong className="dash-tile-label">{mark.name}</strong>
-      <span className="dash-tile-category">{categoryLabels[mark.category]}</span>
+      <span className="dash-tile-context" id={contextId}>
+        <span className="dash-tile-category">{categoryLabels[mark.category]}</span>
+        {mark.source === 'demo' ? <FixtureBadge /> : <span className="dash-tile-source">{sourceLabel[mark.source] ?? mark.source}</span>}
+      </span>
     </span>
   </>;
   function releasePress(event: PointerEvent<HTMLLIElement>) {
@@ -93,9 +97,8 @@ function Tile({ mark, report }: { mark: Mark; report: Report }) {
       <span className="dash-tile-light" aria-hidden="true" />
       <div className="research-tile-top">
         {to ? <Link className="dash-tile-identity dash-tile-link" to={to} aria-label={mark.name}
-          aria-description={categoryLabels[mark.category]}>{identity}</Link>
+          aria-describedby={contextId}>{identity}</Link>
           : <div className="dash-tile-identity">{identity}</div>}
-        {mark.source === 'demo' ? <FixtureBadge /> : <span className="dash-tile-source">{sourceLabel[mark.source] ?? mark.source}</span>}
       </div>
       <div className="research-tile-value">
         <div className="research-tile-price">
@@ -307,7 +310,7 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
   const probabilitySignals = report.signals.filter((signal) => signal.kind === 'probability');
   const prioritySignals = probabilitySignals.length > 0 ? probabilitySignals : report.signals.slice(0, 3);
 
-  return <div className="research-stack">
+  return <div className="research-stack research-report">
     {highlights.length > 0 && <ul className="research-tiles" aria-label="主要市场观察">{highlights.map((mark) => <Tile key={mark.id} mark={mark} report={report} />)}</ul>}
     <section className="research-lead" aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
@@ -324,7 +327,7 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
             <h2 id="research-lead-title">{report.reading.headline}</h2>
           </div>
         </div>
-        {report.method === 'rules' && report.modelDiagnostic && <p className="research-muted">
+        {report.method === 'rules' && report.modelDiagnostic && <p className="research-note">
           {report.modelDiagnostic.model && <>{report.modelDiagnostic.model} · </>}{modelDiagnosticLabel(report.modelDiagnostic)}
         </p>}
         <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} section="summary" />
@@ -405,9 +408,9 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
     </div>
 
     <details className="research-details research-extra"><summary>全部行情、数据源状态与研究局限</summary>
-      <DataTable caption="本轮全部市场观测" labels={['标的或指标', '最新值', '本期变化', '来源', '数据时点', '时效', '引用']}>
-        {report.marks.map((mark) => <tr key={mark.id}><th scope="row">{mark.name}</th><td>{formatNumber(mark.value)} {mark.unit}</td>
-          <td>{signed(mark.move, mark.moveUnit)}</td><td>{sourceLabel[mark.source] ?? mark.source}</td>
+      <DataTable caption="本轮全部市场观测" labels={['标的或指标', '最新值', '本期变化', '来源', '数据时点', '时效', '引用']} numericColumns={[1, 2]}>
+        {report.marks.map((mark) => <tr key={mark.id}><th scope="row">{mark.name}</th><td className="table-number">{formatNumber(mark.value)} {mark.unit}</td>
+          <td className="table-number">{signed(mark.move, mark.moveUnit)}</td><td>{sourceLabel[mark.source] ?? mark.source}</td>
           <td>{mark.date && mark.asOf && <>{mark.date}<br /></>}<MarkTime mark={mark} /></td><td><MarkFreshness mark={mark} /></td>
           <td><EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} /></td></tr>)}
       </DataTable>
@@ -488,7 +491,7 @@ export function RadarPage() {
   return <><PageHero theme="radar" title="机会雷达" description="从量价异动、跨市场背离和事件线索中筛选值得核对的变化。" />
     <NewResearchNotice reportId={report?.id} initialId={initial.report?.id} />
     {report ? <div className="research-grid research-grid-wide">
-      <Panel title="本轮信号" action={<span className="research-meta">报告生成 <UtcTime value={report.createdAt} /></span>}>
+      <Panel title="本轮信号" action={<span className="research-muted">报告生成 <UtcTime value={report.createdAt} /></span>}>
         <div className="research-filter-row">
           <label className="research-field research-filter-select"><span>信号类型</span><select value={kind}
             onChange={(event) => setQuery(event.target.value ? { kind: event.target.value } : {})}>
@@ -524,7 +527,7 @@ export function HistoryPage() {
           <div className="research-row-title">
             <h3><Link className="text-link" to={reportPath(report.id)}>{report.headline}</Link></h3><MethodLabel method={report.method} />
           </div>
-          <p className="research-meta">{periodLabel[report.period]} · <UtcTime value={report.createdAt} /></p>
+          <p className="research-meta"><span>{periodLabel[report.period]} · <UtcTime value={report.createdAt} /></span></p>
         </li>)}</ol></div> : <StatePanel layout="compact" illustration={<PageArt theme="history" kind="empty" />}
           title={filtered ? '暂无匹配报告' : '暂无研究归档'}
           description={filtered ? '调整日期、标的或其他筛选条件，再查看已保存的报告。' : '在市场总览生成研究后，可在此打开报告及原始证据。'}

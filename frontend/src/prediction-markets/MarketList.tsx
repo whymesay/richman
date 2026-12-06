@@ -196,7 +196,7 @@ export function MarketListPage() {
                   <tr role="row" key={market.conditionId}>
                     <td role="cell" className="market-cell-title">
                       <Link id={linkId} className="market-link" to={marketDetailPath(market.conditionId)} state={detailState(linkId)}>
-                        {market.question}<span className="market-arrow" aria-hidden="true">→</span>
+                        <span>{market.question}</span><span className="market-arrow" aria-hidden="true">→</span>
                       </Link>
                       {market.eventTitle && <div className="market-context">{market.eventTitle}</div>}
                     </td>

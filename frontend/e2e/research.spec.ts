@@ -71,6 +71,7 @@ test('generates a demo report and reopens its archived evidence', async ({ page 
 });
 
 test('searches and opens a page with the keyboard, and restores focus on Escape', async ({ page }) => {
+  const desktopViewport = page.viewportSize()!;
   await page.goto('/macro');
   const trigger = page.getByRole('button', { name: '快速跳转' });
   await trigger.click();
@@ -119,6 +120,13 @@ test('searches and opens a page with the keyboard, and restores focus on Escape'
   await expect(page).toHaveURL(/\/macro$/);
   await expect(menuDrawer).toBeHidden();
   await expect(page.getByRole('heading', { name: '宏观经济', exact: true })).toBeFocused();
+
+  await page.setViewportSize({ width: 1000, height: 844 });
+  await menu.click();
+  await expect(menuDrawer).toBeVisible();
+  await page.setViewportSize(desktopViewport);
+  await expect(menuDrawer).toBeHidden();
+  await expect(page.getByRole('navigation', { name: '终端导航' })).toBeVisible();
 });
 
 test('submits a dropdown filter by keyboard and clears a draft on an unfiltered URL', async ({ page }) => {

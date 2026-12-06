@@ -9,7 +9,7 @@ export function UtcTime({ value }: { value: string | null }) {
   }
 
   const iso = date.toISOString();
-  return <time className="market-time" dateTime={iso}>{iso.slice(0, 16).replace('T', ' ')} UTC</time>;
+  return <time className="market-time" dateTime={iso}>{iso.slice(0, 10)} <span className="market-time-clock">{iso.slice(11, 16)} UTC</span></time>;
 }
 
 export function safeSourceUrl(value: string | null | undefined) {

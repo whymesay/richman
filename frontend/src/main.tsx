@@ -77,7 +77,7 @@ const navigationGroups: { title: string; items: NavigationItem[] }[] = [
   ] },
 ];
 const navigationItems = navigationGroups.flatMap(({ items }) => items);
-const compactNavigation = '(max-width: 960px)';
+const compactNavigation = '(max-width: 1040px)';
 const navigationKeywords: Record<string, string> = {
   '/': '首页 overview dashboard', '/intelligence': '新闻 news', '/radar': '信号 signal',
   '/thesis': '论点 thesis', [stocksPath]: '股票 stock equity', [cryptoPath]: '币 crypto BTC',
@@ -227,7 +227,7 @@ function TerminalJump() {
   return <>
     <button className="button-quiet terminal-jump-trigger" type="button" aria-label="快速跳转" aria-haspopup="dialog"
       aria-keyshortcuts="Meta+K Control+K" onClick={openJump}>
-      <SearchIcon /><span>快速跳转</span><kbd aria-hidden="true">{shortcut}</kbd>
+      <SearchIcon /><span className="terminal-jump-label">快速跳转</span><kbd aria-hidden="true">{shortcut}</kbd>
     </button>
     <dialog className="ui-dialog terminal-jump" data-placement="top" aria-label="快速跳转" ref={dialog} onClose={() => setQuery('')} onKeyDown={moveFocus}
       onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>

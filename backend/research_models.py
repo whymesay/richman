@@ -8,7 +8,7 @@ from .models import SourceMeta, UtcDatetime
 from .research_materials import ResearchMaterial
 from .polymarket import CONDITION_ID
 from .research_cpi import CpiSourceStatus
-from .research_sources import CalendarRelease, FilingReference, MacroSeries
+from .research_sources import CalendarRelease, CalendarSubscription, FilingReference, MacroSeries
 
 
 ResearchPeriod = Literal["premarket", "intraday", "close", "weekly"]
@@ -411,6 +411,7 @@ class SourceSettings(BaseModel):
     notify: bool
     configured: list[str]
     credentials: list[CredentialProvider]
+    calendarSubscriptions: list[CalendarSubscription]
     instruments: list[str]
     unknownInstruments: list[str]
     conditionId: str | None

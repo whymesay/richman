@@ -155,7 +155,10 @@ class ResearchEngine:
         self.assets = configured_assets or defaults or list(instruments)[:6]
 
     def _configured_sources(self) -> ResearchSources:
-        return ResearchSources.from_env(fred_key=self.credentials.get("fred").key, gdelt_key=self.credentials.get("gdelt_cloud").key)
+        return ResearchSources.from_env(
+            fred_key=self.credentials.get("fred").key, gdelt_key=self.credentials.get("gdelt_cloud").key,
+            calendars=self.store.calendar_subscriptions,
+        )
 
     def set_credential(self, provider: CredentialProvider, credential: ApiCredential | None) -> None:
         with self._credential_lock:
@@ -178,6 +181,7 @@ class ResearchEngine:
             crypto = vendor_order("RICHMAN_CRYPTO_SOURCES", exchanges)
         market_vendors = set(equity).union(crypto, news)
         credentials = self.credentials.configured()
+        calendars = self.store.calendar_subscriptions()
         channels = {
             "Yahoo Finance": "yfinance" in market_vendors,
             "Alpha Vantage": "alpha_vantage" in market_vendors and "alpha_vantage" in credentials,
@@ -193,7 +197,7 @@ class ResearchEngine:
             "GDELT Cloud（宏观）": "gdelt_cloud" in self.sources.macro_vendors,
             "GDELT Cloud（财报）": "gdelt_cloud" in self.sources.filing_vendors,
             "RSS / Atom": bool(getenv("RICHMAN_RESEARCH_RSS")), "Binance USDⓈ-M 衍生品": self.use_derivatives,
-            "官方发布日历": bool(getenv("RICHMAN_RESEARCH_CALENDARS")),
+            "官方发布日历": bool(calendars),
         }
         latest = self.store.latest()
         watched = self._watched_assets()
@@ -202,6 +206,7 @@ class ResearchEngine:
                               modelConfigError=self.model_config_error,
                               notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
                               credentials=credentials,
+                              calendarSubscriptions=calendars,
                               instruments=[asset for asset in watched if asset in self.instruments],
                               unknownInstruments=[asset for asset in watched if asset not in self.instruments],
                               conditionId=self.condition, statuses=latest.sources if latest else [],

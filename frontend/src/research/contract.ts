@@ -135,9 +135,11 @@ export interface Run {
     nextAttemptAt: string | null; sentAt: string | null }[];
 }
 export type CredentialProvider = 'alpaca' | 'massive' | 'alpha_vantage' | 'finnhub' | 'fred' | 'gdelt_cloud' | 'skewtape' | 'openai' | 'local_model';
+export interface CalendarSubscription { name: string; url: string; instruments: string[] }
 export interface Settings {
   automatic: boolean; localModel: string | null; modelConfigError: string | null; notify: boolean; configured: string[];
   credentials: CredentialProvider[];
+  calendarSubscriptions: CalendarSubscription[];
   instruments: string[]; unknownInstruments: string[]; conditionId: string | null; statuses: SourceMeta[];
   cpiStudySources: CpiSourceStatus[];
 }

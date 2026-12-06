@@ -40,7 +40,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业率、10 年期国债收益率和广义美元指数，并支持按日期查询历史版本。保存 FRED 凭据后，服务通过 FRED API 读取观测和发布日历。[ALFRED 历史版本](https://alfred.stlouisfed.org/help/downloaddata)
 
-免密钥的 FRED 公开日历提供 CPI 和就业报告发布日期。用 `RICHMAN_RESEARCH_CALENDARS` 可订阅 BEA 的 GDP、个人收入与支出等官方发布日程。[FRED 发布日历](https://fred.stlouisfed.org/releases/calendar) · [BEA 日历订阅](https://www.bea.gov/news/schedule/icalendar)
+免密钥的 FRED 公开日历提供 CPI 和就业报告发布日期。在「系统设置 → 发布日历」添加 BEA 的公开 ICS 地址，即可订阅 GDP、个人收入与支出等官方日程。订阅保存在研究库中，下一轮研究会采集日程。选填关联标的时，条目进入相关持仓的风险日历。[FRED 发布日历](https://fred.stlouisfed.org/releases/calendar) · [BEA 日历订阅](https://www.bea.gov/news/schedule/icalendar)
 
 ## 数据供应商和回退顺序
 
@@ -78,7 +78,6 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 | `RICHMAN_RESEARCH_DERIVATIVES` | 设为 `binance` 后读取 BTC、ETH 的 USDⓈ-M 永续标记价格、资金费率和未平仓量。 |
 | `RICHMAN_SEC_USER_AGENT`、`RICHMAN_SEC_CIKS` | 启用 SEC EDGAR。用带联系邮箱的 User-Agent。CIK 为标的 ID 到 SEC CIK 的 JSON 对象，例如 `{"XNAS:MU":"723125"}`。省略映射时使用 AAPL 和 MU。 |
 | `RICHMAN_RESEARCH_RSS` | JSON 数组，每项包含 `name`、`url`、`nature`，可带 `instruments`。`nature` 取 `official`、`report` 或 `rumor`，用于标记官方 IR、媒体和传闻来源。 |
-| `RICHMAN_RESEARCH_CALENDARS` | JSON 数组，每项包含官方 ICS 的 `name`、`url` 和可选的 `instruments`。带标的的条目进入相关持仓的风险日历。 |
 | `RICHMAN_LOCAL_MODEL_URL`、`RICHMAN_LOCAL_MODEL` | 一起设置 OpenAI 兼容服务的 API 基础地址和模型名，例如 `http://127.0.0.1:11434/v1`。Docker Desktop 可用 `http://host.docker.internal:11434/v1`。模型需支持 Chat Completions JSON 输出。 |
 | `RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS` | 额外受信任的主机名或 IP，以逗号分隔，填写主机部分。使用 `http://ollama:11434/v1`、`http://10.10.10.20:11434/v1` 或 `https://models.internal/llm/v1` 时，将对应的 `ollama`、`10.10.10.20` 或 `models.internal` 加入列表。 |
 | `RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS`、`RICHMAN_LOCAL_MODEL_MAX_TOKENS` | 可选。请求总超时（正数秒，默认 25）和生成上限（正整数 token，默认 1400）。 |
@@ -141,7 +140,7 @@ env -u RICHMAN_CRYPTO_SOURCES \
   -u RICHMAN_EQUITY_VENDORS -u RICHMAN_CRYPTO_VENDORS -u RICHMAN_NEWS_VENDORS \
   -u RICHMAN_FILINGS_VENDORS -u RICHMAN_MACRO_VENDORS -u RICHMAN_PREDICTION_VENDORS \
   -u RICHMAN_AIHOT_URL -u RICHMAN_SEC_USER_AGENT -u RICHMAN_RESEARCH_RSS \
-  -u RICHMAN_RESEARCH_CALENDARS -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL -u RICHMAN_LOCAL_MODEL \
+  -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL -u RICHMAN_LOCAL_MODEL \
   -u RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS \
   -u RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS -u RICHMAN_LOCAL_MODEL_MAX_TOKENS \
   -u RICHMAN_BRIEF_NOTIFICATION_URLS -u RICHMAN_RESEARCH_NOTIFICATION_URLS \

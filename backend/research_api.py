@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
@@ -35,7 +35,7 @@ from .research_models import (
     SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit, WatchlistEntry, WorkspaceResult,
 )
 from .research_query import InvalidWorkspaceDateRange
-from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, FundamentalFact, MacroSeries
+from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, CalendarSubscription, FundamentalFact, MacroSeries
 from .research_store import ArchiveFilters, ArchivePage, ResearchConflict
 
 
@@ -375,6 +375,19 @@ def runs(engine: Engine) -> list[RunRecord]:
 @router.get("/settings")
 def settings(engine: Engine) -> SourceSettings:
     return engine.settings()
+
+
+@router.put("/settings/calendars", status_code=204, responses={
+    409: {"model": ApiError, "description": "Duplicate subscription (calendar_subscription_duplicate)."},
+    503: {"model": ApiError, "description": "Calendar storage unavailable (calendar_storage_unavailable)."},
+})
+def save_calendar_subscriptions(subscriptions: Annotated[list[CalendarSubscription], Body(max_length=4)], engine: Engine) -> None:
+    if len({subscription.source for subscription in subscriptions}) != len(subscriptions):
+        raise HTTPException(409, "calendar_subscription_duplicate")
+    try:
+        engine.store.save_calendar_subscriptions(subscriptions)
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "calendar_storage_unavailable") from None
 
 
 class CredentialInput(Input):

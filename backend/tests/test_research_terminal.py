@@ -61,6 +61,40 @@ class ResearchTerminalTest(TestCase):
         app.state.research.now = lambda: NOW
         return app
 
+    def test_calendar_settings_persist_and_drive_the_next_research(self):
+        path = f"{ROOT}/settings/calendars"
+        url = "https://example.com/bea.ics"
+        subscription = {"name": "BEA", "url": url, "instruments": []}
+        self.enterContext(patch.dict("os.environ", {
+            "RICHMAN_RESEARCH_CALENDARS": '[{"name":"Legacy","url":"https://example.com/legacy.ics"}]',
+        }))
+        with TestClient(self.make_app()) as client:
+            self.assertEqual(client.put(path, json=[subscription]).status_code, 204)
+            self.assertEqual(client.put(path, json=[subscription] * 2).status_code, 409)
+            invalid = {**subscription, "url": "http://127.0.0.1/calendar.ics"}
+            self.assertEqual(client.put(path, json=[invalid]).status_code, 422)
+
+        def upstream(request):
+            self.assertEqual(str(request.url), url)
+            return httpx.Response(200, content=(
+                b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:bea-gdp\r\n"
+                b"DTSTART:20261203T133000Z\r\nSUMMARY:GDP release\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            ))
+
+        transport = httpx.MockTransport(upstream)
+        with patch("backend.research_sources._client", side_effect=lambda: httpx.Client(transport=transport)):
+            with TestClient(self.make_app()) as client:
+                settings = client.get(f"{ROOT}/settings").json()
+                self.assertEqual(settings["calendarSubscriptions"], [subscription])
+                self.assertEqual(client.post(f"{ROOT}/run", json={"period": "intraday"}).status_code, 201)
+                calendar = client.get(f"{ROOT}/macro").json()["calendar"]
+                self.assertEqual([(item["title"], item["scheduledAt"]) for item in calendar], [("GDP release", "2026-12-03T13:30:00Z")])
+                self.assertEqual(client.put(path, json=[]).status_code, 204)
+                client.app.state.research.now = lambda: NOW + timedelta(minutes=1)
+                self.assertEqual(client.get(f"{ROOT}/settings").json()["calendarSubscriptions"], [])
+                self.assertEqual(client.post(f"{ROOT}/run", json={"period": "intraday"}).status_code, 201)
+                self.assertEqual(client.get(f"{ROOT}/macro").json()["calendar"], [])
+
     def make_prediction_gap_app(self):
         app = self.make_app()
         engine = app.state.research

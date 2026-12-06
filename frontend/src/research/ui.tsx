@@ -35,6 +35,8 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-
 const errorLabel: Record<string, string> = {
   research_running: '已有研究正在运行，请稍后刷新。', report_not_found: '找不到这份研究报告。',
   invalid_credentials: '凭据无效，请检查填写的密钥。',
+  calendar_subscription_duplicate: '已保存相同的日历订阅。',
+  calendar_storage_unavailable: '暂时无法保存日历订阅，请检查研究归档。',
   thesis_changed: '主题刚被更新，请刷新后重试。', monitor_changed: '任务刚被更新，请刷新后重试。',
   counter_evidence_outdated: '原假设或失效条件已更新，请核对当前修订。',
   counter_evidence_not_found: '找不到这条归档反证。', research_claim_not_found: '找不到这条归档判断。',

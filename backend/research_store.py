@@ -23,7 +23,7 @@ from .research_models import (
     ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis, StoredFinancialEvent,
     StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
-from .research_sources import SourceBatch
+from .research_sources import CalendarSubscription, SourceBatch
 
 
 SCHEMA = """
@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS prediction (
 CREATE TABLE IF NOT EXISTS prediction_evaluation (id TEXT PRIMARY KEY REFERENCES prediction(id), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS portfolio_position (instrument_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_watchlist (instrument_id TEXT PRIMARY KEY NOT NULL);
+CREATE TABLE IF NOT EXISTS research_calendar_subscription (position INTEGER PRIMARY KEY, data TEXT NOT NULL);
 """
 Model = TypeVar("Model", bound=BaseModel)
 MARKS = TypeAdapter(list[MarketMark])
@@ -394,6 +395,16 @@ class ResearchStore:
     def follow_instrument(self, instrument_id: str) -> None:
         with self.connect() as db:
             db.execute("INSERT INTO research_watchlist VALUES (?) ON CONFLICT(instrument_id) DO NOTHING", (instrument_id,))
+
+    def calendar_subscriptions(self) -> list[CalendarSubscription]:
+        with self.connect() as db:
+            return _rows(db.execute("SELECT data FROM research_calendar_subscription ORDER BY position"), CalendarSubscription)
+
+    def save_calendar_subscriptions(self, subscriptions: Collection[CalendarSubscription]) -> None:
+        with self.connect() as db:
+            db.execute("DELETE FROM research_calendar_subscription")
+            db.executemany("INSERT INTO research_calendar_subscription VALUES (?, ?)",
+                           ((index, subscription.model_dump_json()) for index, subscription in enumerate(subscriptions)))
 
     def claim(self, period: ResearchPeriod, now: datetime, task: Monitor | None, next_at: datetime | None) -> StoredRun:
         attempt = 0

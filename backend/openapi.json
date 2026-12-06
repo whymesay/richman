@@ -1461,6 +1461,65 @@
         }
       }
     },
+    "/api/v1/research/settings/calendars": {
+      "put": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Save Calendar Subscriptions",
+        "operationId": "save_calendar_subscriptions_api_v1_research_settings_calendars_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/CalendarSubscription"
+                },
+                "type": "array",
+                "maxItems": 4,
+                "title": "Subscriptions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Duplicate subscription (calendar_subscription_duplicate).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Calendar storage unavailable (calendar_storage_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/settings/credentials/{provider}": {
       "put": {
         "tags": [
@@ -2880,6 +2939,39 @@
           "source"
         ],
         "title": "CalendarRelease"
+      },
+      "CalendarSubscription": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "instruments": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Instruments"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "name"
+        ],
+        "title": "CalendarSubscription"
       },
       "CalibrationBucket": {
         "properties": {
@@ -8893,6 +8985,13 @@
             "type": "array",
             "title": "Credentials"
           },
+          "calendarSubscriptions": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSubscription"
+            },
+            "type": "array",
+            "title": "Calendarsubscriptions"
+          },
           "instruments": {
             "items": {
               "type": "string"
@@ -8940,6 +9039,7 @@
           "notify",
           "configured",
           "credentials",
+          "calendarSubscriptions",
           "instruments",
           "unknownInstruments",
           "conditionId",

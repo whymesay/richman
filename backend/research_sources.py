@@ -205,6 +205,17 @@ class _FeedLocation(BaseModel):
         return value
 
 
+class CalendarSubscription(_FeedLocation):
+    @field_validator("url", mode="before")
+    @classmethod
+    def validate_url(cls, value: object) -> HttpUrl:
+        return _source_url(value, original=True)
+
+    @property
+    def source(self) -> str:
+        return f"calendar:{sha256(self.model_dump_json().encode()).hexdigest()}"
+
+
 class _Feed(_FeedLocation):
     nature: Literal["official", "report", "rumor"]
 
@@ -728,13 +739,16 @@ class ResearchSources:
     _companies: dict[str, list[str]]
     _feeds: list[tuple[str, _Feed]]
     _config_errors: list[str]
-    _calendars: list[tuple[str, _FeedLocation]]
+    _calendars: Callable[[], Sequence[CalendarSubscription]] | None
     _gdelt_key: str
     macro_vendors: tuple[str, ...]
     filing_vendors: tuple[str, ...]
 
     @classmethod
-    def from_env(cls, *, fred_key: str = "", gdelt_key: str = "") -> Self:
+    def from_env(
+        cls, *, fred_key: str = "", gdelt_key: str = "",
+        calendars: Callable[[], Sequence[CalendarSubscription]] | None = None,
+    ) -> Self:
         macro_order = vendor_order("RICHMAN_MACRO_VENDORS", ("fred", "gdelt_cloud"))
         public_fred = not demo_data_enabled()
         filing_order = vendor_order("RICHMAN_FILINGS_VENDORS", ("sec_edgar", "gdelt_cloud"))
@@ -743,8 +757,6 @@ class ResearchSources:
         raw_ciks = getenv("RICHMAN_SEC_CIKS", "").strip()
         gdelt_key = gdelt_key.strip()
         feeds, errors = _configured_feeds(getenv("RICHMAN_RESEARCH_RSS", "").strip(), "rss", _Feed, _MAX_RSS_FEEDS)
-        calendars, calendar_errors = _configured_feeds(getenv("RICHMAN_RESEARCH_CALENDARS", "").strip(), "calendar", _FeedLocation, 4)
-        errors.extend(calendar_errors)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", fred_key):
             if ("fred" in macro_order and (fred_key or not public_fred)) or (not macro_order and fred_key):
                 errors.append("fred:config")
@@ -963,7 +975,8 @@ class ResearchSources:
     def collect(self, now: datetime) -> SourceBatch:
         """Collect bounded official and configured sources, treating a naive cutoff as UTC."""
         batch = SourceBatch(statuses=[_status(source, None) for source in self._config_errors])
-        if not (self.macro_vendors or self._fred_key or self.filing_vendors or self._feeds or self._calendars):
+        calendars = self._calendars() if self._calendars else ()
+        if not (self.macro_vendors or self._fred_key or self.filing_vendors or self._feeds or calendars):
             return batch
         now = now.replace(tzinfo=UTC) if now.utcoffset() is None else now.astimezone(UTC)
         with _client() as client:
@@ -984,7 +997,8 @@ class ResearchSources:
                 if documents:
                     _collect_mu_ir(client, documents)
                 _record_documents(batch, source, documents)
-            for source, feed in self._calendars:
+            for feed in calendars:
+                source = feed.source
                 releases = _fetch(client, str(feed.url), lambda body: _ics_releases(body, feed, source, now))
                 batch.statuses.append(_status(source, releases).model_copy(update={"venue": feed.name}))
                 if releases:

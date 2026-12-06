@@ -9,7 +9,8 @@ import type { Instrument, SourceMeta } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
 import { readResearch, readTasks, writeResearch } from './api';
 import type {
-  CounterEvidenceDecision, CredentialProvider, Evidence, FinancialEvent, Hypothesis, MacroSeries, ModelDiagnostic, Monitor, MonitorDraft, Period,
+  CalendarSubscription, CounterEvidenceDecision, CredentialProvider, Evidence, FinancialEvent, Hypothesis, MacroSeries,
+  ModelDiagnostic, Monitor, MonitorDraft, Period,
   Report, Settings, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel } from './macroSources';
@@ -467,7 +468,9 @@ export function MacroPage() {
           {configured ? '等待首次采集。生成研究后可查看宏观观测。' : '暂无已归档的宏观观测，当前来源配置暂不可读取。'}
         </p>}
       </Panel>
-      <Panel title="经济事件日历"><CalendarList releases={source.calendar} /></Panel>
+      <Panel title="经济事件日历" action={<Link className="text-link" to="/settings">管理订阅</Link>}>
+        <CalendarList releases={source.calendar} />
+      </Panel>
       <Panel title="历史版本回查"><form className="research-form" onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
@@ -729,6 +732,62 @@ function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }
   </>;
 }
 
+function CalendarEditor({ subscriptions }: { subscriptions: CalendarSubscription[] }) {
+  const [editing, setEditing] = useState<number | null>(null);
+  const task = useResearchAction();
+  const subscription = editing === null ? undefined : subscriptions[editing];
+
+  function update(next: CalendarSubscription[], form?: HTMLFormElement) {
+    void task.execute(async () => {
+      await writeResearch('/settings/calendars', next, 'PUT');
+      form?.reset();
+      setEditing(null);
+      await task.refresh();
+    }, '日历订阅已保存，下一轮研究会采集更新。');
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const entry = {
+      name: String(fields.get('calendarName')).trim(), url: String(fields.get('calendarUrl')).trim(),
+      instruments: splitLines(String(fields.get('calendarInstruments'))),
+    };
+    update(editing === null ? [...subscriptions, entry] : subscriptions.map((item, index) => index === editing ? entry : item), form);
+  }
+
+  return <Panel title="发布日历">
+    <p className="research-note">添加公开 iCalendar 订阅。关联标的留空时，日程显示在宏观页。</p>
+    {subscriptions.length > 0 && <DataTable caption="已订阅日历" labels={['日历', '关联标的', '操作']}>
+      {subscriptions.map((item, index) => <tr key={`${item.url}:${index}`}>
+        <th scope="row">{item.name}</th><td>{item.instruments.join('、') || '宏观日程'}</td>
+        <td><div className="research-actions">
+          <button type="button" className="secondary-button" aria-label={`编辑 ${item.name}`} disabled={task.busy}
+            onClick={() => { task.clearFeedback(); setEditing(index); }}>编辑</button>
+          <button type="button" className="secondary-button" aria-label={`移除 ${item.name}`} disabled={task.busy}
+            onClick={() => update(subscriptions.filter((_, position) => position !== index))}>移除</button>
+        </div></td>
+      </tr>)}
+    </DataTable>}
+    {(subscription || subscriptions.length < 4) && <form key={editing ?? 'new'} className="research-form" onSubmit={save}>
+      <div className="research-fields">
+        <label className="research-field"><span>日历名称</span><input name="calendarName" required maxLength={120}
+          defaultValue={subscription?.name} disabled={task.busy} /></label>
+        <label className="research-field"><span>公开 ICS 地址</span><input name="calendarUrl" type="url" required maxLength={2048}
+          defaultValue={subscription?.url} disabled={task.busy} /></label>
+        <label className="research-field"><span>关联标的（选填，逗号分隔）</span><input name="calendarInstruments"
+          defaultValue={subscription?.instruments.join('，')} disabled={task.busy} /></label>
+      </div>
+      <div className="research-actions">
+        <button type="submit" className="research-primary" disabled={task.busy}>{subscription ? '保存订阅' : '添加订阅'}</button>
+        {subscription && <button type="button" className="secondary-button" disabled={task.busy} onClick={() => setEditing(null)}>取消</button>}
+      </div>
+    </form>}
+    <Feedback {...task} />
+  </Panel>;
+}
+
 export function SettingsPage() {
   const { settings, instruments } = useLoaderData<typeof loadInstrumentSettings>();
   const [modelTest, setModelTest] = useState<ModelDiagnostic | null>(null);
@@ -745,6 +804,7 @@ export function SettingsPage() {
         <CredentialEditor credentials={settings.credentials} />
       </Panel>
       <WatchlistPanel settings={settings} instruments={instruments} />
+      <CalendarEditor subscriptions={settings.calendarSubscriptions} />
       <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" disabled={task.busy}
         onClick={() => void task.execute(async () => {
           setModelTest(null);

@@ -1,6 +1,6 @@
 # richman
 
-Richman 是单用户自部署的个人金融研究终端。首页汇总美股、加密货币、Polymarket、宏观、新闻和投资主题。终端按交易日程或监控规则生成带证据的研究报告，在本机保存研究历史、预测和持仓，所有市场操作均为只读。默认提供离线合成样例。
+Richman 是单用户自部署的个人金融研究终端。首页汇总美股、加密货币、Polymarket、宏观、新闻和投资主题。终端按交易日程或监控规则生成带证据的研究报告，在本机保存研究历史、预测和持仓，所有市场操作均为只读。Docker 部署使用真实来源，本地联调可使用离线样例。
 
 ## Docker Compose 一键启动
 
@@ -10,7 +10,7 @@ Richman 是单用户自部署的个人金融研究终端。首页汇总美股、
 docker compose up --build --wait
 ```
 
-命令构建前后端镜像，等待 FastAPI、网页和同源 `/api` 通过健康检查。启动后打开 `http://127.0.0.1:5173/`。首次运行会在后台生成报告，也可点击「生成研究」。美股、加密货币、Polymarket、宏观和研究工作台均通过同一个地址访问。默认使用离线样例和本地规则，无需 API Key。
+命令构建前后端镜像，等待 FastAPI、网页和同源 `/api` 通过健康检查。启动后在 Chrome 打开 `http://127.0.0.1:5173/`。首次运行会在后台生成报告，也可点击「生成研究」。默认使用 Yahoo Finance 等真实行情源和 Polymarket 公共 API。缺少凭据或上游不可用时，页面显示相应的来源状态。
 
 ```sh
 curl -fsS http://127.0.0.1:5173/api/v1/research/overview
@@ -23,8 +23,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 | `RICHMAN_PORT` | 宿主机本地访问端口，默认 `5173`。 |
 | `RICHMAN_MASSIVE_CACHE` | Massive 缓存，容器内默认 `/var/cache/richman/massive-stocks.sqlite3`。 |
 | `RICHMAN_CRYPTO_SOURCES` | 逗号分隔的加密货币行情源，配置值见下文。 |
-| `RICHMAN_POLYMARKET_MODE` | 默认 `demo`，启用官方公共 API 时设为 `live`。 |
-| `RICHMAN_POLYMARKET_WEBHOOK_URL` | `live` 模式的机会通知地址，留空时不发送。 |
+| `RICHMAN_POLYMARKET_WEBHOOK_URL` | 机会通知地址，留空时不发送。 |
 | `RICHMAN_POLYMARKET_ALERTS_DB` | 通知去重库，容器内默认 `/var/cache/richman/polymarket-alerts.sqlite3`。自定义时使用 `/var/cache/richman/` 下的绝对路径以保留去重状态。 |
 | `RICHMAN_AIHOT_URL` | 可选的 AIHOT 实例地址，需与查询词一起配置。 |
 | `RICHMAN_AIHOT_QUERIES` | JSON 对象，将标的 ID 映射到 AIHOT 搜索词。 |
@@ -37,24 +36,26 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 打开「系统设置 → API 凭据」，选择供应商后保存、更新或清除密钥。Alpaca 同时填写 Key ID 和 Secret Key。后续请求使用保存的凭据，页面只显示配置状态。升级旧版部署时，将此前在环境中配置的密钥在此处重新录入一次。
 
-凭据保存在研究库旁的 `<研究库文件名>.credentials` 文件中，文件权限为 `0600`。Compose 默认路径为 `/var/cache/richman/research.sqlite3.credentials`，随 `massive-cache` 卷持久化。供应商顺序、模型地址和通知渠道继续通过部署配置管理。
+凭据保存在研究库旁的 `<研究库文件名>.credentials` 文件中，文件权限为 `0600`。Compose 默认路径为 `/var/cache/richman/research-live.sqlite3.credentials`，随 `massive-cache` 卷持久化。供应商顺序、模型地址和通知渠道继续通过部署配置管理。
 
-保存 FRED 凭据后可读取 CPI、失业率、10 年期国债收益率、广义美元指数和发布日历。宏观页可按日期查询 ALFRED 历史版本。
+Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业率、10 年期国债收益率和广义美元指数，并支持按日期查询历史版本。保存 FRED 凭据后，服务通过 FRED API 读取观测和发布日历。[ALFRED 历史版本](https://alfred.stlouisfed.org/help/downloaddata)
+
+免密钥的 FRED 公开日历提供 CPI 和就业报告发布日期。用 `RICHMAN_RESEARCH_CALENDARS` 可订阅 BEA 的 GDP、个人收入与支出等官方发布日程。[FRED 发布日历](https://fred.stlouisfed.org/releases/calendar) · [BEA 日历订阅](https://www.bea.gov/news/schedule/icalendar)
 
 ## 数据供应商和回退顺序
 
-在 `.env` 或后端进程环境中填写逗号分隔的供应商名并重启服务。每条链从左到右尝试，找到可用结果后停止。服务会跳过缺少凭据或不覆盖当前标的的供应商，也会在请求失败或无有效结果时尝试下一家。留空继续沿用原有配置和离线样例默认值。配置一条真实来源链后，上游全部失败时将显示不可用或返回已有的部分数据。
+在 `.env` 或后端进程环境中填写逗号分隔的供应商名并重启服务。每条链从左到右尝试，服务会跳过不覆盖标的或缺少必需凭据的供应商。Docker 默认美股日线顺序为 Alpaca、Massive、Yahoo Finance，新闻顺序为 AIHOT、Massive、Yahoo Finance。加密货币 USD 现货优先 Massive、其次 Coinbase，USDT 现货优先欧易、其次币安。预测市场默认使用 Polymarket。上游全部失败时显示不可用或返回已有的部分数据。
 
 | 配置变量 | 可选供应商 | 示例 |
 | --- | --- | --- |
 | `RICHMAN_EQUITY_VENDORS` | `yfinance`、`alpha_vantage`、`finnhub`、`alpaca`、`massive` | `yfinance,alpha_vantage` |
-| `RICHMAN_CRYPTO_VENDORS` | `yfinance`、`alpha_vantage`、`massive`、`coinbase`、`binance`、`okx` | `yfinance,alpha_vantage,coinbase,binance,okx` |
+| `RICHMAN_CRYPTO_VENDORS` | `yfinance`、`alpha_vantage`、`massive`、`coinbase`、`okx`、`binance` | `yfinance,alpha_vantage,coinbase,okx,binance` |
 | `RICHMAN_NEWS_VENDORS` | `yfinance`、`alpha_vantage`、`finnhub`、`aihot`、`massive` | `yfinance,alpha_vantage` |
 | `RICHMAN_FILINGS_VENDORS` | `sec_edgar`、`gdelt_cloud` | `sec_edgar,gdelt_cloud` |
 | `RICHMAN_MACRO_VENDORS` | `fred`、`gdelt_cloud` | `fred,gdelt_cloud` |
 | `RICHMAN_PREDICTION_VENDORS` | `polymarket`、`skewtape` | `polymarket,skewtape` |
 
-- Yahoo Finance 通过 `yfinance` 读取日线和标的新闻，无需 API Key。Alpha Vantage 凭据在系统设置中填写，完整拆股调整美股日线需要有权访问 `TIME_SERIES_DAILY_ADJUSTED` 完整历史的套餐。两家都覆盖 USD 加密交易对。USDT 日线可选 Binance 或 OKX。
+- Yahoo Finance 通过 `yfinance` 读取日线和标的新闻，无需 API Key。Alpha Vantage 凭据在系统设置中填写，完整拆股调整美股日线需要有权访问 `TIME_SERIES_DAILY_ADJUSTED` 完整历史的套餐。两家都覆盖 USD 加密交易对。USDT 日线可选欧易或币安。
 - Finnhub 凭据在「系统设置 → API 凭据」填写。用 `RICHMAN_EQUITY_VENDORS=finnhub,yfinance` 和 `RICHMAN_NEWS_VENDORS=finnhub,yfinance` 可优先读取 Finnhub 美股日线和标的新闻。拆股调整日线需要 Premium 权限，北美公司新闻支持免费档。两条链按各自的配置回退。 [日线接口](https://finnhub.io/docs/api/stock-candles) · [公司新闻接口](https://finnhub.io/docs/api/company-news)
 - `RICHMAN_EQUITY_VENDORS` 包含 `finnhub` 且保存凭据后，美股详情会读取最新价、相对昨收的涨跌幅和报价时间。报价按标的缓存 30 秒，独立于历史日线取数。 [最新报价接口](https://finnhub.io/docs/api/quote)
 - 行情和新闻各自回退。日线优先使用覆盖最近已收盘日期的 301 根连续历史，指标按选中的整段日线计算。新闻优先使用含过去七天内有效文章的来源。配置的研究 RSS 和 SEC 公告继续独立进入研究事件。
@@ -67,7 +68,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/overview
 
 | 变量 | 用途 |
 | --- | --- |
-| `RICHMAN_RESEARCH_DB` | 研究 SQLite 文件。直接启动默认为 `~/.cache/richman/research.sqlite3`，Compose 默认为 `/var/cache/richman/research.sqlite3`。在 Compose 中自定义时使用命名卷内的路径。 |
+| `RICHMAN_RESEARCH_DB` | 研究 SQLite 文件。Compose 默认使用独立的正式库 `/var/cache/richman/research-live.sqlite3`。自定义正式归档时使用命名卷内的真实数据归档路径。本地联调默认库为 `~/.cache/richman/research.sqlite3`。 |
 | `RICHMAN_RESEARCH_AUTO` | 默认 `1`，设为 `0` 时由用户手动发起研究。 |
 | `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的基础关注列表。留空时默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。设置页新增的关注项由 SQLite 保存。主题、持仓、待评估预测和任务也可纳入标的。 |
 | `RICHMAN_RESEARCH_POLYMARKET_CONDITION` | 实时模式下研究报告使用的完整二元市场条件 ID。个别监控任务可指定市场和 Yes／No 结果。 |
@@ -144,7 +145,8 @@ env -u RICHMAN_CRYPTO_SOURCES \
   -u RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS \
   -u RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS -u RICHMAN_LOCAL_MODEL_MAX_TOKENS \
   -u RICHMAN_BRIEF_NOTIFICATION_URLS -u RICHMAN_RESEARCH_NOTIFICATION_URLS \
-  RICHMAN_POLYMARKET_MODE=demo RICHMAN_RESEARCH_AUTO=1 RICHMAN_RESEARCH_DB="$richman_demo_dir/research.sqlite3" \
+  RICHMAN_DATA_MODE=demo RICHMAN_POLYMARKET_MODE=demo RICHMAN_RESEARCH_AUTO=1 \
+  RICHMAN_RESEARCH_DB="$richman_demo_dir/research.sqlite3" \
   .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
@@ -207,7 +209,7 @@ RICHMAN_BRIEF_NOTIFICATION_URLS='tgram://BOT_TOKEN/CHAT_ID feishu://WEBHOOK_TOKE
 | 首选 | [Alpaca Basic](https://docs.alpaca.markets/docs/market-data-faq#historical-data) | 免费的历史 SIP 日线覆盖全美交易所，查询截止时点须早于最近 15 分钟。在系统设置填写 Key ID 和 Secret Key。 |
 | 备选 | [Massive Stocks Basic](https://massive.com/docs/rest/stocks/aggregates/custom-bars) | 免费层提供两年日末历史。在系统设置填写 Massive 凭据，也可使用已有的 Stocks 订阅。 |
 
-优先读取 Alpaca。日线覆盖不足、限流或请求失败时，按需查询已启用的 Massive 日线。若两边数据都不完整，优先使用截至交易日较近的来源，同一交易日则优先使用历史更长的来源，其次按表中顺序。日 K 和指标使用同一来源，由 `marketMeta.source` 标明。历史不足的指标返回 `null`。两家都未启用时使用自造样例。
+优先读取 Alpaca。日线覆盖不足、限流或请求失败时，按需查询已启用的 Massive 日线。若两边数据都不完整，优先使用截至交易日较近的来源，同一交易日则优先使用历史更长的来源，其次按表中顺序。日 K 和指标使用同一来源，由 `marketMeta.source` 标明。历史不足的指标返回 `null`。本地联调中，两家都未启用时读取离线样例。
 
 Alpaca 日线缓存在服务进程内。完整历史在下一个可用交易日前复用，收到 `429` 后按上游限流头暂停请求。配置 Massive 时，新闻独立从 Massive 读取，即使日线使用 Alpaca。仅配置 Alpaca 时新闻显示暂不可用。
 
@@ -244,14 +246,14 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 
 使用 `GET /api/v1/instruments` 查找 `assetClass=crypto`，再通过概览接口读取 `CRYPTO:BTC-USD`、`CRYPTO:ETH-USD`、`CRYPTO:BTC-USDT` 或 `CRYPTO:ETH-USDT`。页面从 `instrument.quote` 读取报价币种，从 `marketMeta.venue` 读取交易场所。日线按 UTC 划日，包含已收盘的周末，`marketMeta.through` 为最后一根日线结束的 UTC 零点。当前交易对提供日 K、指标和解读，新闻面板显示接入状态。
 
-在目标运行地核对访问和用途许可后，可用 `RICHMAN_CRYPTO_VENDORS` 配置尝试顺序。留空时，继续使用 `RICHMAN_CRYPTO_SOURCES` 启用下表现货源，并按表中的既定顺序回退。此时没有启用真实源的报价币使用自造样例。
+在目标运行地核对访问和用途许可后，可用 `RICHMAN_CRYPTO_VENDORS` 配置尝试顺序。留空时，使用 `RICHMAN_CRYPTO_SOURCES` 配置的现货源并按下表顺序回退。Docker 默认启用表中的真实来源。本地联调中，没有启用真实源的报价币使用离线样例。
 
 | 配置值 | 报价币 | 场所和凭据 |
 | --- | --- | --- |
 | `massive` | USD 首选 | Massive 多交易所聚合，需要启用 Currencies Basic 的 Massive 凭据。Currencies 与 Stocks 各有独立预算。 |
 | `coinbase` | USD 备选 | Coinbase Exchange 官方公共现货行情，无 Key。 |
-| `binance` | USDT 首选 | Binance Spot 官方公共现货行情，无 Key。 |
-| `okx` | USDT 备选 | OKX Spot 官方公共现货行情，无 Key，使用 `1Dutc`。 |
+| `okx` | USDT 首选 | 欧易（OKX Spot）官方公共现货行情，无 Key，使用 `1Dutc`。 |
+| `binance` | USDT 备选 | 币安（Binance Spot）官方公共现货行情，无 Key。 |
 
 例如 `RICHMAN_CRYPTO_SOURCES=massive,coinbase` 启用 USD 主备。启用多源时，优先使用覆盖最近已收盘 UTC 日且可预热 SMA50 的完整连续序列。回退后根据所选来源的整段行情重算指标，短历史只计算有足够样本的值。加密行情缓存保存在服务进程内，真实证据留在本机。
 
@@ -287,7 +289,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS%3AAAPL/overview
 
 从列表打开两个样例，核对标题旁的「本地样例」和上述结果。可直接访问 `/prediction-markets/<conditionId>` 复验详情。后端离线样例的来源为合成机构。官方子市场及判定来源链接、缺失行情、争议和均分兑付可用 `backend/tests/test_polymarket.py` 的固定模拟上游用例复跑。
 
-默认使用 `RICHMAN_POLYMARKET_MODE=demo`。在目标运行地确认官方公共 API 的可用性与用途许可后，可将该变量设为 `live`，再直接启动后端服务。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
+Docker 默认读取 Polymarket 官方公共 API。直接启动后端时，可将 `RICHMAN_POLYMARKET_MODE` 设为 `live` 启用官方 API。本地联调默认使用 `demo`。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
 
 ### 新事件机会通知
 

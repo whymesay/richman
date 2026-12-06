@@ -132,12 +132,14 @@ class CryptoTest(TestCase):
             return HTTPResponse(status=200, body=json.dumps({"status": "OK", "results": results[::-1]}).encode())
 
         captured = []
+        okx_available = True
 
         def exchange_reply(exchange, symbol, timeframe, since, limit, params):
             captured.append((exchange.id, symbol, timeframe, since, limit, params))
             if exchange.id == "binance":
                 self.assertEqual(exchange.urls["api"]["public"], "https://data-api.binance.vision/api/v3")
-                raise ccxt.PermissionDenied("synthetic region denial")
+            if exchange.id == "okx" and not okx_available:
+                raise ccxt.ExchangeNotAvailable("synthetic OKX outage")
             day = datetime.fromtimestamp(since / 1000, UTC).date()
             base = 2000 if exchange.id == "okx" else 1000
             return list(week_rows(day + timedelta(days=limit), count=limit, base=base + (day - TODAY).days * 2, step=2))
@@ -158,16 +160,20 @@ class CryptoTest(TestCase):
                     brief = client.post(f"/api/v1/instruments/{USD}/brief", json={"snapshotId": usd["snapshotId"]})
                     self.assertEqual(brief.status_code, 200)
                     self.assertEqual(brief.json()["observations"], [])
+                    okx_available = False
+                    self.now += timedelta(days=1)
+                    fallback = get_overview(client, USDT)
             openai.assert_not_called()
             massive.assert_called_once()
 
         self.assertEqual(usd["marketMeta"]["source"], "coinbase")
         self.assertEqual(usdt["marketMeta"]["source"], "okx")
         self.assertEqual(usdt["marketMeta"]["venue"], "OKX Spot")
-        self.assertEqual([row[0] for row in captured], ["coinbaseexchange", "coinbaseexchange", "binance", "okx", "okx"])
+        self.assertEqual(fallback["marketMeta"]["source"], "binance")
+        self.assertEqual([row[0] for row in captured], ["coinbaseexchange", "coinbaseexchange", "okx", "okx", "okx", "binance"])
         self.assertTrue(all(row[1:3] == ("BTC/USD", "1d") for row in captured[:2]))
         self.assertTrue(all(row[1:3] == ("ETH/USDT", "1d") for row in captured[2:]))
-        self.assertEqual(captured[2][-1]["timeZone"], "0")
-        self.assertEqual(captured[3][-1]["bar"], "1Dutc")
-        self.assertEqual(captured[3][-1]["until"] + 1, captured[4][3])
-        self.assertEqual(captured[4][-1]["until"] + 1, millis(TODAY))
+        self.assertEqual(captured[2][-1]["bar"], "1Dutc")
+        self.assertEqual(captured[2][-1]["until"] + 1, captured[3][3])
+        self.assertEqual(captured[3][-1]["until"] + 1, millis(TODAY))
+        self.assertEqual(captured[5][-1]["timeZone"], "0")

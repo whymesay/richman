@@ -558,6 +558,13 @@ class PredictionVendorTest(TestCase):
         self.assertEqual(client.get(ROOT).json()[0]["conditionId"], upstream.condition)
         self.assertEqual([path for path, _ in upstream.calls], ["/markets/keyset"])
 
+    def test_live_profile_uses_official_markets_even_if_demo_is_configured(self):
+        upstream = VendorUpstream()
+        client = self.client(upstream, RICHMAN_DATA_MODE="live", RICHMAN_POLYMARKET_MODE="demo")
+        listed = client.get(ROOT).raise_for_status().json()
+        self.assertEqual(listed[0]["conditionId"], upstream.condition)
+        self.assertTrue(all(row["source"] == "polymarket" for row in listed))
+
     def test_default_offline_ignores_skewtape_key_without_chain(self):
         upstream = VendorUpstream()
         client = self.client(upstream)

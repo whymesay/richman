@@ -71,7 +71,8 @@ export function LabPage() {
   const evidenceReport = source?.report ?? latest;
   const assets = source ? citedInstruments(source.report.evidence, source.claim.evidenceIds)
     .filter((id) => instruments.some((item) => item.id === id)) : [];
-  const demo = query.get('data') === 'demo';
+  const hasDemoPredictions = lab.predictions.some(({ prediction }) => prediction.source === 'demo');
+  const demo = hasDemoPredictions && query.get('data') === 'demo';
   const statistics = demo ? lab.demoStatistics : lab.statistics;
   const predictions = lab.predictions.filter(({ prediction }) => (prediction.source === 'demo') === demo);
   const [backtest, setBacktest] = useState<Backtest | null>(null);
@@ -140,10 +141,12 @@ export function LabPage() {
   </form>;
   if (source) return <><PageHeading title="预测与回测" /><Panel title="方向预测草稿"><ArchivedClaim source={source} />{predictionForm}</Panel></>;
   return <><PageHeading title="预测与回测" />
-    <div className="research-periods" role="group" aria-label="预测样本范围">
-      <button type="button" aria-pressed={!demo} onClick={() => selectSamples('live')}>实际行情</button>
-      <button type="button" aria-pressed={demo} onClick={() => selectSamples('demo')}>本地样例</button>
-    </div>
+    {hasDemoPredictions && (
+      <div className="research-periods" role="group" aria-label="预测样本范围">
+        <button type="button" aria-pressed={!demo} onClick={() => selectSamples('live')}>实际行情</button>
+        <button type="button" aria-pressed={demo} onClick={() => selectSamples('demo')}>本地样例</button>
+      </div>
+    )}
     <div className="research-stack">
       <Panel title="预测表现" action={demo && <FixtureBadge />}><MetricTable result={statistics} />
         <details className="research-details"><summary>概率校准与分组表现</summary>

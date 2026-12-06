@@ -43,7 +43,7 @@ from .research_numbers import market_numeric_claims
 from .research_query import InvalidWorkspaceDateRange, correlation_findings, plan_workspace, research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch, _FRED_TIMEZONE
 from .research_store import ProbabilityObservation, ProbabilityWindow, ResearchConflict, ResearchStore
-from .vendor_config import vendor_order
+from .vendor_config import demo_data_enabled, vendor_order
 
 
 LOGGER = logging.getLogger("uvicorn.error.richman.research")
@@ -52,7 +52,10 @@ DEFAULT_DB = Path.home() / ".cache/richman/research.sqlite3"
 
 
 def research_database_path() -> Path:
-    return Path(getenv("RICHMAN_RESEARCH_DB") or DEFAULT_DB).expanduser()
+    path = getenv("RICHMAN_RESEARCH_DB")
+    if path:
+        return Path(path).expanduser()
+    return DEFAULT_DB if demo_data_enabled() else DEFAULT_DB.with_name("research-live.sqlite3")
 
 
 def next_run(task: MonitorDraft, now: datetime) -> datetime:

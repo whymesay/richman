@@ -27,19 +27,26 @@ from .polymarket import prediction_lifespan, router as prediction_router
 from .research import ResearchEngine, research_database_path
 from .research_api import router as research_router
 from .research_store import ResearchStore
+from .vendor_config import demo_data_enabled
 
 
 BriefInterpreter = Callable[[Overview], BriefContent | dict[str, Any]]
-demo_provider = DemoUsEquityProvider()
+
+
+@lru_cache(maxsize=1)
+def _demo_provider() -> DemoUsEquityProvider:
+    return DemoUsEquityProvider()
 
 
 class _InstrumentProviders:
     def __init__(self, equity: MarketDataProvider | None, crypto: MarketDataProvider | None, news: NewsVendors | None):
-        self.equity = equity if equity is not None else demo_provider
+        if equity is None and demo_data_enabled():
+            equity = _demo_provider()
+        self.equity = equity
         self.crypto = crypto
         self.news = news
         self.aihot = AIHotNews.from_env() if news is None else None
-        providers = (self.equity,) if crypto is None else (self.equity, crypto)
+        providers = (feed for feed in (equity, crypto) if feed is not None)
         self.instruments = {instrument.id: (instrument, feed) for feed in providers for instrument in feed.instruments()}
 
 
@@ -163,7 +170,7 @@ def create_app(
         responses={404: {"model": ApiError, "description": "Unknown demo article (article_not_found)."}},
     )
     def read_demo_article(news_id: str) -> str:
-        article = demo_provider.articles.get(news_id)
+        article = _demo_provider().articles.get(news_id) if demo_data_enabled() else None
         if article is None:
             raise HTTPException(status_code=404, detail="article_not_found")
         news = article.news

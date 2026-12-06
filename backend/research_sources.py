@@ -1,8 +1,10 @@
-from collections.abc import Callable, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
+from io import StringIO
 from ipaddress import ip_address
 from itertools import islice
 from os import getenv
@@ -11,6 +13,7 @@ from typing import Annotated, Literal, Self
 from urllib.parse import parse_qsl, urlsplit
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
+import csv
 import json
 import re
 
@@ -24,7 +27,7 @@ from .research_materials import (
     MaterialExcerpt, MaterialHTML, NoDoctype, ResearchMaterial, earnings_exhibit, earnings_outlook,
     filing_financials, memory_excerpts, prepared_remarks, remarks_pdf_url,
 )
-from .vendor_config import vendor_order
+from .vendor_config import demo_data_enabled, vendor_order
 
 
 class MacroPoint(BaseModel):
@@ -104,6 +107,7 @@ class SourceBatch(BaseModel):
 
 _FRED_API = "https://api.stlouisfed.org/fred"
 _FRED_WEB = "https://fred.stlouisfed.org"
+_ALFRED_CSV = "https://alfred.stlouisfed.org/graph/alfredgraph.csv"
 _FRED_TIMEZONE = ZoneInfo("America/Chicago")
 _GDELT_API = "https://gdeltcloud.com/api/v2"
 GDELT_MACRO_SOURCE = "gdelt_cloud:macro:"
@@ -116,6 +120,7 @@ _FRED_SERIES = {
     "DTWEXBGS": ("Nominal Broad U.S. Dollar Index", "Index Jan 2006=100"),
 }
 _CALENDAR_SOURCE = "fred:release-dates"
+_PUBLIC_FRED_RELEASES = ((10, "Consumer Price Index"), (50, "Employment Situation"))
 _DEFAULT_CIKS = {"XNAS:AAPL": "320193", "XNAS:MU": "723125"}
 _SEC_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A", "8-K", "8-K/A"}
 _MU_CIK = "0000723125"
@@ -281,7 +286,7 @@ def _fetch[T](
                     return None
                 content.extend(chunk)
         return parse(bytes(content))
-    except (httpx.HTTPError, httpx.InvalidURL, ET.ParseError, ValueError, RecursionError):
+    except (httpx.HTTPError, httpx.InvalidURL, csv.Error, ET.ParseError, ValueError, RecursionError):
         return None
 
 
@@ -343,6 +348,21 @@ def _macro_points(body: bytes, as_of: date) -> list[MacroPoint]:
     return [observations[day][1] for day in sorted(observations)]
 
 
+def _alfred_csv_points(body: bytes, series_id: str, as_of: date) -> list[MacroPoint]:
+    rows = csv.reader(StringIO(body.decode("utf-8-sig")))
+    if next(rows, None) != ["observation_date", f"{series_id}_{as_of:%Y%m%d}"]:
+        raise ValueError("Unexpected ALFRED series or vintage")
+    observations: dict[date, MacroPoint] = {}
+    for row in deque(rows, maxlen=_MAX_MACRO_POINTS):
+        if len(row) != 2 or (day := _iso_date(row[0])) is None or day > as_of:
+            continue
+        try:
+            observations[day] = MacroPoint(date=day, value=float(row[1]), vintageDate=as_of)
+        except (ValueError, OverflowError):
+            continue
+    return [observations[day] for day in sorted(observations)]
+
+
 def _gdelt_macro_points(rows: list, as_of: date) -> list[MacroPoint]:
     observations: dict[date, MacroPoint] = {}
     for row in rows:
@@ -363,9 +383,11 @@ def _gdelt_macro_points(rows: list, as_of: date) -> list[MacroPoint]:
     return sorted(observations.values(), key=lambda point: point.date)
 
 
-def _calendar_releases(body: bytes, start: date, end: date) -> list[CalendarRelease]:
+def _calendar_releases(
+    rows: Iterable[object], start: date, end: date, *, source: str = _CALENDAR_SOURCE,
+) -> list[CalendarRelease]:
     releases: dict[str, CalendarRelease] = {}
-    for row in _json_rows(body, "release_dates")[:_MAX_RELEASES]:
+    for row in islice(rows, _MAX_RELEASES):
         if not isinstance(row, dict):
             continue
         day = _iso_date(row.get("date"))
@@ -378,7 +400,7 @@ def _calendar_releases(body: bytes, start: date, end: date) -> list[CalendarRele
         id_ = f"fred:release:{release_id}:{day}"
         releases[id_] = CalendarRelease(
             id=id_, title=name, date=day, url=HttpUrl(f"{_FRED_WEB}/release?rid={release_id}"),
-            source=_CALENDAR_SOURCE,
+            source=source,
         )
     return sorted(releases.values(), key=lambda release: (release.date, release.id))
 
@@ -714,6 +736,7 @@ class ResearchSources:
     @classmethod
     def from_env(cls, *, fred_key: str = "", gdelt_key: str = "") -> Self:
         macro_order = vendor_order("RICHMAN_MACRO_VENDORS", ("fred", "gdelt_cloud"))
+        public_fred = not demo_data_enabled()
         filing_order = vendor_order("RICHMAN_FILINGS_VENDORS", ("sec_edgar", "gdelt_cloud"))
         fred_key = fred_key.strip()
         sec_agent = getenv("RICHMAN_SEC_USER_AGENT", "").strip()
@@ -723,7 +746,7 @@ class ResearchSources:
         calendars, calendar_errors = _configured_feeds(getenv("RICHMAN_RESEARCH_CALENDARS", "").strip(), "calendar", _FeedLocation, 4)
         errors.extend(calendar_errors)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", fred_key):
-            if "fred" in macro_order or (not macro_order and fred_key):
+            if ("fred" in macro_order and (fred_key or not public_fred)) or (not macro_order and fred_key):
                 errors.append("fred:config")
             fred_key = ""
         use_sec = not filing_order or "sec_edgar" in filing_order
@@ -742,9 +765,9 @@ class ResearchSources:
                 errors.append(f"{GDELT_MACRO_SOURCE}config")
             if "gdelt_cloud" in filing_order:
                 errors.append(f"{GDELT_FILINGS_SOURCE}config")
-        macro_credentials = {"fred": fred_key, "gdelt_cloud": gdelt_key}
+        macro_enabled = {"fred": bool(fred_key) or public_fred, "gdelt_cloud": bool(gdelt_key)}
         filing_credentials = {"sec_edgar": sec_agent, "gdelt_cloud": gdelt_key}
-        macro_vendors = tuple(vendor for vendor in macro_order or ("fred",) if macro_credentials[vendor])
+        macro_vendors = tuple(vendor for vendor in macro_order or ("fred",) if macro_enabled[vendor])
         filing_vendors = tuple(vendor for vendor in filing_order or ("sec_edgar",) if companies and filing_credentials[vendor])
         return cls(fred_key, sec_agent, companies, feeds, errors, calendars, gdelt_key, macro_vendors, filing_vendors)
 
@@ -788,6 +811,10 @@ class ResearchSources:
 
     def _get_fred(self, client: httpx.Client, series_id: str, as_of: date) -> list[MacroPoint] | None:
         cutoff = as_of.isoformat()
+        if not self._fred_key:
+            return _fetch(client, _ALFRED_CSV, lambda body: _alfred_csv_points(body, series_id, as_of), params={
+                "id": series_id, "vintage_date": cutoff, "coed": cutoff,
+            })
         return _fetch(client, f"{_FRED_API}/series/observations", lambda body: _macro_points(body, as_of), params={
             "api_key": self._fred_key, "file_type": "json", "series_id": series_id,
             "realtime_start": cutoff, "realtime_end": cutoff, "observation_end": cutoff,
@@ -871,7 +898,9 @@ class ResearchSources:
     def _collect_fred_calendar(self, client: httpx.Client, batch: SourceBatch, today: date) -> None:
         end = today + timedelta(days=30)
         releases = _fetch(
-            client, f"{_FRED_API}/releases/dates", lambda body: _calendar_releases(body, today, end), params={
+            client, f"{_FRED_API}/releases/dates",
+            lambda body: _calendar_releases(_json_rows(body, "release_dates"), today, end),
+            params={
                 "api_key": self._fred_key, "file_type": "json", "realtime_start": today.isoformat(),
                 "realtime_end": end.isoformat(), "include_release_dates_with_no_data": "true",
                 "order_by": "release_date", "sort_order": "asc", "limit": str(_MAX_RELEASES),
@@ -880,6 +909,23 @@ class ResearchSources:
         batch.statuses.append(_status(_CALENDAR_SOURCE, releases))
         if releases:
             batch.calendar.extend(releases)
+
+    def _collect_public_fred_calendar(self, client: httpx.Client, batch: SourceBatch, today: date) -> None:
+        end = today + timedelta(days=45)
+        for release_id, title in _PUBLIC_FRED_RELEASES:
+            source = f"calendar:fred:{release_id}"
+            events = _fetch(client, f"{_FRED_WEB}/releases/calendar", lambda body: _json_rows(body, "events"), params={
+                "rdc": "1", "rid": str(release_id), "vs": today.isoformat(), "ve": end.isoformat(),
+            })
+            releases = None
+            if events is not None:
+                releases = _calendar_releases(
+                    ({"release_id": release_id, "release_name": title, "date": event.get("start")}
+                     for event in events if isinstance(event, dict)), today, end, source=source,
+                )
+            batch.statuses.append(_status(source, releases).model_copy(update={"venue": f"FRED · {title}"}))
+            if releases:
+                batch.calendar.extend(releases)
 
     def _collect_filings(self, client: httpx.Client, batch: SourceBatch, now: datetime) -> None:
         cutoff = now.astimezone(NEW_YORK).date() - timedelta(days=1)
@@ -929,6 +975,8 @@ class ResearchSources:
                     batch.macro.append(_series(series_id, points))
             if self._fred_key:
                 self._collect_fred_calendar(client, batch, today)
+            elif "fred" in self.macro_vendors:
+                self._collect_public_fred_calendar(client, batch, today)
             if self.filing_vendors:
                 self._collect_filings(client, batch, now)
             for source, feed in self._feeds:

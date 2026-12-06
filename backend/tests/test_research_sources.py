@@ -112,6 +112,42 @@ class ResearchSourcesTest(TestCase):
         self.assertNotIn(FRED_KEY, series.model_dump_json())
         self.assertEqual(len(self.requests), 1)
 
+    def test_live_macro_reads_public_alfred_vintages_without_a_key(self):
+        def upstream(request):
+            query = request.url.params
+            if request.url.host == "fred.stlouisfed.org":
+                self.assertEqual(request.url.path, "/releases/calendar")
+                release_id = query["rid"]
+                self.assertEqual(dict(query), {"rdc": "1", "rid": release_id, "vs": "2024-02-29", "ve": "2024-04-14"})
+                day = {"10": "2024-03-12", "50": "2024-03-08"}[release_id]
+                return httpx.Response(200, json={"events": [{"start": day}, {"start": "2024-02-01"}]})
+            self.assertEqual(request.url.host, "alfred.stlouisfed.org")
+            self.assertEqual(request.url.path, "/graph/alfredgraph.csv")
+            self.assertEqual(set(query), {"id", "vintage_date", "coed"})
+            self.assertEqual(query["vintage_date"], query["coed"])
+            vintage = "20240301" if query["id"] == "DTWEXBGS" else query["vintage_date"].replace("-", "")
+            return httpx.Response(200, text=(
+                f"observation_date,{query['id']}_{vintage}\n"
+                "2024-01-01,299.2\n2024-02-01,301.2\n2024-02-02,\n2024-02-03,NaN\n2024-03-01,999\n"
+            ))
+
+        self.upstream = upstream
+        sources = self.sources(RICHMAN_DATA_MODE="live", RICHMAN_MACRO_VENDORS="fred")
+        batch = sources.collect(NOW)
+        self.assertEqual([series.id for series in batch.macro], ["CPIAUCSL", "UNRATE", "DGS10"])
+        self.assertEqual([(row.date, row.value, row.vintageDate) for row in batch.macro[0].observations], [
+            (date(2024, 1, 1), 299.2, date(2024, 2, 28)),
+            (date(2024, 2, 1), 301.2, date(2024, 2, 28)),
+        ])
+        self.assertEqual(batch.macro_status("DTWEXBGS").status, "unavailable")
+        self.assertEqual([(row.title, row.date, row.scheduledAt) for row in batch.calendar], [
+            ("Employment Situation", date(2024, 3, 8), None),
+            ("Consumer Price Index", date(2024, 3, 12), None),
+        ])
+        cutoff = date(2024, 1, 31)
+        historical = sources.macro_at("CPIAUCSL", cutoff)
+        self.assertEqual([(row.date, row.vintageDate) for row in historical.observations], [(date(2024, 1, 1), cutoff)])
+
     def test_collect_keeps_calendar_and_available_series_when_other_fred_reads_fail(self):
         def upstream(request):
             query = request.url.params

@@ -15,7 +15,7 @@ from .market import HISTORY_SESSIONS, MarketData
 from .massive_client import MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, massive_client
 from .models import DailyBar, Instrument, SourceMeta
 from .quote_vendors import FEED_ERRORS, VENUES, AlphaVantage, PriceRow, yahoo_prices
-from .vendor_config import vendor_order
+from .vendor_config import demo_data_enabled, vendor_order
 
 
 DAY = timedelta(days=1)
@@ -31,7 +31,7 @@ CRYPTO_INSTRUMENTS = tuple(
     for quote in ("USD", "USDT") for base, name in (("BTC", "Bitcoin"), ("ETH", "Ether"))
 )
 INSTRUMENTS_BY_ID = {instrument.id: instrument for instrument in CRYPTO_INSTRUMENTS}
-SOURCE_ORDER = {"USD": ("massive", "coinbase"), "USDT": ("binance", "okx")}
+SOURCE_ORDER = {"USD": ("massive", "coinbase"), "USDT": ("okx", "binance")}
 VENDORS_BY_QUOTE = {"USD": ("yfinance", "alpha_vantage", *SOURCE_ORDER["USD"]), "USDT": SOURCE_ORDER["USDT"]}
 CRYPTO_VENDORS = (*VENDORS_BY_QUOTE["USD"], *VENDORS_BY_QUOTE["USDT"])
 
@@ -167,7 +167,7 @@ class CryptoMarketProvider:
         }
         self._demo = {
             inst.id: _demo_snapshot(inst) for inst in CRYPTO_INSTRUMENTS if not order and not self._sources[inst.currency]
-        }
+        } if demo_data_enabled() else {}
         self._clock = clock
         self._history: dict[tuple[str, str], _History] = {}
         self._retry_at: dict[tuple[str, str], datetime] = {}

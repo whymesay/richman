@@ -112,6 +112,21 @@ class MarketVendorTest(TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()
 
+    def test_live_profile_keeps_unavailable_markets_empty(self):
+        environ.update(RICHMAN_DATA_MODE="live", RICHMAN_EQUITY_VENDORS="", RICHMAN_NEWS_VENDORS="",
+                       RICHMAN_CRYPTO_SOURCES="massive")
+        self.yahoo_history = None
+        self.yahoo_items = []
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            for asset, source in ((AAPL, "yfinance"), ("CRYPTO:BTC-USDT", "none")):
+                with self.subTest(asset=asset):
+                    result = self.overview(client, asset)
+                    self.assertEqual(result["marketMeta"]["source"], source)
+                    self.assertEqual(result["marketMeta"]["status"], "unavailable")
+                    self.assertEqual(result["bars"], [])
+                    self.assertEqual(result["news"], [])
+            self.assertEqual(client.get("/api/v1/demo/news/aapl-outlook").status_code, 404)
+
     def test_precise_yahoo_success_short_circuits_both_chains_and_research_uses_it(self):
         self.yahoo_history = [*self.sessions, EXPECTED + timedelta(days=3)]
         with TestClient(create_app_from_env(credentials=self.credentials)) as client:

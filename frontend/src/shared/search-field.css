@@ -1,0 +1,43 @@
+.ui-search-field {
+  --search-clear-size: 32px;
+  position: relative;
+  min-inline-size: 0;
+}
+
+.ui-search-field > .field-control { padding-inline-start: 39px; }
+.ui-search-field:has(.ui-search-clear) > .field-control { padding-inline-end: calc(var(--search-clear-size) + 8px); }
+.ui-search-field > input[type='search'] { appearance: none; }
+.ui-search-field > input::-webkit-search-cancel-button,
+.ui-search-field > input::-webkit-search-decoration { display: none; }
+.ui-search-field > .ui-search-icon {
+  position: absolute;
+  inset-inline-start: 12px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--muted);
+}
+.ui-search-field:focus-within > .ui-search-icon { color: var(--accent-ink); }
+
+.ui-search-clear {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset-inline-end: 3px;
+  inset-block-start: 50%;
+  inline-size: var(--search-clear-size);
+  block-size: var(--search-clear-size);
+  transform: translateY(-50%);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-control) - 2px);
+  background: transparent;
+  color: var(--secondary);
+}
+.ui-search-clear:is(:hover, :focus-visible):not(:disabled) { background-color: var(--surface-elevated); color: var(--ink); }
+.ui-search-clear:active:not(:disabled) { background-color: var(--surface-soft); }
+
+@media (max-width: 720px), (pointer: coarse) {
+  .ui-search-field { --search-clear-size: 44px; }
+  .ui-search-field > .field-control { min-block-size: 48px; }
+}

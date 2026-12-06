@@ -1,5 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { SearchField, SearchIcon } from '../shared/search-field';
+import { Notice } from '../shared/surfaces';
 import type { Instrument } from './contract';
 
 function compactPair(value: string) {
@@ -84,46 +86,60 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
 
   return (
     <>
-      <button ref={trigger} className="stock-picker-trigger" type="button" aria-haspopup="dialog" aria-controls={id} onClick={openPicker}>
-        <span>选择标的</span>
+      <button ref={trigger} className="secondary-button stock-picker-trigger" type="button" aria-haspopup="dialog" aria-controls={id} onClick={openPicker}>
+        <SearchIcon />
+        <span className="stock-picker-label">选择标的</span>
         {selected && <strong>{selected.symbol}</strong>}
         <span className="stock-picker-chevron" aria-hidden="true" />
       </button>
-      <dialog ref={dialog} id={id} className="stock-picker-dialog" aria-labelledby={`${id}-title`}
-        onCancel={(event) => { event.preventDefault(); closePicker(); }}>
-        <div className="stock-picker-heading">
+      <dialog ref={dialog} id={id} className="ui-dialog stock-picker-dialog" data-placement="top" aria-labelledby={`${id}-title`}
+        onCancel={(event) => { event.preventDefault(); closePicker(); }}
+        onClick={(event) => {
+          if (event.target !== event.currentTarget) return;
+          const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+          const { clientX, clientY } = event;
+          if (clientX < left || clientX > right || clientY < top || clientY > bottom) closePicker();
+        }}>
+        <div className="ui-dialog-head">
           <h2 id={`${id}-title`}>选择标的</h2>
-          <button className="secondary-button" type="button" onClick={closePicker}>关闭</button>
+          <button className="secondary-button stock-picker-close" type="button" aria-label="关闭" onClick={closePicker}>
+            <span aria-hidden="true">×</span>
+          </button>
         </div>
-        <div className="stock-picker-search">
-          <label className="sr-only" htmlFor={`${id}-search`}>搜索标的</label>
-          <input ref={input} id={`${id}-search`} type="text" role="combobox" placeholder="搜索代码、名称或交易对"
-            aria-autocomplete="list" aria-expanded={options.length > 0} aria-controls={`${id}-results`}
-            aria-activedescendant={activeOptionId} aria-describedby={`${id}-keys`}
-            autoComplete="off" autoCapitalize="off" spellCheck={false} value={query}
-            onChange={(event) => updateQuery(event.currentTarget.value)} onKeyDown={handleSearchKey} />
-          {query && <button className="secondary-button" type="button" onClick={() => { updateQuery(''); input.current?.focus(); }}>清空搜索</button>}
+        <div className="ui-dialog-body stock-picker-body">
+          <div className="stock-picker-search">
+            <label className="sr-only" htmlFor={`${id}-search`}>搜索标的</label>
+            <SearchField ref={input} id={`${id}-search`} type="text" role="combobox" placeholder="搜索代码、名称或交易对"
+              aria-autocomplete="list" aria-expanded={options.length > 0} aria-controls={`${id}-results`}
+              aria-activedescendant={activeOptionId} aria-describedby={`${id}-keys`}
+              autoCapitalize="off" spellCheck={false} value={query} clearLabel="清空搜索"
+              onValueChange={updateQuery} onKeyDown={handleSearchKey} />
+          </div>
+          {options.length === 0 && <Notice>没有匹配的标的。试试行情代码或公司名称。</Notice>}
+          <div ref={results} id={`${id}-results`} className="stock-picker-results" role="listbox" aria-label="标的搜索结果"
+            tabIndex={-1} hidden={!options.length}>
+            {groups.filter(({ items }) => items.length > 0).map(({ label, items }, index) => (
+              <div key={label} role="group" aria-labelledby={`${id}-group-${index}`}>
+                <div id={`${id}-group-${index}`} className="stock-picker-group">{label}</div>
+                {items.map((instrument) => (
+                  <div key={instrument.id} id={`${id}-option-${instrument.id}`} className="stock-picker-option" role="option"
+                    aria-selected={instrument.id === active?.id} onClick={() => select(instrument)}>
+                    <span className="stock-avatar" data-asset={instrument.assetClass === 'crypto' ? 'crypto' : 'equity'} aria-hidden="true">{instrument.symbol.slice(0, 1)}</span>
+                    <span className="stock-picker-identity">
+                      <strong>{instrument.symbol}</strong>
+                      {instrument.name !== instrument.symbol && <span className="stock-picker-name">{instrument.name}</span>}
+                    </span>
+                    {instrument.id === selected?.id && <span className="stock-picker-current">当前标的</span>}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
         </div>
-        <p role="status" className={options.length > 0 ? 'sr-only' : 'stock-picker-empty'}>
-          {options.length > 0 ? `${options.length} 个匹配标的` : '没有匹配的标的。'}
-        </p>
-        <div ref={results} id={`${id}-results`} className="stock-picker-results" role="listbox" aria-label="标的搜索结果"
-          tabIndex={-1} hidden={!options.length}>
-          {groups.filter(({ items }) => items.length > 0).map(({ label, items }, index) => (
-            <div key={label} role="group" aria-labelledby={`${id}-group-${index}`}>
-              <div id={`${id}-group-${index}`} className="stock-picker-group">{label}</div>
-              {items.map((instrument) => (
-                <div key={instrument.id} id={`${id}-option-${instrument.id}`} className="stock-picker-option" role="option"
-                  aria-selected={instrument.id === active?.id} onClick={() => select(instrument)}>
-                  <strong>{instrument.symbol}</strong>
-                  {instrument.name !== instrument.symbol && <span className="stock-picker-name">{instrument.name}</span>}
-                  {instrument.id === selected?.id && <span className="stock-picker-current">当前标的</span>}
-                </div>
-              ))}
-            </div>
-          ))}
+        <div className="ui-dialog-actions stock-picker-footer">
+          <span role="status">{options.length} 个匹配标的</span>
+          <span className="stock-picker-keys" id={`${id}-keys`}><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>Enter</kbd> 确认 <kbd>Esc</kbd> 关闭</span>
         </div>
-        <p className="stock-picker-keys" id={`${id}-keys`}>↑ ↓ 选择 · Enter 确认 · Esc 关闭</p>
       </dialog>
     </>
   );

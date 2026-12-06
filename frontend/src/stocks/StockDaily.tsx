@@ -4,6 +4,8 @@ import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSerie
 import type { IChartApi, IPriceLine, ISeriesApi, ISeriesMarkersPluginApi, Time } from 'lightweight-charts';
 import { Await } from 'react-router';
 import { FixtureBadge, UtcTime } from '../shared/display';
+import { StatePanel } from '../shared/states';
+import { TableFrame } from '../shared/surfaces';
 import type { LiveStatus } from '../shared/useLiveFeed';
 import { chartRanges } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
@@ -11,7 +13,6 @@ import type { DailyBar, DailyIndicators, Instrument, LatestQuote, SourceMeta } f
 import { SourceNote, barTarget, formatChange, formatPrice, formatVolume, indicatorTarget, isDemoSource, metricLabels } from './display';
 
 const venues: Record<string, string> = { XNAS: 'Nasdaq', XNYS: 'NYSE' };
-const palette = { rising: '#278055', falling: '#8e2d28', sma20: '#2d6497', sma50: '#986623', volume: '#687b71', selection: '#334865', latest: '#6c477d' };
 const movingAverages = ['sma20', 'sma50'] as const;
 type MovingAverage = typeof movingAverages[number];
 const chartEdgePadding = 2;
@@ -34,7 +35,10 @@ function sessionDate(time: Time | undefined) {
 type Plot = {
   chart: IChartApi;
   candles: ISeriesApi<'Candlestick'>;
+  averages: Partial<Record<MovingAverage, ISeriesApi<'Line'>>>;
   markers: ISeriesMarkersPluginApi<Time>;
+  selectionColor: string;
+  latestStyle: { color: string; axisLabelTextColor: string };
   fittedRange?: ChartRange;
   latestLine?: IPriceLine;
 };
@@ -53,7 +57,7 @@ function fitRange(chart: IChartApi, range: ChartRange, firstDate: string, lastDa
   }
 }
 
-function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view, latestPrice, quoteCurrency, volumeLabel, onHover, onSelectDate }: {
+function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view, latestPrice, quoteCurrency, volumeLabel, reading, onHover, onSelectDate }: {
   bars: DailyBar[];
   indicators: Map<string, DailyIndicators>;
   firstDate: string;
@@ -63,11 +67,13 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
   latestPrice: number | undefined;
   quoteCurrency: string;
   volumeLabel: string;
+  reading: DailyBar;
   onHover: (date: string | null) => void;
   onSelectDate: (date: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const plot = useRef<Plot | null>(null);
+  const [hiddenAverages, setHiddenAverages] = useState<MovingAverage[]>([]);
   const { showVolume, averages } = useMemo(() => ({
     showVolume: bars.some(({ volume }) => volume != null),
     averages: movingAverages.filter((metric) => bars.some(({ sessionDate }) => indicators.get(sessionDate)?.[metric] != null)),
@@ -78,41 +84,58 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
   useEffect(() => {
     const element = container.current;
     if (!element) return;
-    const background = getComputedStyle(element).backgroundColor;
+    const styles = getComputedStyle(element);
+    const color = (token: string) => styles.getPropertyValue(`--${token}`).trim();
+    const background = styles.backgroundColor;
+    const rule = color('rule');
+    const rising = color('up');
+    const falling = color('down');
+    const crosshairLine = { color: color('muted'), labelBackgroundColor: color('surface-soft'), style: LineStyle.Dashed };
     const chart = createChart(element, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: background }, textColor: '#4e6056', attributionLogo: true },
+      layout: {
+        background: { type: ColorType.Solid, color: background },
+        textColor: color('secondary'), fontFamily: color('mono-font'), fontSize: 11,
+        panes: { separatorColor: rule, separatorHoverColor: color('control-border') },
+        attributionLogo: true,
+      },
       localization: { locale: 'zh-CN', dateFormat: 'yyyy-MM-dd' },
-      grid: { vertLines: { visible: false }, horzLines: { color: '#e7e4d9' } },
-      rightPriceScale: { borderColor: '#d6d3c5' },
-      timeScale: { borderColor: '#d6d3c5', lockVisibleTimeRangeOnResize: true, rightOffset: chartEdgePadding },
-      crosshair: { mode: CrosshairMode.Normal },
+      grid: { vertLines: { color: color('border'), style: LineStyle.Dotted }, horzLines: { color: color('border') } },
+      rightPriceScale: { borderColor: rule },
+      timeScale: { borderColor: rule, lockVisibleTimeRangeOnResize: true, rightOffset: chartEdgePadding },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: crosshairLine, horzLine: crosshairLine },
       handleScroll: { vertTouchDrag: false },
     });
     const candles = chart.addSeries(CandlestickSeries, {
-      upColor: background, borderUpColor: palette.rising, wickUpColor: palette.rising,
-      downColor: palette.falling, borderDownColor: palette.falling, wickDownColor: palette.falling,
+      upColor: background, borderUpColor: rising, wickUpColor: rising,
+      downColor: falling, borderDownColor: falling, wickDownColor: falling,
       priceFormat: { type: 'custom', formatter: formatPrice },
       lastValueVisible: false, priceLineVisible: false,
     });
     candles.setData(bars.map(({ sessionDate: time, open, high, low, close }) => ({ time, open, high, low, close })));
 
+    const averageLines: Plot['averages'] = {};
     for (const metric of averages) {
       const line = chart.addSeries(LineSeries, {
-        color: palette[metric], lineWidth: 2, lineStyle: metric === 'sma50' ? LineStyle.Dashed : LineStyle.Solid,
-        lastValueVisible: false, priceLineVisible: false,
+        color: color(`stock-${metric}`), lineWidth: 2, lineStyle: metric === 'sma50' ? LineStyle.Dashed : LineStyle.Solid,
+        lastValueVisible: false, priceLineVisible: false, crosshairMarkerRadius: 3,
       });
       line.setData(bars.map(({ sessionDate: time }) => {
         const value = indicators.get(time)?.[metric];
         return value == null ? { time } : { time, value };
       }));
+      averageLines[metric] = line;
     }
 
     if (showVolume) {
       const volumeSeries = chart.addSeries(HistogramSeries, {
-        color: palette.volume, priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false,
+        color: color('stock-volume'), priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false,
       }, 1);
-      volumeSeries.setData(bars.map(({ sessionDate: time, volume }) => volume == null ? { time } : { time, value: volume }));
+      const volumeUp = color('stock-volume-up');
+      const volumeDown = color('stock-volume-down');
+      volumeSeries.setData(bars.map(({ sessionDate: time, volume, open, close }) => (
+        volume == null ? { time } : { time, value: volume, color: close < open ? volumeDown : volumeUp }
+      )));
       chart.panes()[0].setStretchFactor(3);
     }
 
@@ -124,7 +147,10 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
       const date = sessionDate(time);
       if (date && seriesData.has(candles)) selectDate(date);
     });
-    plot.current = { chart, candles, markers };
+    plot.current = {
+      chart, candles, markers, averages: averageLines, selectionColor: color('accent-ink'),
+      latestStyle: { color: color('accent-ink'), axisLabelTextColor: background },
+    };
     return () => {
       plot.current = null;
       chart.remove();
@@ -132,10 +158,16 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
   }, [bars, indicators, averages, showVolume]);
 
   useEffect(() => {
+    for (const metric of averages) {
+      plot.current?.averages[metric]?.applyOptions({ visible: !hiddenAverages.includes(metric) });
+    }
+  }, [averages, hiddenAverages]);
+
+  useEffect(() => {
     const current = plot.current;
     if (!current) return;
     const { chart, markers } = current;
-    markers.setMarkers([{ time: selectedDate, position: 'aboveBar', shape: 'circle', color: palette.selection }]);
+    markers.setMarkers([{ time: selectedDate, position: 'aboveBar', shape: 'circle', size: 0.5, color: current.selectionColor }]);
     if (current.fittedRange !== view.range) {
       current.fittedRange = view.range;
       fitRange(chart, view.range, firstDate, lastDate);
@@ -160,7 +192,7 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
       current.latestLine.applyOptions({ price: latestPrice });
     } else {
       current.latestLine = current.candles.createPriceLine({
-        price: latestPrice, color: palette.latest, lineStyle: LineStyle.Dashed, title: '最新价',
+        ...current.latestStyle, price: latestPrice, lineStyle: LineStyle.Dashed, title: '最新价',
       });
     }
   }, [bars, indicators, latestPrice]);
@@ -168,15 +200,28 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
   return (
     <>
       <div className="stock-chart-key">
-        <ChartLegend averages={averages} showVolume={showVolume} volumeLabel={volumeLabel} />
+        <ChartLegend averages={averages} hiddenAverages={hiddenAverages} showVolume={showVolume} volumeLabel={volumeLabel}
+          onToggle={(metric) => setHiddenAverages((hidden) => hidden.includes(metric) ? hidden.filter((item) => item !== metric) : [...hidden, metric])} />
         <div className="stock-chart-tools">
           <span className="stock-axis-unit">价格（{quoteCurrency}）</span>
           <button className="secondary-button" type="button" onClick={() => {
             if (plot.current) fitRange(plot.current.chart, view.range, firstDate, lastDate);
-          }}>重置视图</button>
+          }}><span aria-hidden="true">↺</span> 重置视图</button>
         </div>
       </div>
       <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} role="group" aria-label="日 K 交互图表" />
+      <section id={barTarget} className="stock-daily-reading" tabIndex={-1} aria-labelledby="stock-reading-title">
+        <div className="stock-reading-header">
+          <h4 id="stock-reading-title"><time dateTime={reading.sessionDate}>{reading.sessionDate}</time> 日 K</h4>
+          <span className="stock-reading-mode" data-pinned={reading.sessionDate === selectedDate}>
+            {reading.sessionDate === selectedDate ? '已选交易日' : '悬停预览'}
+          </span>
+        </div>
+        <dl>
+          {priceFields.map(([field, label]) => <div key={field}><dt>{label}</dt><dd>{formatPrice(reading[field])}</dd></div>)}
+          <div><dt>{volumeLabel}</dt><dd>{formatVolume(reading.volume)}</dd></div>
+        </dl>
+      </section>
     </>
   );
 }
@@ -194,7 +239,7 @@ const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency,
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const currentRowRef = useRef<HTMLTableRowElement>(null);
-  const [{ overflows, edges }, setClipping] = useState<{ overflows: boolean; edges: ColumnEdge[] }>({ overflows: false, edges: [] });
+  const [edges, setClipping] = useState<ColumnEdge[]>([]);
   const columns = [
     ...priceFields.map(([field, label]) => ({ label, read: (bar: DailyBar) => formatPrice(bar[field]) })),
     { label: volumeLabel, read: (bar: DailyBar) => formatVolume(bar.volume) },
@@ -226,8 +271,8 @@ const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency,
           return right - Number.parseFloat(paddingRight) > end ? 'end' : null;
         });
       }
-      setClipping((previous) => previous.overflows === overflows && previous.edges.length === edges.length
-        && previous.edges.every((edge, index) => edge === edges[index]) ? previous : { overflows, edges });
+      setClipping((previous) => previous.length === edges.length
+        && previous.every((edge, index) => edge === edges[index]) ? previous : edges);
     };
 
     measure();
@@ -257,12 +302,10 @@ const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency,
 
   return (
     <div id="stock-prices-table" className="stock-table" hidden={!open}>
-      <p id="stock-table-hint" className="stock-table-hint" hidden={!overflows}>
-        {clippedLabels.length > 0 ? `${clippedLabels.join('、')} 列未完整显示。横向滚动查看完整数值。` : '横向滚动查看其余列'}
-      </p>
       {open && (
-        <div ref={viewportRef} className="stock-table-scroll" role="region" aria-label="日 K 与指标数据表" aria-describedby={overflows ? 'stock-table-hint' : undefined} tabIndex={0}>
-          <table>
+        <TableFrame label="日 K 与指标数据表" viewportRef={viewportRef}
+          scrollHint={clippedLabels.length > 0 ? `${clippedLabels.join('、')} 列未完整显示。横向滚动查看完整数值。` : undefined}>
+          <table className="ui-table stock-history-table" data-sticky="first">
             <caption className="sr-only">各交易日的日 K 与指标，价格单位 {quoteCurrency}</caption>
             <thead><tr>
               <th scope="col">交易日</th>
@@ -283,24 +326,32 @@ const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency,
               );
             })}</tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
     </div>
   );
 });
 
-function ChartLegend({ averages, showVolume, volumeLabel }: { averages: MovingAverage[]; showVolume: boolean; volumeLabel: string }) {
+function ChartLegend({ averages, hiddenAverages, showVolume, volumeLabel, onToggle }: {
+  averages: MovingAverage[];
+  hiddenAverages: MovingAverage[];
+  showVolume: boolean;
+  volumeLabel: string;
+  onToggle: (metric: MovingAverage) => void;
+}) {
   return (
     <ul className="stock-legend" aria-label="图例" role="list">
-      <li><span className="legend-candle legend-up" style={{ color: palette.rising }} aria-hidden="true" />收盘 ≥ 开盘</li>
-      <li><span className="legend-candle legend-down" style={{ color: palette.falling }} aria-hidden="true" />收盘 &lt; 开盘</li>
+      <li><span className="legend-candle legend-up" aria-hidden="true" />收盘 ≥ 开盘</li>
+      <li><span className="legend-candle legend-down" aria-hidden="true" />收盘 &lt; 开盘</li>
       {averages.map((metric) => (
         <li key={metric}>
-          <span className={`legend-line${metric === 'sma50' ? ' legend-dashed' : ''}`} style={{ color: palette[metric] }} aria-hidden="true" />
-          {metricLabels[metric]}
+          <button type="button" aria-pressed={!hiddenAverages.includes(metric)} onClick={() => onToggle(metric)}>
+            <span className={`legend-line legend-${metric}`} aria-hidden="true" />
+            {metricLabels[metric]}
+          </button>
         </li>
       ))}
-      {showVolume && <li><span className="legend-volume" style={{ color: palette.volume }} aria-hidden="true" />{volumeLabel}</li>}
+      {showVolume && <li><span className="legend-volume" aria-hidden="true" />{volumeLabel}</li>}
     </ul>
   );
 }
@@ -317,14 +368,17 @@ function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
 
   return (
     <div className="stock-identity">
-      <div className="heading-line">
-        <h2>{instrument.symbol}</h2>
-        {!isCrypto && instrument.name !== instrument.symbol && <span className="stock-name">{instrument.name}</span>}
-        {isDemoSource(marketMeta) && <FixtureBadge />}
+      <span className="stock-avatar" data-asset={isCrypto ? 'crypto' : 'equity'} aria-hidden="true">{instrument.symbol.slice(0, 1)}</span>
+      <div>
+        <div className="heading-line">
+          <h2>{instrument.symbol}</h2>
+          {!isCrypto && instrument.name !== instrument.symbol && <span className="stock-name">{instrument.name}</span>}
+          {isDemoSource(marketMeta) && <FixtureBadge />}
+        </div>
+        {isCrypto
+          ? <p>交易场所 {venue ?? '暂不可用'} · 报价币种 {quoteCurrency} · {instrument.timezone}</p>
+          : <p>{[venue, quoteCurrency, instrument.timezone].filter(Boolean).join(' · ')}</p>}
       </div>
-      {isCrypto
-        ? <p>交易场所 {venue ?? '暂不可用'} · 报价币种 {quoteCurrency} · {instrument.timezone}</p>
-        : <p>{[venue, quoteCurrency, instrument.timezone].filter(Boolean).join(' · ')}</p>}
     </div>
   );
 }
@@ -343,11 +397,12 @@ function QuoteDetails({ quote, currency }: { quote: LatestQuote | null; currency
   if (!quote) return null;
   const change = quote.dayChangePct;
   return (
-    <p className="stock-latest-quote">
-      最新报价 <strong>{formatPrice(quote.price)} {currency}</strong>
-      {change !== null && <> <span className={change > 0 ? 'change-up' : change < 0 ? 'change-down' : undefined}>{formatChange(change)}</span></>}
-      {' · '}{quoteSources[quote.source] ?? quote.source}{' · '}<UtcTime value={quote.asOf} />
-    </p>
+    <div className="stock-latest-quote">
+      <span>最新报价</span>
+      <strong>{formatPrice(quote.price)} <span>{currency}</span></strong>
+      {change !== null && <span className={`stock-latest-change ${change > 0 ? 'change-up' : change < 0 ? 'change-down' : ''}`}>{formatChange(change)}</span>}
+      <span className="stock-latest-source">{quoteSources[quote.source] ?? quote.source} · <UtcTime value={quote.asOf} /></span>
+    </div>
   );
 }
 
@@ -366,27 +421,27 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, latestQuote,
   const change = values?.dayChangePct ?? 0;
 
   return (
-    <>
+    <section className="stock-quote" aria-label="行情概览">
       <div className="stock-hero">
         <StockIdentity instrument={instrument} marketMeta={marketMeta} quoteCurrency={quoteCurrency} />
-        {reading && (
-          <div className="stock-quote-metrics">
-            <dl className="stock-metrics" aria-label={`${reading.sessionDate} 指标`}>
-              <div className="stock-close">
-                <dt>收盘价</dt><dd>{formatPrice(reading.close)} <span>{quoteCurrency}</span></dd>
-              </div>
-              <div id={indicatorTarget('dayChangePct')} tabIndex={-1}>
-                <dt>{metricLabels.dayChangePct}</dt>
-                <dd className={change > 0 ? 'change-up' : change < 0 ? 'change-down' : undefined}>{formatChange(values?.dayChangePct)}</dd>
-              </div>
-              <div id={indicatorTarget('sma20')} tabIndex={-1}><dt>{metricLabels.sma20}</dt><dd>{formatPrice(values?.sma20)}</dd></div>
-              <div id={indicatorTarget('sma50')} tabIndex={-1}><dt>{metricLabels.sma50}</dt><dd>{formatPrice(values?.sma50)}</dd></div>
-            </dl>
-            {citationReturn && dailyMetrics.some(([metric]) => indicatorTarget(metric) === citationReturn.targetId) && citationReturn.button}
-          </div>
-        )}
         {action}
       </div>
+      {reading && (
+        <div className="stock-quote-metrics">
+          <dl className="stock-metrics" aria-label={`${reading.sessionDate} 指标`}>
+            <div className="stock-close">
+              <dt>收盘价</dt><dd>{formatPrice(reading.close)} <span>{quoteCurrency}</span></dd>
+            </div>
+            <div id={indicatorTarget('dayChangePct')} tabIndex={-1}>
+              <dt>{metricLabels.dayChangePct}</dt>
+              <dd className={change > 0 ? 'change-up' : change < 0 ? 'change-down' : undefined}>{formatChange(values?.dayChangePct)}</dd>
+            </div>
+            <div id={indicatorTarget('sma20')} tabIndex={-1}><dt>{metricLabels.sma20}</dt><dd>{formatPrice(values?.sma20)}</dd></div>
+            <div id={indicatorTarget('sma50')} tabIndex={-1}><dt>{metricLabels.sma50}</dt><dd>{formatPrice(values?.sma50)}</dd></div>
+          </dl>
+          {citationReturn && dailyMetrics.some(([metric]) => indicatorTarget(metric) === citationReturn.targetId) && citationReturn.button}
+        </div>
+      )}
       <div className="stock-snapshot">
         <div className="stock-quote-line">
           <Suspense fallback={<QuoteDetails quote={liveQuote} currency={quoteCurrency} />}>
@@ -398,14 +453,16 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, latestQuote,
           </Suspense>
           {liveStatus && <p className="stock-quote-status" role="status" data-status={liveStatus}>{quoteStatuses[liveStatus]}</p>}
         </div>
-        <SourceNote meta={marketMeta} />
-        {reading && <p className="stock-reading-date">读数日期 <time dateTime={reading.sessionDate}>{reading.sessionDate}</time></p>}
+        <div className="stock-provenance">
+          <SourceNote meta={marketMeta} />
+          {reading && <p className="stock-reading-date">读数日期 <time dateTime={reading.sessionDate}>{reading.sessionDate}</time></p>}
+        </div>
       </div>
-    </>
+    </section>
   );
 }
 
-export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument, marketMeta, quoteCurrency, view, selectedBar, reading, citationReturn, onSelectRange, onSelectDate, onHover }: {
+export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument, marketMeta, quoteCurrency, view, selectedBar, reading, citationReturn, retryAction, onSelectRange, onSelectDate, onHover }: {
   bars: DailyBar[];
   chartBars: DailyBar[];
   liveQuote: LatestQuote | null;
@@ -417,11 +474,13 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
   selectedBar: DailyBar | undefined;
   reading: DailyBar | undefined;
   citationReturn: CitationReturn;
+  retryAction: ReactNode;
   onSelectRange: (range: ChartRange) => void;
   onSelectDate: (date: string) => void;
   onHover: (date: string | null) => void;
 }) {
   const equity = instrument.assetClass !== 'crypto';
+  const unavailable = marketMeta.status === 'unavailable';
   const priceBasis = equity ? '拆股调整' : 'UTC 划日';
   const volumeLabel = instrument.base ? `成交量（${instrument.base}）` : '成交量（股）';
   const [tableOpen, setTableOpen] = useState(false);
@@ -430,53 +489,58 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
   )), [bars]);
   const first = bars[0];
   const latest = bars.at(-1);
+  const selectedIndex = bars.findIndex(({ sessionDate }) => sessionDate === selectedBar?.sessionDate);
+  const olderDay = bars[selectedIndex - 1];
+  const newerDay = bars[selectedIndex + 1];
   const values = reading ? indicators.get(reading.sessionDate) : undefined;
 
   return (
     <section className="stock-daily" aria-labelledby="stock-daily-title">
       <div className="stock-chart-header">
-        <h3 id="stock-daily-title">日 K 与指标</h3>
+        <div>
+          <h3 id="stock-daily-title">日 K 与指标</h3>
+          {first && latest && (
+            <p className="stock-chart-unit stock-chart-range" role="status">
+              <time dateTime={first.sessionDate}>{first.sessionDate}</time>
+              {first !== latest && <> 至 <time dateTime={latest.sessionDate}>{latest.sessionDate}</time></>}
+              {' · '}{bars.length} 个交易日 · {priceBasis}
+            </p>
+          )}
+        </div>
         {first && (
-          <div className="filters stock-range-options" role="group" aria-label="图表范围">
+          <div className="segmented-control stock-range-options" role="group" aria-label="图表范围">
             {chartRanges.map(({ value, label }) => (
-              <button key={value} type="button" aria-pressed={view.range === value} onClick={() => onSelectRange(value)}>{label}</button>
+              <button key={value} className="segmented-option" type="button"
+                aria-pressed={view.range === value} onClick={() => onSelectRange(value)}>{label}</button>
             ))}
           </div>
         )}
       </div>
       {first && latest && selectedBar && reading ? (
         <>
-          <div className="stock-chart-controls">
-            <p className="stock-chart-unit stock-chart-range" role="status">
-              <time dateTime={first.sessionDate}>{first.sessionDate}</time>
-              {first !== latest && <> 至 <time dateTime={latest.sessionDate}>{latest.sessionDate}</time></>}
-              {' · '}{bars.length} 个交易日 · {priceBasis}
-            </p>
-            <div className="stock-date-controls">
-              <div className="stock-field stock-date-field">
-                <label htmlFor="stock-session-date">交易日</label>
-                <select id="stock-session-date" value={selectedBar.sessionDate} onChange={(event) => onSelectDate(event.currentTarget.value)}>
-                  {dateOptions}
-                </select>
+          <div className="stock-chart-frame">
+            <CandlePlot
+              bars={chartBars} indicators={indicators} firstDate={first.sessionDate} lastDate={latest.sessionDate}
+              selectedDate={selectedBar.sessionDate} view={view} latestPrice={liveQuote?.price}
+              quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} reading={reading} onHover={onHover} onSelectDate={onSelectDate}
+            />
+            <div className="stock-date-toolbar">
+              <div className="stock-date-controls" role="group" aria-label="浏览交易日">
+                <button className="secondary-button stock-step" type="button" aria-label="上一交易日" disabled={!olderDay}
+                  onClick={() => olderDay && onSelectDate(olderDay.sessionDate)}><span aria-hidden="true">‹</span></button>
+                <div className="stock-field">
+                  <label htmlFor="stock-session-date">交易日</label>
+                  <select id="stock-session-date" className="field-control" value={selectedBar.sessionDate} onChange={(event) => onSelectDate(event.currentTarget.value)}>
+                    {dateOptions}
+                  </select>
+                </div>
+                <button className="secondary-button stock-step" type="button" aria-label="下一交易日" disabled={!newerDay}
+                  onClick={() => newerDay && onSelectDate(newerDay.sessionDate)}><span aria-hidden="true">›</span></button>
               </div>
               <button className="secondary-button" type="button" aria-expanded={tableOpen} aria-controls="stock-prices-table" onClick={() => setTableOpen((open) => !open)}>
                 {tableOpen ? '收起数据表' : '查看数据表'}
               </button>
             </div>
-          </div>
-          <div className="stock-chart-frame">
-            <CandlePlot
-              bars={chartBars} indicators={indicators} firstDate={first.sessionDate} lastDate={latest.sessionDate}
-              selectedDate={selectedBar.sessionDate} view={view} latestPrice={liveQuote?.price}
-              quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} onHover={onHover} onSelectDate={onSelectDate}
-            />
-            <section id={barTarget} className="stock-daily-reading" tabIndex={-1} aria-labelledby="stock-reading-title">
-              <h4 id="stock-reading-title"><time dateTime={reading.sessionDate}>{reading.sessionDate}</time> 日 K</h4>
-              <dl>
-                {priceFields.map(([field, label]) => <div key={field}><dt>{label}</dt><dd>{formatPrice(reading[field])}</dd></div>)}
-                <div><dt>{volumeLabel}</dt><dd>{formatVolume(reading.volume)}</dd></div>
-              </dl>
-            </section>
           </div>
           {equity && (
             <dl className="stock-extra-metrics" aria-label={`${reading.sessionDate} 补充技术指标`}>
@@ -493,7 +557,8 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
           )}
           <PricesTable bars={bars} indicators={indicators} quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} open={tableOpen} equity={equity} selectedDate={selectedBar.sessionDate} />
         </>
-      ) : <p className="stock-empty">{marketMeta.status === 'unavailable' ? '日 K 与指标暂不可用。' : '暂无可展示的日 K。'}</p>}
+      ) : <StatePanel layout="compact" kind={unavailable ? 'error' : 'empty'}
+        title={unavailable ? '日 K 与指标暂不可用' : '暂无可展示的日 K'} actions={unavailable ? retryAction : undefined} />}
     </section>
   );
 }

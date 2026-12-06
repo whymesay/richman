@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRevalidator } from 'react-router';
+import { PageArt } from '../shared/page-art';
+import { LoadingSkeleton, RetryButton, StatePanel } from '../shared/states';
+import { Notice } from '../shared/surfaces';
 import { generateBrief } from './api';
 import type { Brief, Evidence, Overview, StockNews } from './contract';
 import { metricLabels, newsHref } from './display';
@@ -95,34 +98,33 @@ export function StockBrief({ overview, state, switching, refreshing, refreshed, 
   const byNewsId = new Map(overview.news.map((article) => [article.id, article]));
 
   return (
-    <div className="panel stock-brief">
+    <section className="stock-brief" aria-labelledby="stock-agent-title">
+      <h3 id="stock-agent-title">Agent 解读</h3>
       {state.kind === 'idle' && (
-        <div className="stock-brief-recovery">
-          <p className="panel-note" role="status">
-            {switching ? '所选标的行情加载后可生成解读。' : refreshed ? '数据已刷新，可以重新生成解读。' : '基于当前快照生成观察、风险和下一步核查建议。'}
-          </p>
-          <button className="secondary-button" type="button" disabled={switching || refreshing} onClick={onGenerate}>
+        <StatePanel layout="compact" title={refreshed && !switching ? '数据已刷新' : '尚未生成解读'}
+          description={switching ? '所选标的行情加载后可生成解读。' : '基于当前快照生成观察、风险和下一步核查建议。'}
+          illustration={!switching && <PageArt theme="stocks" kind="empty" />}
+          announce={refreshed || switching ? 'polite' : undefined}
+          actions={<button className="secondary-button" type="button" disabled={switching || refreshing} onClick={onGenerate}>
             {refreshed ? '重新生成解读' : '生成解读'}
-          </button>
-        </div>
+          </button>} />
       )}
-      {state.kind === 'loading' && <p className="panel-note" role="status">正在生成当前标的的解读。</p>}
+      {state.kind === 'loading' && <LoadingSkeleton variant="panel" label="正在生成当前标的的解读" />}
       {state.kind === 'stale' && (
         <div className="stock-brief-recovery">
-          <p className="stock-feedback" role="alert">数据快照已更新。刷新数据后可重新生成解读。</p>
-          <button className="secondary-button" type="button" disabled={switching || refreshing} onClick={onRefresh}>
-            {refreshing ? '正在刷新…' : '刷新数据'}
-          </button>
+          <Notice tone="warning" announce="assertive">数据快照已更新。刷新数据后可重新生成解读。</Notice>
+          <RetryButton onRetry={onRefresh} label="刷新数据" pending={refreshing} disabled={switching} />
         </div>
       )}
       {state.kind === 'error' && (
-        <div className="stock-brief-recovery">
-          <p className="stock-feedback" role="alert">{state.message}</p>
-          <button className="secondary-button" type="button" disabled={switching || refreshing} onClick={onGenerate}>重试</button>
-        </div>
+        <StatePanel kind="error" layout="compact" title="解读生成失败" description={state.message} announce="assertive"
+          actions={<RetryButton onRetry={onGenerate} disabled={switching || refreshing} />} />
       )}
       {state.kind === 'ready' && (
         <div className="stock-brief-result" aria-live="polite">
+          {state.brief.limitations.length === 0 && sections.every(([key]) => state.brief[key].length === 0) && (
+            <StatePanel layout="compact" title="暂无可展示的解读内容" illustration={<PageArt theme="stocks" kind="empty" />} />
+          )}
           {sections.map(([key, heading]) => state.brief[key].length > 0 && (
             <section className="stock-brief-section" key={key}>
               <h3>{heading}</h3>
@@ -148,6 +150,6 @@ export function StockBrief({ overview, state, switching, refreshing, refreshed, 
           )}
         </div>
       )}
-    </div>
+    </section>
   );
 }

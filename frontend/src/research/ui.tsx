@@ -1,8 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
-import { Form, Link, useRevalidator, useRouteError, useSearchParams, isRouteErrorResponse } from 'react-router';
+import { Form, Link, isRouteErrorResponse, useLocation, useNavigation, useNavigationType, useRevalidator, useRouteError, useSearchParams } from 'react-router';
 import type { LinkProps } from 'react-router';
+import { DateInput } from '../shared/date-field';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
+import { SearchField } from '../shared/search-field';
+import { RetryButton, StatePanel } from '../shared/states';
+import { Notice, TableFrame } from '../shared/surfaces';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
 import { researchApi } from './api';
@@ -94,22 +98,23 @@ export function PageHeading({ title, description, children }: { title: string; d
   );
 }
 
-export function Empty({ title, children }: PropsWithChildren<{ title: string }>) {
-  return <div className="research-empty"><h2>{title}</h2>{children}</div>;
+export function Panel({ title, action, headingId, children }: PropsWithChildren<{ title: string; action?: ReactNode; headingId?: string }>) {
+  return <section className="research-panel"><div className="research-panel-heading">
+    <h2 id={headingId} tabIndex={headingId ? -1 : undefined}>{title}</h2>{action}</div>{children}</section>;
 }
 
-export function Panel({ title, action, children }: PropsWithChildren<{ title: string; action?: ReactNode }>) {
-  return <section className="research-panel"><div className="research-panel-heading"><h2>{title}</h2>{action}</div>{children}</section>;
-}
-
-export function DataTable({ labels, children, caption }: PropsWithChildren<{ labels: string[]; caption: string }>) {
+export function DataTable({ labels, children, caption, stickyFirst, numericColumns = [] }: PropsWithChildren<{
+  labels: string[]; caption: string; stickyFirst?: boolean; numericColumns?: number[];
+}>) {
   return (
-    <div className="research-table-scroll" role="region" aria-label={caption} tabIndex={0}>
-      <table className="research-table"><caption className="sr-only">{caption}</caption>
-        <thead><tr>{labels.map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
+    <TableFrame label={caption}>
+      <table className="ui-table research-data-table" data-sticky={stickyFirst ? 'first' : undefined}><caption className="sr-only">{caption}</caption>
+        <thead><tr>{labels.map((label, index) => (
+          <th key={label} scope="col" className={numericColumns.includes(index) ? 'table-number' : undefined}>{label}</th>
+        ))}</tr></thead>
         <tbody>{children}</tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 
@@ -318,7 +323,7 @@ export function ThesisReviewDetails({ review, evidence, reportId }: { review: Th
 export function EventList({ events, detailed = false, reportId, thesisActions = false }: {
   events: FinancialEvent[]; detailed?: boolean; reportId?: string; thesisActions?: boolean;
 }) {
-  if (!events.length) return <p className="research-muted">暂无匹配情报。</p>;
+  if (!events.length) return <StatePanel layout="compact" title="暂无匹配情报" />;
   return (
     <ul className="research-list">{events.map((event) => (
       <li className="research-list-item" key={event.id} id={thesisActions ? `event-${event.id}` : undefined} tabIndex={thesisActions ? -1 : undefined}>
@@ -357,7 +362,7 @@ export function CalendarList({ releases }: { releases: CalendarRelease[] }) {
       <a href={safeSourceUrl(release.url) ?? undefined} target="_blank" rel="noreferrer" className="text-link">{release.title}</a>
       {release.scheduledAt ? <UtcTime value={release.scheduledAt} /> : <time dateTime={release.date}>{release.date}</time>}
     </li>
-  ))}</ul> : <p className="research-muted">暂无已接入的官方发布日期。</p>;
+  ))}</ul> : <StatePanel layout="compact" title="暂无官方发布日程" />;
 }
 
 export function SourcesTable({ items, caption = '来源和时效' }: { items: SourceMeta[]; caption?: string }) {
@@ -366,48 +371,148 @@ export function SourcesTable({ items, caption = '来源和时效' }: { items: So
       const macro = describeMacroSource(item);
       const pending = item.source.startsWith('kibot:') && item.status === 'empty' && !item.fetchedAt;
       return <tr key={`${item.source}-${index}`}><th scope="row">{macro?.name ?? sourceLabel[item.source] ?? item.source}</th>
-        <td>{macro?.status ?? (pending ? '等待首次取数' : sourceLabel[item.status])}</td><td>{item.venue ?? '—'}</td>
+        <td><span className="research-tag" data-state={item.status}>{macro?.status ?? (pending ? '等待首次取数' : sourceLabel[item.status])}</span></td>
+        <td>{item.venue ?? '—'}</td>
         <td><UtcTime value={item.through} /></td><td><UtcTime value={item.fetchedAt} /></td></tr>;
     })}
-  </DataTable> : <p className="research-muted">完成首轮研究后将显示来源状态。</p>;
+  </DataTable> : <StatePanel layout="compact" title="暂无来源状态" description="完成首轮研究后将显示采集状态。" />;
 }
 
 export function InstrumentOptions({ items }: { items: Instrument[] }) {
   return <>{items.map(({ id, symbol, name }) => <option key={id} value={id}>{symbol}{symbol === name ? '' : ` · ${name}`}</option>)}</>;
 }
 
-export function ArchiveForm({ instruments, theses, monitors, children }: PropsWithChildren<{
-  instruments: Instrument[]; theses: Thesis[]; monitors: Monitor[];
-}>) {
+type ArchiveFieldsProps = { instruments: Instrument[]; theses: Thesis[]; monitors: Monitor[]; eventFilters?: boolean };
+
+export function archiveClearPath(query: URLSearchParams) {
+  const limit = query.get('limit');
+  return limit ? `?${new URLSearchParams({ limit })}` : '.';
+}
+
+export function ArchiveForm(props: ArchiveFieldsProps) {
   const [query] = useSearchParams();
-  return <Form className="research-form research-filters" key={query.toString()} method="get">
-    {children}
-    <label className="research-field"><span>开始日期（UTC）</span><input name="start" type="date" defaultValue={query.get('start') ?? ''} /></label>
-    <label className="research-field"><span>结束日期（UTC）</span><input name="end" type="date" defaultValue={query.get('end') ?? ''} /></label>
-    <label className="research-field"><span>标的</span><select name="instrument" defaultValue={query.get('instrument') ?? ''}>
-      <option value="">全部标的</option><InstrumentOptions items={instruments} />
-    </select></label>
-    <label className="research-field"><span>投资主题</span><select name="thesis" defaultValue={query.get('thesis') ?? ''}>
-      <option value="">全部主题</option>{theses.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
-    </select></label>
-    <label className="research-field"><span>研究任务</span><select name="task" defaultValue={query.get('task') ?? ''}>
-      <option value="">全部任务</option>{monitors.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
-    </select></label>
-    <div className="research-actions"><button type="submit" className="research-primary">筛选</button><Link className="text-link" to=".">清除</Link></div>
+  const [reset, setReset] = useState(0);
+  const filters = new URLSearchParams(query);
+  filters.delete('cursor');
+  filters.delete('limit');
+  const limit = query.get('limit');
+  return <Form className="research-form research-filters" method="get" preventScrollReset>
+    {limit && <input type="hidden" name="limit" value={limit} />}
+    <ArchiveFields key={`${filters}:${reset}`} query={query} {...props} />
+    <div className="research-filter-actions">
+      <Link className="research-ghost-link" to={archiveClearPath(query)} preventScrollReset onClick={(event) => {
+        if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+            !filters.size && !query.has('cursor')) {
+          event.preventDefault();
+          setReset((version) => version + 1);
+        }
+      }}>清除筛选</Link>
+      <button type="submit" className="research-primary">应用筛选</button>
+    </div>
   </Form>;
 }
 
-export function ArchivePager({ previousCursor, nextCursor }: { previousCursor: string | null; nextCursor: string | null }) {
+function ArchiveFields({ query, instruments, theses, monitors, eventFilters }: ArchiveFieldsProps & { query: URLSearchParams }) {
+  const id = useId();
+  const [keyword, setKeyword] = useState(query.get('q') ?? '');
+  const [start, setStart] = useState(query.get('start') ?? '');
+  const [end, setEnd] = useState(query.get('end') ?? '');
+  const reversed = Boolean(start && end && start > end);
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const recentRanges = [7, 30].map((days) => ({
+    days,
+    start: new Date(now.getTime() - (days - 1) * 86_400_000).toISOString().slice(0, 10),
+  }));
+
+  return <>
+    {eventFilters && <div className="research-field research-event-search">
+      <label htmlFor={`${id}-keyword`}>搜索事件</label>
+      <SearchField id={`${id}-keyword`} name="q" value={keyword} onValueChange={setKeyword} maxLength={120}
+        placeholder="标题、行业或标的" clearLabel="清除事件关键词" />
+    </div>}
+    <div className="research-filter-fields">
+      <fieldset className="research-date-range">
+        <legend>日期范围 <span>UTC</span></legend>
+        <div className="research-date-fields">
+          <label className="research-field"><span>开始日期</span>
+            <DateInput name="start" value={start} onChange={(event) => setStart(event.currentTarget.value)} />
+          </label>
+          <label className="research-field"><span>结束日期</span>
+            <DateInput name="end" value={end} min={start || undefined} onChange={(event) => setEnd(event.currentTarget.value)}
+              aria-invalid={reversed || undefined} aria-describedby={reversed ? `${id}-dates` : undefined} />
+          </label>
+        </div>
+        {reversed && <p className="research-date-error" id={`${id}-dates`} role="status">结束日期须在开始日期当天或之后。</p>}
+        <div className="research-date-presets" role="group" aria-label="日期快捷选项">
+          {recentRanges.map((range) => <button className="button-quiet" key={range.days} type="button"
+            aria-pressed={start === range.start && end === today} onClick={() => { setStart(range.start); setEnd(today); }}>
+            近 {range.days} 天
+          </button>)}
+          <button className="button-quiet" type="button" aria-pressed={!start && !end}
+            onClick={() => { setStart(''); setEnd(''); }}>不限日期</button>
+        </div>
+      </fieldset>
+      <div className="research-filter-options">
+        {eventFilters && <label className="research-field"><span>信息性质</span><select name="nature" defaultValue={query.get('nature') ?? ''}>
+          <option value="">不限</option>{Object.entries(natureLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+        </select></label>}
+        <label className="research-field"><span>标的</span><select name="instrument" defaultValue={query.get('instrument') ?? ''}>
+          <option value="">全部标的</option><InstrumentOptions items={instruments} />
+        </select></label>
+        <label className="research-field"><span>投资主题</span><select name="thesis" defaultValue={query.get('thesis') ?? ''}>
+          <option value="">全部主题</option>{theses.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
+        </select></label>
+        <label className="research-field"><span>研究任务</span><select name="task" defaultValue={query.get('task') ?? ''}>
+          <option value="">全部任务</option>{monitors.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
+        </select></label>
+      </div>
+    </div>
+  </>;
+}
+
+export function ArchivePager({ previousCursor, nextCursor, countLabel, resultsHeading }: {
+  previousCursor: string | null; nextCursor: string | null; countLabel: string; resultsHeading: string;
+}) {
   const [query] = useSearchParams();
-  if (!previousCursor && !nextCursor) return null;
-  function url(cursor: string) {
+  const location = useLocation();
+  const navigation = useNavigation();
+  const navigationType = useNavigationType();
+  const pageTurn = navigationType !== 'POP' && location.state?.archiveResults === resultsHeading;
+  const pendingSearch = navigation.state === 'loading' && navigation.location.pathname === location.pathname
+    ? navigation.location.search : null;
+
+  useEffect(() => {
+    if (!pageTurn) return;
+    const heading = document.getElementById(resultsHeading);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: 'start' });
+  }, [location.key, pageTurn, resultsHeading]);
+
+  function url(cursor: string | null) {
+    if (!cursor) return null;
     const params = new URLSearchParams(query);
     params.set('cursor', cursor);
     return `?${params}`;
   }
-  return <nav className="research-actions research-pagination" aria-label="分页">
-    {previousCursor && <Link className="text-link" to={url(previousCursor)}>上一页</Link>}
-    {nextCursor && <Link className="text-link" to={url(nextCursor)}>下一页</Link>}
+  const previousUrl = url(previousCursor);
+  const nextUrl = url(nextCursor);
+  const directions = [
+    { label: '上一页', icon: '‹', to: previousUrl, rel: 'prev' },
+    { label: '下一页', icon: '›', to: nextUrl, rel: 'next' },
+  ];
+  const pendingLabel = directions.find(({ to }) => to && to === pendingSearch)?.label;
+  if (!previousUrl && !nextUrl) return null;
+
+  return <nav className="research-pagination" aria-label="分页">
+    {directions.map(({ label, icon, to, rel }) => {
+      const content = <><span className="research-page-arrow" aria-hidden="true">{icon}</span><span>{label}</span></>;
+      return to ? <Link className="button-quiet research-page-control" key={rel} data-direction={rel} rel={rel} to={to}
+        preventScrollReset state={{ archiveResults: resultsHeading }} aria-busy={to === pendingSearch}>{content}</Link> :
+        <button className="button-quiet research-page-control" key={rel} data-direction={rel} type="button" disabled>{content}</button>;
+    })}
+    <p className="research-page-count" role="status"><span>{countLabel}</span>
+      {pendingLabel && <small>正在打开{pendingLabel}…</small>}</p>
   </nav>;
 }
 
@@ -422,6 +527,7 @@ export function UseChosenEvidence({ items, name = 'evidenceIds', selected = [] }
 
 export function useResearchAction() {
   const revalidator = useRevalidator();
+  const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [problem, setProblem] = useState('');
@@ -430,7 +536,8 @@ export function useResearchAction() {
     setMessage('');
   }
   async function execute(action: () => Promise<void>, success = '') {
-    if (busy) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     clearFeedback();
     try {
@@ -441,6 +548,7 @@ export function useResearchAction() {
       setProblem(errorLabel[code] ?? (code.startsWith('portfolio_csv_row:')
         ? `CSV 第 ${code.split(':')[1]} 行存在无效或重复的持仓。` : '操作未完成，请检查输入或确认本地后端已启动。'));
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
@@ -448,22 +556,23 @@ export function useResearchAction() {
 }
 
 export function Feedback({ message, problem }: { message?: string; problem?: string }) {
-  return <>{message && <p className="research-feedback" role="status">{message}</p>}{problem && <p className="research-feedback is-error" role="alert">{problem}</p>}</>;
+  return <>{message && <Notice tone="success" announce="polite">{message}</Notice>}
+    {problem && <Notice tone="error" announce="assertive">{problem}</Notice>}</>;
 }
 
 export function NewResearchNotice({ reportId, initialId }: { reportId?: string; initialId?: string }) {
-  return <div role="status">{reportId && reportId !== initialId && <p className="research-feedback">
+  return <div role="status">{reportId && reportId !== initialId && <Notice>
     有新研究可查看。<Link className="text-link" to={`/history/${encodeURIComponent(reportId)}`}>查看归档 ↗</Link>
-  </p>}</div>;
+  </Notice>}</div>;
 }
 
 export function ResearchRouteError() {
   const error = useRouteError();
   const missing = isRouteErrorResponse(error) && error.status === 404;
   const revalidator = useRevalidator();
-  return <><PageHeading title={missing ? '找不到研究记录' : '暂时无法加载研究数据'} />
-    <Empty title={missing ? '这条记录不可用' : '请确认本地后端已启动'}>
-      {missing ? <Link className="text-link" to="/history">查看研究历史</Link> :
-        <button className="secondary-button" type="button" disabled={revalidator.state !== 'idle'} onClick={() => void revalidator.revalidate()}>重试</button>}
-    </Empty></>;
+  if (missing) return <StatePanel layout="page" kind="missing" title="找不到研究记录"
+    description="可在研究历史中查找其他已保存的记录。"
+    actions={<Link className="secondary-button" to="/history">查看研究历史</Link>} />;
+  return <StatePanel layout="page" kind="error" title="暂时无法加载研究数据" description="请确认本地后端已启动，再重试当前页面。"
+    actions={<RetryButton pending={revalidator.state !== 'idle'} onRetry={() => void revalidator.revalidate()} />} />;
 }

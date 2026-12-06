@@ -1,0 +1,51 @@
+.ui-tabs {
+  display: flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  gap: 4px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  padding: 0 2px;
+  border-block-end: 1px solid var(--rule);
+}
+
+.ui-tab {
+  flex: 1 0 auto;
+  min-block-size: 40px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-block-end-width: 2px;
+  border-start-start-radius: var(--radius-control);
+  border-start-end-radius: var(--radius-control);
+  background: transparent;
+  color: var(--secondary);
+  font: inherit;
+  font-size: .85rem;
+  font-weight: 650;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  transition: background var(--motion), color var(--motion), border-color var(--motion);
+}
+
+.ui-tab:hover { background: var(--surface-soft); color: var(--ink); }
+.ui-tab:active { background: var(--accent-soft); }
+.ui-tab[aria-selected='true'] {
+  border-color: var(--accent-border);
+  border-block-end-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.ui-tab:focus-visible { outline-offset: -4px; }
+
+@media (max-width: 720px), (pointer: coarse) {
+  .ui-tab { min-block-size: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-tab { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .ui-tab[aria-selected='true'] { border-block-end-color: Highlight; }
+}

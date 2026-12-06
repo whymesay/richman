@@ -1,0 +1,45 @@
+.ui-date-field {
+  position: relative;
+  display: block;
+  min-inline-size: 0;
+}
+
+.ui-date-icon { display: none; }
+.ui-date-field input { font-variant-numeric: tabular-nums; }
+.ui-date-field input::-webkit-date-and-time-value { text-align: start; }
+
+@media not (forced-colors: active) {
+  .ui-date-field > .field-control { padding-inline-start: 34px; }
+  .ui-date-icon {
+    position: absolute;
+    inset-inline-start: 11px;
+    inset-block-start: 50%;
+    display: block;
+    color: var(--secondary);
+    pointer-events: none;
+    transform: translateY(-50%);
+  }
+  .ui-date-field:focus-within .ui-date-icon { color: var(--accent-ink); }
+  .ui-date-field:has(input:disabled) .ui-date-icon { color: var(--muted); }
+
+  @supports selector(input::-webkit-calendar-picker-indicator) {
+    .ui-date-field input::-webkit-calendar-picker-indicator {
+      position: absolute;
+      inset-block: 1px;
+      inset-inline-start: 1px;
+      inline-size: 32px;
+      block-size: auto;
+      margin: 0;
+      padding: 0;
+      opacity: 0;
+    }
+    .ui-date-field input:not(:disabled, :read-only)::-webkit-calendar-picker-indicator { cursor: pointer; }
+
+    @media (max-width: 720px), (pointer: coarse) {
+      .ui-date-field input::-webkit-calendar-picker-indicator {
+        inset-inline-end: 1px;
+        inline-size: auto;
+      }
+    }
+  }
+}

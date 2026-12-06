@@ -1,0 +1,23 @@
+.dashboard-report-heading { display: flex; align-items: flex-start; gap: 12px; }
+.dashboard-report-heading > div { min-inline-size: 0; }
+.dashboard-report-icon {
+  display: block;
+  flex: none;
+  inline-size: 48px;
+  block-size: 48px;
+  margin-block-start: 4px;
+  padding: 3px;
+  border: 1px solid var(--accent-border);
+  border-radius: 11px;
+  background: var(--paper);
+  object-fit: contain;
+}
+
+@media (max-width: 720px) {
+  .dashboard-overview .dash-toolbar { margin-block-end: 13px; }
+  .dashboard-overview .research-periods { display: grid; inline-size: 100%; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .dashboard-overview .research-periods > button { padding-inline: 2px; }
+  .dashboard-overview .dash-status-strip { gap: 6px; }
+  .dashboard-report-heading { gap: 9px; }
+  .dashboard-report-icon { inline-size: 40px; block-size: 40px; }
+}

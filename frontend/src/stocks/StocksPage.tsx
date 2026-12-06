@@ -1,10 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import type { ReactNode } from 'react';
 import {
   Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
   useRevalidator, useRouteError,
 } from 'react-router';
 import { UtcTime } from '../shared/display';
+import { PageArt, PageHero } from '../shared/page-art';
+import { RetryButton, StatePanel } from '../shared/states';
+import { TabList } from '../shared/tabs';
 import { useLiveFeed } from '../shared/useLiveFeed';
 import { instrumentLivePath } from './api';
 import type { InstrumentDetail, loadInstruments } from './api';
@@ -38,12 +41,12 @@ export function StockLayout() {
 
   return (
     <>
-      <header className="stock-toolbar">
-        <h1 tabIndex={-1}>{crypto ? '加密货币' : '行情研究'}</h1>
+      <PageHero theme="stocks" title={crypto ? '加密货币' : '行情研究'}
+        description={crypto ? '追踪交易对的现货行情、技术指标与研究证据。' : '从标的行情、技术指标和新闻查阅研究证据。'}>
         {pickerInstruments.length > 0 && (
           <InstrumentPicker instruments={pickerInstruments} selected={selected} onSelect={(id) => void navigate(stockPath(id))} />
         )}
-      </header>
+      </PageHero>
       <Outlet context={instruments} />
     </>
   );
@@ -55,35 +58,26 @@ export function StockLanding() {
   const first = instruments.find(({ assetClass }) => (assetClass === 'crypto') === crypto);
   return first
     ? <Navigate to={stockPath(first.id)} replace />
-    : <section className="empty-state"><h2>暂无可选标的</h2></section>;
+    : <StatePanel title="暂无可选标的" layout="panel" illustration={<PageArt theme="stocks" kind="empty" />} />;
 }
 
 export function StockRouteError({ detail = false }: { detail?: boolean }) {
   const error = useRouteError();
   const revalidator = useRevalidator();
   const missing = detail && isRouteErrorResponse(error) && error.status === 404;
-  const Heading = detail ? 'h2' : 'h1';
-
-  return (
-    <section className="empty-state route-state">
-      <Heading tabIndex={-1}>{missing ? '找不到该标的' : detail ? '无法加载概览' : '无法加载标的列表'}</Heading>
-      <p>{missing ? '请从列表中选择其他标的。' : '请确认本地后端已启动，再重试。'}</p>
-      {!missing && (
-        <button className="secondary-button" type="button" onClick={() => void revalidator.revalidate()} disabled={revalidator.state !== 'idle'}>
-          {revalidator.state === 'idle' ? '重试' : '正在重试…'}
-        </button>
-      )}
-    </section>
-  );
+  return <StatePanel kind={missing ? 'missing' : 'error'} layout={detail ? 'panel' : 'page'}
+    title={missing ? '找不到该标的' : detail ? '无法加载概览' : '无法加载标的列表'}
+    description={missing ? '请从列表中选择其他标的。' : '请确认本地后端已启动，再重试。'}
+    actions={!missing && <RetryButton onRetry={() => void revalidator.revalidate()} pending={revalidator.state !== 'idle'} />} />;
 }
 
-function StockNewsPanel({ instrument, news, newsMeta }: Pick<Overview, 'instrument' | 'news' | 'newsMeta'>) {
+function StockNewsPanel({ instrument, news, newsMeta, retryAction }: Pick<Overview, 'instrument' | 'news' | 'newsMeta'> & { retryAction: ReactNode }) {
   const isCrypto = instrument.assetClass === 'crypto';
   const hasNoNewsFeed = isCrypto && news.length === 0 && newsMeta.status === 'empty' && !newsMeta.fetchedAt;
-  const emptyMessage = newsMeta.status === 'unavailable' ? '新闻暂不可用。' : '近 7 天暂无新闻。';
+  const unavailable = newsMeta.status === 'unavailable';
 
   return (
-    <section className="panel stock-news" aria-labelledby="stock-news-title">
+    <section className="stock-news" aria-labelledby="stock-news-title">
       <div className="stock-panel-heading">
         <h2 id="stock-news-title">{isCrypto ? '相关新闻' : '个股新闻'}</h2>
         {!hasNoNewsFeed && <span className="stock-chart-unit">近 7 天</span>}
@@ -104,7 +98,10 @@ function StockNewsPanel({ instrument, news, newsMeta }: Pick<Overview, 'instrume
             );
           })}
         </ul>
-      ) : <p className="stock-empty">{hasNoNewsFeed ? '该交易对暂未接入新闻。' : emptyMessage}</p>}
+      ) : <StatePanel layout="compact" kind={unavailable ? 'error' : 'empty'}
+        title={hasNoNewsFeed ? '该交易对暂未接入新闻' : unavailable ? '新闻暂不可用' : '近 7 天暂无新闻'}
+        illustration={!unavailable && <PageArt theme="stocks" kind="empty" />}
+        actions={unavailable ? retryAction : undefined} />}
     </section>
   );
 }
@@ -122,6 +119,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   setRefreshed: (refreshed: boolean) => void;
 }) {
   const switching = useNavigation().state !== 'idle';
+  const revalidator = useRevalidator();
   const { instrument, bars, indicators, marketMeta, news, newsMeta } = overview;
   const quoteCurrency = instrument.quote ?? instrument.currency;
   const livePath = marketMeta.source === 'demo' ? null : instrumentLivePath(instrument.id);
@@ -130,8 +128,10 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   const [hoverDate, setHoverDate] = useState<string | null>(null);
   const [citation, setCitation] = useState<{ targetId: string; source: HTMLButtonElement } | null>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
+  const researchPanel = useRef<HTMLElement>(null);
   const briefPanel = useRef<HTMLDivElement>(null);
   const brief = useStockBrief(overview, switching);
+  const retryAction = <RetryButton onRetry={() => void revalidator.revalidate()} pending={revalidator.state !== 'idle'} disabled={switching} />;
   const rangeBars = useMemo(() => barsInRange(bars, view.range), [bars, view.range]);
   const indicatorsByDate = useMemo(() => new Map(indicators.map((row) => [row.sessionDate, row])), [indicators]);
   const selectedBar = rangeBars.find(({ sessionDate }) => sessionDate === view.date) ?? rangeBars.at(-1);
@@ -192,15 +192,6 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
     setRefreshed(true);
   }
 
-  function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const index = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : panel === 'news' ? 1 : 0;
-    const tab = researchTabs[index];
-    selectPanel(tab.name);
-    document.getElementById(tab.id)?.focus();
-  }
-
   const citationReturn = citation && panel === 'brief' && !switching && brief.state.kind === 'ready' ? {
     targetId: citation.targetId,
     button: (
@@ -223,9 +214,16 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
         values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
         citationReturn={citationReturn}
         action={(
-          <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
-            {brief.state.kind === 'loading' ? '正在生成…' : brief.state.kind === 'ready' ? '重新生成解读' : brief.state.kind === 'stale' ? '查看解读状态' : '生成解读'}
-          </button>
+          <div className="stock-quote-actions">
+            <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief}
+              aria-busy={brief.state.kind === 'loading'} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
+              {brief.state.kind === 'loading' ? '正在生成…' : brief.state.kind === 'ready' ? '重新生成解读' : brief.state.kind === 'stale' ? '查看解读状态' : '生成解读'}
+            </button>
+            <button className="secondary-button stock-research-jump" type="button" aria-controls="stock-research-panel"
+              onClick={() => focusAndScroll(researchPanel.current, 'start')}>
+              研究面板 <span aria-hidden="true">↓</span>
+            </button>
+          </div>
         )}
       />
       <div className="stock-grid">
@@ -241,25 +239,22 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
           selectedBar={selectedBar}
           reading={reading}
           citationReturn={citationReturn}
+          retryAction={retryAction}
           onSelectRange={selectRange}
           onSelectDate={selectDate}
           onHover={setHoverDate}
         />
-        <div className="stock-sidebar">
-          <div className="stock-tabs" role="tablist" aria-label="研究面板" onKeyDown={navigateTabs}>
-            {researchTabs.map((tab) => (
-              <button key={tab.name} id={tab.id} type="button" role="tab" aria-controls={tab.target} aria-selected={panel === tab.name}
-                tabIndex={panel === tab.name ? 0 : -1} onClick={() => selectPanel(tab.name)}>{tab.label}</button>
-            ))}
-          </div>
+        <aside className="stock-sidebar" id="stock-research-panel" ref={researchPanel} tabIndex={-1} aria-labelledby="stock-research-title">
+          <h2 id="stock-research-title">研究面板</h2>
+          <TabList label="研究面板" tabs={researchTabs} selected={panel} onSelect={selectPanel} />
           <div id={researchTabs[0].target} role="tabpanel" aria-labelledby={researchTabs[0].id} hidden={panel !== 'news'} tabIndex={0}>
-            <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} />
+            <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} retryAction={retryAction} />
           </div>
           <div id={briefTarget} ref={briefPanel} role="tabpanel" aria-labelledby={researchTabs[1].id} hidden={panel !== 'brief'} tabIndex={0}>
             <StockBrief overview={overview} state={brief.state} switching={switching} refreshing={brief.refreshing} refreshed={refreshed}
               onGenerate={openBrief} onRefresh={() => void refreshBrief()} onSelectEvidence={selectEvidence} />
           </div>
-        </div>
+        </aside>
       </div>
     </>
   );

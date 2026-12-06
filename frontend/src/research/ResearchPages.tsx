@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { canTrackMarket, marketDetailPath } from '../prediction-markets/contract';
 import type { MarketDetail } from '../prediction-markets/contract';
+import { DateInput } from '../shared/date-field';
 import { UtcTime, safeSourceUrl } from '../shared/display';
+import { PageArt, PageHero } from '../shared/page-art';
+import { SearchField } from '../shared/search-field';
+import { LoadingSkeleton, StatePanel } from '../shared/states';
+import { Notice } from '../shared/surfaces';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
 import { readResearch, readTasks, writeResearch } from './api';
@@ -17,9 +22,9 @@ import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatu
 import { citedInstruments, claimPath, dispositionLabel, eventDraftPath, reportPath, thesisPath } from './researchActions';
 import type { EvidenceLinkFor } from './ui';
 import {
-  ArchiveForm, ArchivePager, ArchivedClaim, CalendarList, Claims, CounterEvidenceActions, DataTable, Empty, EventList, EvidenceLinks,
+  ArchiveForm, ArchivePager, ArchivedClaim, CalendarList, Claims, CounterEvidenceActions, DataTable, EventList, EvidenceLinks,
   EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel, NewResearchNotice, PageHeading, Panel, SourcesTable,
-  ThesisReviewDetails, formatNumber, modelDiagnosticLabel, natureLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel,
+  ThesisReviewDetails, archiveClearPath, formatNumber, modelDiagnosticLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel,
   useResearchAction,
 } from './ui';
 import { useVisibleResearch } from './useVisibleResearch';
@@ -46,17 +51,23 @@ const deliveryLabel = { pending: '待发送', sent: '已送达', retry: '待重�
 export function IntelligencePage() {
   const { items: events, instruments, theses, monitors, previousCursor, nextCursor } = useLoaderData<typeof loadEvents>();
   const [query] = useSearchParams();
-  return <><PageHeading title="情报中心" />
-    <ArchiveForm instruments={instruments} theses={theses} monitors={monitors}>
-      <label className="research-field research-event-search"><span>搜索事件</span><input name="q" type="search" defaultValue={query.get('q') ?? ''} maxLength={120} placeholder="标题、行业或标的" /></label>
-      <label className="research-field"><span>信息性质</span><select name="nature" defaultValue={query.get('nature') ?? ''}>
-        <option value="">不限</option>{Object.entries(natureLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-      </select></label>
-    </ArchiveForm>
-    <Panel title="归并事件" action={<span className="research-muted">本页 {events.length} 条</span>}>
-      <EventList events={events} detailed thesisActions />
-      <ArchivePager previousCursor={previousCursor} nextCursor={nextCursor} />
-    </Panel>
+  const filtered = [...query].some(([name, value]) => name !== 'limit' && name !== 'cursor' && Boolean(value));
+  const countLabel = `本页 ${events.length} 条`;
+  return <><PageHero theme="intelligence" title="情报中心" description="按标的、信息性质或研究任务筛选事件，打开原始来源核对。" />
+    <div className="research-stack">
+      <Panel title="筛选情报">
+        <ArchiveForm instruments={instruments} theses={theses} monitors={monitors} eventFilters />
+      </Panel>
+      <Panel title="归并事件" headingId="archive-events-heading" action={!(previousCursor || nextCursor) &&
+        <span className="research-tag" data-tone="quiet">{countLabel}</span>}>
+        {events.length ? <div className="research-feed"><EventList events={events} detailed thesisActions /></div> :
+          <StatePanel layout="compact" title={filtered ? '暂无匹配情报' : '暂无已归档情报'}
+            illustration={<PageArt theme="intelligence" kind="empty" />}
+            description={filtered ? '可以缩短关键词或清除筛选，再查看归档事件。' : '研究任务采集到相关事件后，会收录在这里。'}
+            actions={filtered && <Link className="secondary-button" to={archiveClearPath(query)}>清除筛选</Link>} />}
+        <ArchivePager previousCursor={previousCursor} nextCursor={nextCursor} countLabel={countLabel} resultsHeading="archive-events-heading" />
+      </Panel>
+    </div>
   </>;
 }
 
@@ -99,7 +110,7 @@ function ThesisEditor({ thesis, initial, instruments, evidence, latest, decision
       else await task.refresh();
     }, '主题与研究版本已保存。');
   }
-  return <form className="research-form" onSubmit={submit}>
+  return <form className="research-form" onSubmit={submit} onChange={task.clearProblem}>
     <div className="research-fields"><label className="research-field"><span>主题名称</span><input name="title" required maxLength={240} defaultValue={initial.title} placeholder="例如：存储芯片周期" /></label>
       <label className="research-field"><span>研究状态</span><select name="status" defaultValue={initial.status}>{statusOptions}</select></label></div>
     <label className="research-field"><span>研究说明</span><textarea name="description" maxLength={240} defaultValue={initial.description ?? ''} /></label>
@@ -133,7 +144,7 @@ function ThesisEditor({ thesis, initial, instruments, evidence, latest, decision
       <label className="research-field"><span>核对备注</span><input name="note" maxLength={240} /></label>
     </fieldset>}
     <label className="research-field"><span>本次修订说明</span><input name="updateNote" maxLength={240} defaultValue={initial.updateNote ?? ''} /></label>
-    <div className="research-actions"><button className="research-primary" type="submit" disabled={task.busy}>
+    <div className="research-actions"><button className="research-primary" type="submit" aria-busy={task.busy} disabled={task.busy}>
       {task.busy ? '正在保存…' : cancelTo ? '确认保存主题修订' : '保存主题'}</button>
       {cancelTo && !task.busy && <Link className="text-link" to={cancelTo} replace>取消草稿</Link>}
     </div>
@@ -199,15 +210,22 @@ export function ThesisPage() {
   const eventPath = eventDraft?.reportId ? `${reportPath(eventDraft.reportId)}#event-${eventDraft.event.id}` : '/intelligence';
   const cancelTo = counterDraft && selected ? thesisPath(selected.id) : eventDraft ? eventPath : undefined;
   const title = counterDraft ? `反证处置草稿 · ${counterDraft.label}` : eventDraft ? '情报入题草稿' : selected?.title ?? '新建主题';
-  return <><PageHeading title="投资主题"><Link className="research-primary" to="/thesis?new=1">新建主题</Link></PageHeading>
+  return <><PageHero theme="thesis" title="投资主题" description="记录投资假设和失效条件，持续核对支持与反对证据。">
+    <Link className="research-primary" to="/thesis?new=1">新建主题</Link>
+  </PageHero>
     <div className="research-grid research-grid-sidebar">
-      <Panel title={eventDraft ? '选择加入的主题' : '跟踪列表'}>
-        {eventDraft && <Link className="text-link" to={eventDraftPath(eventDraft.event.id, eventDraft.reportId)}>从这条情报新建主题</Link>}
-        {theses.length ? <ul className="research-list">{theses.map((thesis) => <li className="research-list-item" key={thesis.id}>
-          <div className="research-row-title"><Link className="text-link" aria-current={selected?.id === thesis.id ? 'page' : undefined}
-            to={eventDraft ? eventDraftPath(eventDraft.event.id, eventDraft.reportId, thesis.id) : thesisPath(thesis.id)}>{thesis.title}</Link>
-            <span className="research-tag">{thesisLabel[thesis.status]}</span></div>
-        </li>)}</ul> : <p className="research-muted">尚未添加主题。</p>}</Panel>
+      <Panel title={eventDraft ? '选择加入的主题' : '跟踪列表'}
+        action={<span className="research-tag" data-tone="quiet">{theses.length} 个主题</span>}>
+        {eventDraft && <p className="research-note"><Link className="text-link" to={eventDraftPath(eventDraft.event.id, eventDraft.reportId)}>从这条情报新建主题</Link></p>}
+        {theses.length ? <ul className="research-list research-index-list">{theses.map((thesis) => <li key={thesis.id}>
+          <Link className="research-index-link" aria-current={selected?.id === thesis.id ? 'page' : undefined}
+            to={eventDraft ? eventDraftPath(eventDraft.event.id, eventDraft.reportId, thesis.id) : thesisPath(thesis.id)}>
+            <span>{thesis.title}</span><span className="research-tag" data-tone={thesis.status === 'invalidated' ? 'danger' : thesis.status === 'challenged' ? 'warn' : 'quiet'}>
+              {thesisLabel[thesis.status]}
+            </span>
+          </Link>
+        </li>)}</ul> : <StatePanel layout="compact" title="尚未添加主题" />}
+      </Panel>
       <div className="research-stack">
         {(eventDraft || counterDraft || selected || isNew) && <Panel title={title}>
           {eventDraft && <div className="research-origin"><p>{eventDraft.event.title}
@@ -218,7 +236,7 @@ export function ThesisPage() {
             <Link className="text-link" to={`${reportPath(counterDraft.report.id)}#thesis-${selected?.id}`}>查看原报告</Link></div>}
           {initial ? <ThesisEditor key={JSON.stringify([selected?.revision, query.toString()])} thesis={selected} initial={initial} instruments={instruments}
             evidence={evidence} latest={latest} decision={counterDraft?.decision} cancelTo={cancelTo} /> : <>
-            <p role="status">原假设或失效条件已更新，请核对当前修订。</p>
+            <Notice tone="warning" announce="polite">原假设或失效条件已更新，请核对当前修订。</Notice>
             <Link className="text-link" to={cancelTo ?? '/thesis'} replace>返回当前主题</Link>
           </>}
         </Panel>}
@@ -226,7 +244,10 @@ export function ThesisPage() {
           {review ? <ThesisReviewDetails review={review} evidence={latest?.evidence ?? []} reportId={latest?.id} /> : <p>生成下一轮研究后，将匹配本主题相关的新材料。</p>}
           <Link className="text-link" to={`/intelligence?thesis=${encodeURIComponent(selected.id)}`}>打开主题情报</Link>
         </Panel>}
-        {!selected && !isNew && !eventDraft && <Empty title="选择主题或建立新研究" />}
+        {!selected && !isNew && !eventDraft && <StatePanel layout="panel" title="选择主题或建立新研究"
+          illustration={<PageArt theme="thesis" kind="empty" />}
+          description="先写下要验证的判断，或从情报中心选择一条事件加入主题。"
+          actions={<Link className="secondary-button" to="/intelligence">前往情报中心</Link>} />}
         {!!selected?.counterEvidenceDecisions?.length && <CounterEvidenceHistory thesis={selected} />}
         {revisions.length > 0 && <Panel title="修订时间线"><ol className="research-list">{revisions.map((version) => <li className="research-list-item" key={version.revision}>
           <details className="research-details"><summary>版本 {version.revision} · <LocalTime value={version.updatedAt} /> · {thesisLabel[version.status]}</summary>
@@ -308,14 +329,17 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
     </div>
     <label className="research-field"><span>跟踪要求</span><textarea name="taskPrompt" maxLength={240} defaultValue={draft.prompt ?? ''} /></label>
     {trigger === 'probability' && <fieldset className="research-fieldset"><legend>预测市场观察</legend>
-      <label className="research-field"><span>Polymarket 条件 ID</span><input name="conditionId" pattern="0x[0-9a-fA-F]{64}" defaultValue={draft.conditionId ?? ''} readOnly={!!tracking} placeholder="0x…" /></label>
+      <label className="research-field"><span>Polymarket 条件 ID</span><input name="conditionId" pattern="0x[0-9a-fA-F]{64}" required
+        defaultValue={draft.conditionId ?? ''} readOnly={!!tracking} spellCheck={false} autoCapitalize="none" placeholder="0x…"
+        aria-describedby={tracking ? undefined : 'monitor-condition-help'} /></label>
+      {!tracking && <p className="research-meta" id="monitor-condition-help">输入以 0x 开头的 64 位十六进制条件 ID，可从 Polymarket 市场详情复制。</p>}
       {tracking && !market && <p className="research-meta">合约结束时间 <UtcTime value={tracking.marketEndUtc ?? null} /></p>}
       <div className="research-fields">
         <label className="research-field"><span>跟踪结果</span><select name="probabilityOutcome" value={outcome} onChange={(event) => setOutcome(event.target.value)}>
           {outcomeOptions.map((label) => <option key={label}>{label}</option>)}</select></label>
-        <label className="research-field"><span>变动阈值（百分点）</span><input name="thresholdPp" type="number" min="0.1" max="100" step="0.1" required defaultValue={draft.thresholdPp} /></label>
+        <label className="research-field"><span>变动阈值（百分点）</span><input name="thresholdPp" type="number" inputMode="decimal" min="0.1" max="100" step="0.1" required defaultValue={draft.thresholdPp} /></label>
       </div>
-      {loadedOutcomes?.length === 0 && <p className="research-muted" role="status">合约结果暂无法刷新，表单保留已保存的结果。</p>}
+      {loadedOutcomes?.length === 0 && <Notice tone="warning" announce="polite">合约结果暂无法刷新，表单保留已保存的结果。</Notice>}
       {tracking && <label className="research-field"><span>变动比较方式</span><select value={mode} onChange={(event) => setMode(event.target.value as keyof typeof probabilityModeLabel)}>
         {Object.entries(probabilityModeLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
       {tracking && mode === 'rolling_hour' && <p className="research-muted">与最近一小时内最早的合格报价比较。可填写 15 至 60 分钟，后端按不超过 30 分钟的间隔安排采样。</p>}
@@ -336,7 +360,8 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
     </fieldset>}
     <div className="research-actions"><label><input type="checkbox" name="enabled" defaultChecked={draft.enabled} /> 启用自动执行</label>
       <label><input type="checkbox" name="notify" defaultChecked={draft.notify} /> 有信号时发送通知</label></div>
-    <div className="research-actions"><button type="submit" className="research-primary" disabled={task.busy}>{draft.sourceClaim && !('id' in draft) ? '确认保存监控' : '保存任务'}</button>
+    <div className="research-actions"><button type="submit" className="research-primary" aria-busy={task.busy} disabled={task.busy}>
+      {task.busy ? '正在保存任务…' : draft.sourceClaim && !('id' in draft) ? '确认保存监控' : '保存任务'}</button>
       <button type="button" className="secondary-button" disabled={task.busy} onClick={onCancel}>取消草稿</button></div><Feedback {...task} />
   </form>;
 }
@@ -356,6 +381,8 @@ export function AgentsPage() {
     polymarketTracking: { marketEndUtc: market.marketEndUtc } } : null;
   const origin = source ? claimPath(source.reference) : market ? marketDetailPath(market.conditionId) : null;
   const action = useResearchAction();
+  const [runId, setRunId] = useState<string | null>(null);
+  const planning = action.busy && runId === null;
   const { monitors, runs } = useVisibleResearch(initial, (_current, options) => readTasks(options), action.busy);
   const monitorNames = new Map(monitors.map(({ id, name }) => [id, name]));
   const latestReportId = runs.find((run) => run.status === 'completed')?.id;
@@ -365,9 +392,14 @@ export function AgentsPage() {
     setDraft(item);
     setVersion((counter) => counter + 1);
   }
-  return <><PageHeading title="自动研究任务" description={settings.automatic ? '后台调度正在运行。' : '当前部署已暂停后台调度，可手动运行任务。'} />
+  return <><PageHeading title="自动研究任务" description="配置跟踪条件，查看执行记录和关联报告。">
+    <span className="research-tag" data-tone={settings.automatic ? undefined : 'quiet'}>
+      后台调度{settings.automatic ? '运行中' : '已暂停 · 仍可手动运行'}
+    </span>
+  </PageHeading>
     <NewResearchNotice reportId={latestReportId} initialId={initialReportId} />
-    <div className="research-grid">
+    <Feedback {...action} /><Feedback message={saved ? '自动研究任务已保存。' : undefined} />
+    <div className="research-grid research-grid-wide">
       {sourceDraft && origin ? <Panel title={market ? '合约跟踪草稿' : '监控草稿'}>
         {source && <ArchivedClaim source={source} />}
         {market && <div className="research-origin">
@@ -375,33 +407,39 @@ export function AgentsPage() {
           <p className="research-meta">合约结束时间 <UtcTime value={market.marketEndUtc} /></p>
           {market.rulesText && <details className="quote-details"><summary>查看结算规则</summary><p className="source-text">{market.rulesText}</p></details>}
         </div>}
-        {market && !canTrackMarket(market) ? <p className="research-note">此合约当前无法创建跟踪任务。</p> :
+        {market && !canTrackMarket(market) ? <Notice tone="warning">此合约当前无法创建跟踪任务。</Notice> :
           <MonitorEditor key={origin} draft={sourceDraft} instruments={instruments} theses={theses} market={market}
             onCancel={() => {
               if (market && state?.marketMonitorReturn === market.conditionId) void navigate(-1);
               else void navigate(origin, { replace: true });
             }}
             onSaved={async () => { setDraft(null); setSaved(true); await navigate('/agents', { replace: true }); }} />}
-      </Panel> : <Panel title="设置研究任务" action={<button className="secondary-button" type="button" onClick={() => startEdit(emptyMonitor)}>手动设置</button>}>
+      </Panel> : <Panel title="设置研究任务" action={<button className="secondary-button" type="button" disabled={planning} onClick={() => startEdit(emptyMonitor)}>手动设置</button>}>
         <form className="research-form" onSubmit={(event) => {
           event.preventDefault();
           const prompt = String(new FormData(event.currentTarget).get('prompt'));
-          void action.execute(async () => startEdit(await writeResearch<MonitorDraft>('/monitors/plan', { prompt })));
-        }}><label className="research-field"><span>希望系统追踪什么？</span><textarea name="prompt" required maxLength={240} rows={3} placeholder="每 4 小时跟踪 MU 的供需变化并寻找反证" /></label>
-          <div><button className="secondary-button" type="submit" disabled={action.busy}>生成任务配置</button></div></form>
+          void action.execute(async () => {
+            setRunId(null);
+            startEdit(await writeResearch<MonitorDraft>('/monitors/plan', { prompt }));
+          });
+        }}><label className="research-field"><span>希望系统追踪什么？</span><textarea name="prompt" required maxLength={240} rows={3} disabled={planning} placeholder="每 4 小时跟踪 MU 的供需变化并寻找反证" /></label>
+          <button className="research-primary" type="submit" aria-busy={planning} disabled={action.busy}>
+            {planning ? '正在生成配置…' : '生成任务配置'}</button></form>
+        {planning && !draft && <LoadingSkeleton variant="panel" label="正在生成任务草稿…" />}
         {draft && <div className="research-subsection"><h3>{'id' in draft ? '编辑配置' : '确认配置'}</h3>
           <MonitorEditor key={version} draft={draft} instruments={instruments} theses={theses} onCancel={() => setDraft(null)}
             onSaved={() => { setDraft(null); setSaved(true); }} />
         </div>}
       </Panel>}
-      <Panel title="研究任务"><Feedback {...action} /><Feedback message={saved ? '自动研究任务已保存。' : undefined} />
+      <Panel title="研究任务" action={<span className="research-tag" data-tone="quiet">{monitors.length} 项</span>}>
         {monitors.length ? <ul className="research-list">{monitors.map((monitor) => {
           const tracking = monitor.polymarketTracking;
           const deadline = tracking?.marketEndUtc;
           const expired = !!deadline && Date.parse(deadline) <= Date.now();
+          const running = action.busy && runId === monitor.id;
           return <li className="research-list-item" key={monitor.id}>
             <div className="research-row-title"><h3>{monitor.name}</h3>
-              <span className="research-tag">{monitor.enabled ? '已启用' : expired ? '已到期' : '已暂停'}</span></div>
+              <span className="research-tag" data-tone={monitor.enabled ? undefined : 'quiet'}>{monitor.enabled ? '已启用' : expired ? '已到期' : '已暂停'}</span></div>
             <p className="research-meta">{triggerLabel[monitor.trigger]} {monitor.enabled && <>· 下次例行 <LocalTime value={monitor.nextRunAt} /></>}
               {monitor.sourceClaim && <Link className="text-link" to={claimPath(monitor.sourceClaim)}>原研究结论</Link>}
               {monitor.trigger === 'probability' && monitor.conditionId && <Link className="text-link" to={marketDetailPath(monitor.conditionId)}>
@@ -412,26 +450,30 @@ export function AgentsPage() {
             {monitor.lastSuccessAt && <p className="research-meta">最近成功 <LocalTime value={monitor.lastSuccessAt} /></p>}
             {monitor.lastError && <p className="research-meta">{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次
               {monitor.nextRetryAt && <> · 下次重试 <LocalTime value={monitor.nextRetryAt} /></>}</p>}
-            <div className="research-actions"><button className="secondary-button" type="button" disabled={!!sourceDraft} onClick={() => startEdit(monitor)}>编辑</button>
-              <button className="secondary-button" type="button" disabled={action.busy || expired} onClick={() => void action.execute(async () => {
+            <div className="research-actions research-row-actions"><button className="secondary-button" type="button" aria-label={`编辑 ${monitor.name}`} disabled={!!sourceDraft || planning} onClick={() => startEdit(monitor)}>编辑</button>
+              <button className="secondary-button" type="button" aria-label={`${running ? '正在运行' : '立即运行'} ${monitor.name}`}
+                aria-busy={running} disabled={action.busy || expired} onClick={() => void action.execute(async () => {
+                setRunId(monitor.id);
                 await writeResearch<Report>(`/monitors/${monitor.id}/run`);
                 await action.refresh();
-              }, '本次研究已写入历史。')}>立即运行</button></div>
+              }, '本次研究已写入历史。')}>{running ? '正在运行…' : '立即运行'}</button></div>
           </li>;
-        })}</ul> : <p className="research-muted">暂无自动研究任务。</p>}</Panel>
+        })}</ul> : <StatePanel layout="compact" title="暂无自动研究任务" />}</Panel>
     </div>
-    <div className="research-subsection"><Panel title="最近执行" action={<Link className="text-link" to="/history">研究历史 ↗</Link>}>
+    <div className="research-following"><Panel title="最近执行" action={<Link className="text-link" to="/history">研究历史 ↗</Link>}>
       {runs.length ? <DataTable labels={['时间', '任务', '类型', '执行状态', '详情', '通知']} caption="自动和手动研究运行">
         {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th>
           <td>{run.taskId ? monitorNames.get(run.taskId) ?? '—' : '手动研究'}</td>
           <td>{periodLabel[run.period]}{run.retryAttempt > 0 && ` · 重试 ${run.retryAttempt}`}</td>
-          <td>{{ running: '执行中', completed: '已完成', skipped: '未触发', failed: '失败' }[run.status]}</td>
+          <td><span className="research-tag" data-tone={run.status === 'failed' ? 'danger' : run.status === 'skipped' ? 'quiet' : undefined}>
+            {{ running: '执行中', completed: '已完成', skipped: '未触发', failed: '失败' }[run.status]}
+          </span></td>
           <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : runReason[run.reason ?? ''] ?? '—'}</td>
           <td>{run.deliveries.length ? <ul className="research-list">{run.deliveries.map((delivery) => <li key={`${delivery.signalId}:${delivery.channelId}`}>
             {delivery.channel} · {deliveryLabel[delivery.status]}
             {delivery.status === 'retry' && delivery.nextAttemptAt && <> · <LocalTime value={delivery.nextAttemptAt} /></>}
           </li>)}</ul> : '—'}</td></tr>)}
-      </DataTable> : <p className="research-muted">暂无执行记录。</p>}
+      </DataTable> : <StatePanel layout="compact" title="暂无执行记录" />}
     </Panel></div>
   </>;
 }
@@ -446,50 +488,62 @@ export function MacroPage() {
   const observations = new Map(source.macro.map((series) => [series.id, series]));
   const seriesIds = new Set([...Object.keys(macroSeries).filter((id) => getMacroSource(source.statuses, id)), ...observations.keys()]);
 
-  return <><PageHeading title="宏观经济" />
-    <div className="research-grid">
-      <Panel title="最新宏观观测" action={<Link className="text-link" to="/sources">来源设置</Link>}>
-        {configured === false && <p className="research-note">尚未启用宏观数据源。可在来源设置中查看当前配置。</p>}
-        {invalidConfig && <p className="research-note">最近一次研究发现宏观数据源的凭据缺失或无效。</p>}
+  return <><PageHero theme="macro" title="宏观经济" description="查看最新指标与官方发布日程，并还原指定日期可知的历史版本。" />
+    <div className="research-stack">
+      <Panel title="最新宏观观测" action={seriesIds.size > 0 && <Link className="text-link" to="/sources">来源设置</Link>}>
+        {seriesIds.size > 0 && configured === false && <Notice>尚未启用宏观数据源。可在来源设置中查看当前配置。</Notice>}
+        {seriesIds.size > 0 && invalidConfig && <Notice tone="warning">最近一次研究发现宏观数据源的凭据缺失或无效。</Notice>}
         {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测">
           {[...seriesIds].map((id) => {
             const series = observations.get(id);
             const status = getMacroSource(source.statuses, id)?.status;
             const last = series?.observations.at(-1);
             const label = macroSeries[id] ?? series?.title ?? id;
+            const url = safeSourceUrl(series?.url);
             return <tr key={id}>
-              <th scope="row">{series ? <a className="text-link" href={series.url} target="_blank" rel="noreferrer">{label}</a> : label}</th>
-              <td>{status ? macroStatusLabel[status] : '—'}</td>
+              <th scope="row">{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{label}</a> : label}</th>
+              <td>{status ? <span className="research-tag" data-state={status}>{macroStatusLabel[status]}</span> : '—'}</td>
               <td>{formatNumber(last?.value)}{last && series?.unit === 'Percent' ? ' %' : ''}</td>
               <td>{last?.date ?? '—'}</td><td>{last?.vintageDate ?? '—'}</td>
             </tr>;
           })}
-        </DataTable> : !invalidConfig && configured !== false && <p className="research-muted">
-          {configured ? '等待首次采集。生成研究后可查看宏观观测。' : '暂无已归档的宏观观测，当前来源配置暂不可读取。'}
-        </p>}
+        </DataTable> : invalidConfig ? <StatePanel layout="compact" kind="error" title="宏观数据源凭据缺失或无效"
+          description="更新凭据后，重新运行研究即可检查采集状态。"
+          actions={<Link className="secondary-button" to="/settings">管理凭据</Link>} /> :
+          <StatePanel layout="compact" title={configured === false ? '尚未启用宏观数据源' : '暂无已归档的宏观观测'}
+            illustration={<PageArt theme="macro" kind="empty" />}
+            description={configured === null ? '当前来源配置暂不可读取。' : configured ? '生成首轮研究后可查看宏观观测。' : '接入来源后，可查看指标读数、观测日期和查询版本。'}
+            actions={<Link className="secondary-button" to="/sources">来源设置</Link>} />}
       </Panel>
-      <Panel title="经济事件日历" action={<Link className="text-link" to="/settings">管理订阅</Link>}>
-        <CalendarList releases={source.calendar} />
-      </Panel>
-      <Panel title="历史版本回查"><form className="research-form" onSubmit={(event) => {
-        event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        const asOf = String(data.get('asOf'));
-        void task.execute(async () => {
-          setVintage(null);
-          const result = await readResearch<MacroSeries>(`/macro/${String(data.get('series'))}?asOf=${encodeURIComponent(asOf)}`);
-          setVintage(result); setVintageDate(asOf);
-        });
-      }}><label className="research-field"><span>宏观序列</span><select name="series">{Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-        <label className="research-field"><span>截至日期</span><input name="asOf" type="date" max={new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)} required /></label>
-        <div><button className="research-primary" type="submit" disabled={task.busy}>查询历史版本</button></div>
-      </form><Feedback {...task} />
-        {vintage && <div className="research-subsection"><h3>截至 {vintageDate} 可用的观测</h3>
-          {vintage.observations.length ? <DataTable labels={['观测日期', '数值', '查询版本']} caption="宏观历史版本">
-            {vintage.observations.slice(-12).reverse().map((row) => <tr key={row.date}><th scope="row">{row.date}</th><td>{formatNumber(row.value)}</td><td>{row.vintageDate}</td></tr>)}
-          </DataTable> : <p className="research-muted">此次查询未返回观测。</p>}
-        </div>}
-      </Panel>
+      <div className="research-grid">
+        <Panel title="经济事件日历" action={<Link className="text-link" to="/settings">管理订阅</Link>}>
+          <CalendarList releases={source.calendar} />
+        </Panel>
+        <Panel title="历史版本回查"><form className="research-form" onChange={task.clearProblem} onSubmit={(event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          const asOf = String(data.get('asOf'));
+          void task.execute(async () => {
+            const result = await readResearch<MacroSeries>(`/macro/${String(data.get('series'))}?asOf=${encodeURIComponent(asOf)}`);
+            setVintage(result); setVintageDate(asOf);
+          });
+        }}>
+          <div className="research-fields">
+            <label className="research-field"><span>宏观序列</span><select name="series">{Object.entries(macroSeries).map(([value, label]) =>
+              <option value={value} key={value}>{label}</option>)}</select></label>
+            <label className="research-field"><span>截至日期</span><DateInput name="asOf" max={new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)} required /></label>
+          </div>
+          <button className="research-primary" type="submit" aria-busy={task.busy} disabled={task.busy}>
+            {task.busy ? '正在查询…' : task.problem ? '重试查询' : '查询历史版本'}</button>
+        </form><Feedback {...task} />
+          {task.busy && !vintage && <LoadingSkeleton variant="table" label="正在获取历史观测…" />}
+          {vintage && <div className="research-subsection"><h3>{vintage.title} · 截至 {vintageDate} 可用的观测</h3>
+            {vintage.observations.length ? <DataTable labels={['观测日期', '数值', '查询版本']} caption="宏观历史版本">
+              {vintage.observations.slice(-12).reverse().map((row) => <tr key={row.date}><th scope="row">{row.date}</th><td>{formatNumber(row.value)}</td><td>{row.vintageDate}</td></tr>)}
+            </DataTable> : <StatePanel layout="compact" title="此次查询未返回观测" description="可选择其他指标或截至日期。" />}
+          </div>}
+        </Panel>
+      </div>
     </div>
   </>;
 }
@@ -498,16 +552,53 @@ export function WorkspacePage() {
   const result = useLoaderData<typeof loadWorkspace>();
   const feedback = useActionData<typeof submitWorkspace>();
   const busy = useNavigation().formMethod === 'POST';
-  return <><PageHeading title="AI 研究工作台" />
-    <Panel title="向本地研究资料提问"><Form className="research-form" method="post">
-      <label className="research-field"><span>研究问题</span><textarea name="question" rows={4} required maxLength={240}
-        aria-describedby="workspace-date-help" placeholder="例如：MU 最近四次财报发布后三个交易日的表现" /></label>
-      <p id="workspace-date-help" className="research-muted">查某一天已知的信息，在问题中写「截至 YYYY-MM-DD」。查指定会计期间时，另写「会计期末 YYYY-MM-DD」或「会计期间 YYYY-MM-DD 至 YYYY-MM-DD」。</p>
-      <div><button className="research-primary" type="submit" disabled={busy}>{busy ? '正在检索…' : '开始研究'}</button></div>
-    </Form><Feedback problem={feedback?.problem} /></Panel>
-    {result && <WorkspaceAnswer key={result.id} result={result} />}
+  const [question, setQuestion] = useState('');
+  const input = useRef<HTMLTextAreaElement>(null);
+  const canSubmit = !busy && question.trim().length > 0;
+  return <><PageHero theme="workspace" title="AI 研究工作台" description="用本地行情与归档材料回答问题，逐条打开引用核对。" />
+    <div className="research-stack">
+      <div className="research-grid research-grid-wide">
+        <Panel title="向本地研究资料提问"><Form className="research-form workspace-composer" method="post">
+          <label className="research-field"><span>研究问题</span><textarea ref={input} name="question" rows={4} required maxLength={240}
+            value={question} onChange={(event) => setQuestion(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (canSubmit) event.currentTarget.form?.requestSubmit();
+            }}
+            aria-describedby="workspace-date-help workspace-question-limit" placeholder="输入要研究的标的、事件或时间范围…" /></label>
+          <div className="workspace-composer-actions">
+            <span id="workspace-question-limit" className="research-muted" data-limit={question.length === 240}>已输入 {question.length} / 240</span>
+            <button className="research-primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" aria-busy={busy} disabled={!canSubmit}>
+              {busy ? '正在检索…' : '开始研究'}
+            </button>
+          </div>
+          <div className="workspace-templates" role="group" aria-label="问题示例">
+            {workspaceTemplates.map(({ label, prompt }) => <button key={label} className="button-quiet" type="button" disabled={busy} onClick={() => {
+              setQuestion(prompt);
+              input.current?.focus();
+            }}>{label}<span aria-hidden="true">↖</span></button>)}
+          </div>
+        </Form><Feedback problem={feedback?.problem} /></Panel>
+        <Panel title="指定研究时间">
+          <div id="workspace-date-help">
+            <p className="research-note">查询某天已知的信息：在问题中写「截至 <code>YYYY-MM-DD</code>」。</p>
+            <p className="research-muted">查询指定会计期间：写「会计期末 <code>YYYY-MM-DD</code>」或「会计期间 <code>YYYY-MM-DD</code> 至 <code>YYYY-MM-DD</code>」。</p>
+          </div>
+        </Panel>
+      </div>
+      {result ? <WorkspaceAnswer key={result.id} result={result} /> : busy ?
+        <LoadingSkeleton variant="detail" label="正在检索本地研究资料…" /> : !feedback?.problem &&
+        <StatePanel title="等待研究问题" description="输入问题或选择上方示例，研究结果和证据将在这里显示。"
+          illustration={<PageArt theme="workspace" kind="empty" />} />}
+    </div>
   </>;
 }
+
+const workspaceTemplates = [
+  { label: '财报后表现', prompt: 'MU 最近四次财报发布后三个交易日的表现' },
+  { label: '跨资产相关性', prompt: 'MU 和 BTC 最近 30 天的相关性如何？' },
+];
 
 const workspacePlanLabel = {
   earnings_event_study: '财报事件研究', price_replay: '价格回测',
@@ -546,6 +637,7 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
   const location = useLocation();
   const navigate = useNavigate();
   const drawer = useRef<HTMLDialogElement>(null);
+  const drawerBody = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const evidenceId = new URLSearchParams(location.hash.slice(1)).get('evidence');
   const selected = evidenceId === null ? undefined : result.evidence.find(({ id }) => id === evidenceId);
@@ -564,7 +656,7 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
       return;
     }
     if (!panel.open) panel.showModal();
-    panel.scrollTop = 0;
+    drawerBody.current?.scrollTo(0, 0);
     closeButton.current?.focus();
   }, [evidenceId]);
 
@@ -574,10 +666,12 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
   }
 
   const evidenceTitles = new Map(result.evidence.map(({ id, title }) => [id, title]));
-  return <div className="research-subsection">
+  return <>
     <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}>
-      <p className="research-meta">保存于 <UtcTime value={result.createdAt} /></p>
-      <p className="research-note">{result.question}</p>
+      <div className="research-origin">
+        <p>{result.question}</p>
+        <p className="research-meta">保存于 <UtcTime value={result.createdAt} /></p>
+      </div>
       {result.plan && <WorkspacePlanDetails plan={result.plan} headline={result.reading.headline} />}
       <Claims items={result.reading.summary} evidence={result.evidence} evidenceLink={evidenceLink} />
       {result.tools.length > 0 && <div className="research-subsection"><h3>本地工具结果</h3><ul className="research-list">
@@ -608,70 +702,84 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
       {result.limitations.map((item) => <p key={item} className="research-muted">{item}</p>)}
       {result.reportId && <Link className="text-link" to={`/history/${result.reportId}`}>基础研究报告 ↗</Link>}
     </Panel>
-    <dialog ref={drawer} className="research-panel workspace-evidence" aria-labelledby="workspace-evidence-title"
+    <dialog ref={drawer} className="ui-dialog" data-placement="end" aria-labelledby="workspace-evidence-title"
       onCancel={(event) => { event.preventDefault(); closeEvidence(); }}>
-      <div className="research-panel-heading">
+      <header className="ui-dialog-head">
         <h2 id="workspace-evidence-title">引用证据</h2>
         <button ref={closeButton} className="secondary-button" type="button" onClick={closeEvidence}>返回问答</button>
+      </header>
+      <div className="ui-dialog-body" ref={drawerBody}>
+        {selected ? <ul className="research-list"><EvidenceRow item={selected} evidence={result.evidence} evidenceLink={evidenceLink} /></ul>
+          : <StatePanel layout="compact" kind="missing" title="找不到本次问答的证据" />}
       </div>
-      {selected ? <ul className="research-list"><EvidenceRow item={selected} evidence={result.evidence} evidenceLink={evidenceLink} /></ul>
-        : <p>找不到本次问答的证据。</p>}
     </dialog>
-  </div>;
+  </>;
 }
 
 export function SourcesPage() {
   const settings = useLoaderData<typeof loadSettings>();
   const configured = settings.configured.includes(fredProvider);
   const otherSources = settings.configured.filter((name) => name !== fredProvider);
-  return <><PageHeading title="数据源管理" description="供应商顺序由部署配置决定。" />
-    <div className="research-stack"><Panel title="当前数据源配置" action={<Link className="text-link" to="/settings">管理 API 凭据</Link>}>
-      <dl className="research-facts research-source-config">
-        <div><dt>{fredProvider}</dt><dd>{configured ? '已配置' : settings.credentials.includes('fred') ? '已保存凭据，来源未启用。' :
-          <>未配置。请前往<Link className="text-link" to="/settings">系统设置</Link>填写 FRED 密钥。</>}</dd></div>
-        {otherSources.length > 0 && <div><dt>其他已启用来源</dt><dd>{otherSources.join('、')}</dd></div>}
-        <div><dt>研究标的</dt><dd>{settings.instruments.join('、')}</dd></div>
-      </dl>
-      {settings.conditionId && <p><Link className="text-link" to={`/prediction-markets/${settings.conditionId}`}>已配置的 Polymarket 观察市场 ↗</Link></p>}
-    </Panel><Panel title="最近一次研究的来源状态"><SourcesTable items={settings.statuses} /></Panel>
-      <Panel title="CPI 公告事件研究" action={<Link className="text-link" to="/lab">前往历史回放</Link>}>
-        <p className="research-note">公告索引随应用提供，运行回放时使用 Kibot 访客接口取数。无需账号或 API Key。{' '}
-          <a className="text-link" href="https://www.kibot.com/license.html" target="_blank" rel="noreferrer">Kibot 使用许可</a></p>
-        <SourcesTable items={settings.cpiStudySources} caption="CPI 公告事件研究来源状态" />
-        {settings.cpiStudySources.map((source) => source.missingSessions ? <p key={source.source} className="research-note">
-          {sourceLabel[source.source]} 缺少 {source.missingSessions} 个窗口交易日。</p> : null)}
+  return <><PageHeading title="数据源管理" description="核对供应商配置、最近采集状态与数据截止时间。来源优先级由部署配置决定。">
+    <Link className="research-ghost-link" to="/settings">管理 API 凭据</Link>
+  </PageHeading>
+    <div className="research-grid research-grid-sidebar">
+      <Panel title="当前数据源配置">
+        <dl className="research-facts research-source-config">
+          <div><dt>{fredProvider}</dt><dd>{configured ? '已配置' : settings.credentials.includes('fred') ? '已保存凭据，来源未启用。' :
+            <>未配置。请在<Link className="text-link" to="/settings">系统设置</Link>填写 FRED 密钥。</>}</dd></div>
+          {otherSources.length > 0 && <div><dt>其他已启用来源</dt><dd>{otherSources.join('、')}</dd></div>}
+          <div><dt>研究标的</dt><dd>{settings.instruments.join('、') || '暂无关注标的'}</dd></div>
+        </dl>
+        {settings.conditionId && <p><Link className="text-link" to={marketDetailPath(settings.conditionId)}>已配置的 Polymarket 观察市场 ↗</Link></p>}
       </Panel>
+      <div className="research-stack">
+        <Panel title="最近一次研究的来源状态"><SourcesTable items={settings.statuses} /></Panel>
+        <Panel title="CPI 公告事件研究" action={<Link className="text-link" to="/lab">前往历史回放</Link>}>
+          <p className="research-note">公告索引随应用提供，运行回放时使用 Kibot 访客接口取数。无需账号或 API Key。{' '}
+            <a className="text-link" href="https://www.kibot.com/license.html" target="_blank" rel="noreferrer">Kibot 使用许可</a></p>
+          <SourcesTable items={settings.cpiStudySources} caption="CPI 公告事件研究来源状态" />
+          {settings.cpiStudySources.map((source) => source.missingSessions ? <p key={source.source} className="research-note">
+            {sourceLabel[source.source]} 缺少 {source.missingSessions} 个窗口交易日。</p> : null)}
+        </Panel>
+      </div>
     </div>
   </>;
 }
 
 function WatchlistPanel({ settings, instruments }: { settings: Settings; instruments: Instrument[] }) {
   const [query, setQuery] = useState('');
+  const searchId = useId();
   const [checked, setChecked] = useState<{ id: string; source?: string } | null>(null);
   const task = useResearchAction();
   const search = query.trim().toLowerCase();
   const matches = search ? instruments.filter(({ id, name }) => `${id} ${name}`.toLowerCase().includes(search)) : [];
-  return <Panel title="关注标的">
-    <dl className="research-facts"><div><dt>当前关注</dt><dd>{settings.instruments.join('、') || '暂无关注标的'}</dd></div></dl>
-    {settings.unknownInstruments.length > 0 && <p className="research-feedback is-error" role="alert">
+  return <Panel title="关注标的" action={<span className="research-tag" data-tone="quiet">{settings.instruments.length} 项</span>}>
+    {settings.instruments.length > 0 ? <ul className="research-list research-chip-list" aria-label="当前关注">
+      {settings.instruments.map((id) => <li key={id}><span className="research-tag" data-tone="quiet">{id}</span></li>)}
+    </ul> : <p className="research-note">暂无关注标的。</p>}
+    {settings.unknownInstruments.length > 0 && <Notice tone="error" announce="assertive">
       关注列表中的标的 {settings.unknownInstruments.join('、')} 未注册。
-    </p>}
-    <label className="research-field"><span>搜索标的</span><input type="search" value={query} maxLength={120}
-      onChange={(event) => setQuery(event.target.value)} placeholder="代码、名称或标的 ID" /></label>
+    </Notice>}
+    <div className="research-field"><label htmlFor={searchId}>搜索标的</label>
+      <SearchField id={searchId} value={query} onValueChange={setQuery} maxLength={120} placeholder="代码、名称或标的 ID" />
+    </div>
     {search && (matches.length ? <DataTable caption="匹配的标的" labels={['标的', '交易所', '币种', '关注']}>
       {matches.map((item) => <tr key={item.id}>
         <th scope="row">{item.symbol} · {item.name}</th><td>{item.mic ?? '加密现货'}</td><td>{item.currency}</td>
         <td>{settings.instruments.includes(item.id) ? '已关注' : <button className="research-primary" type="button"
-          aria-label={`验证并添加 ${item.symbol}`} disabled={task.busy} onClick={() => void task.execute(async () => {
+          aria-label={`${task.busy && checked?.id === item.id ? '正在验证' : '验证并添加'} ${item.symbol}`}
+          aria-busy={task.busy && checked?.id === item.id} disabled={task.busy} onClick={() => void task.execute(async () => {
             setChecked({ id: item.id });
             const source = await writeResearch<SourceMeta>('/settings/watchlist', { instrumentId: item.id });
             await task.refresh();
             setChecked({ id: item.id, source: sourceLabel[source.source] ?? source.source });
-          })}>验证并添加</button>}</td>
+          })}>{task.busy && checked?.id === item.id ? '正在验证…' : '验证并添加'}</button>}</td>
       </tr>)}
-    </DataTable> : <p className="research-feedback is-error" role="status">未找到已注册标的。</p>)}
-    <Feedback message={checked?.source ? `已关注 ${checked.id}，行情来源为${checked.source}。` : task.busy ? '正在验证行情来源…' : ''}
-      problem={task.problem && checked ? `${checked.id} ${task.problem}` : ''} />
+    </DataTable> : <StatePanel layout="compact" title="未找到已注册标的" announce="polite" />)}
+    {task.busy ? <Notice announce="polite">正在验证行情来源…</Notice> :
+      <Feedback message={checked?.source ? `已关注 ${checked.id}，行情来源为${checked.source}。` : undefined}
+        problem={task.problem && checked ? `${checked.id} ${task.problem}` : undefined} />}
   </Panel>;
 }
 
@@ -682,6 +790,7 @@ const credentialProviderLabel: Record<CredentialProvider, string> = {
 
 function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }) {
   const [provider, setProvider] = useState<CredentialProvider>('alpaca');
+  const [clearing, setClearing] = useState(false);
   const task = useResearchAction();
   const configured = credentials.includes(provider);
   const alpaca = provider === 'alpaca';
@@ -692,13 +801,14 @@ function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }
     const form = event.currentTarget;
     const fields = new FormData(form);
     void task.execute(async () => {
+      setClearing(false);
       await writeResearch(path, { key: fields.get('key'), ...(alpaca && { secret: fields.get('secret') }) }, 'PUT');
       form.reset();
       await task.refresh();
     }, '凭据已保存。');
   }
 
-  return <>
+  return <div className="research-form">
     <label className="research-field"><span>供应商</span><select value={provider} disabled={task.busy}
       onChange={(event) => {
         setProvider(event.currentTarget.value as CredentialProvider);
@@ -709,7 +819,7 @@ function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }
       </option>)}
     </select></label>
     {provider === 'finnhub' && <p className="research-note">将 <code>finnhub</code> 加入 <code>RICHMAN_EQUITY_VENDORS</code> 可启用美股最新报价和日线，加入 <code>RICHMAN_NEWS_VENDORS</code> 可启用标的新闻。历史日线需要 Premium 权限。</p>}
-    <form className="research-form" method="post" onSubmit={save}>
+    <form className="research-form" method="post" onSubmit={save} onChange={task.clearProblem}>
       <label className="research-field"><span>{alpaca ? 'API Key ID' : 'API Key'}</span>
         <input key={provider} name="key" type="password" autoComplete="new-password" required pattern={String.raw`.*\S.*`} disabled={task.busy} />
       </label>
@@ -717,30 +827,34 @@ function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }
         <input name="secret" type="password" autoComplete="new-password" required pattern={String.raw`.*\S.*`} disabled={task.busy} />
       </label>}
       <div className="research-actions">
-        <button type="submit" className="research-primary" disabled={task.busy}>{configured ? '更新凭据' : '保存凭据'}</button>
-        {configured && <button type="button" className="secondary-button" disabled={task.busy} onClick={(event) => {
+        <button type="submit" className="research-primary" aria-busy={task.busy && !clearing} disabled={task.busy}>
+          {task.busy && !clearing ? '正在保存凭据…' : configured ? '更新凭据' : '保存凭据'}</button>
+        {configured && <button type="button" className="secondary-button" aria-busy={task.busy && clearing} disabled={task.busy} onClick={(event) => {
           const form = event.currentTarget.form;
           void task.execute(async () => {
+            setClearing(true);
             await writeResearch(path, undefined, 'DELETE');
             form?.reset();
             await task.refresh();
           }, '凭据已清除。');
-        }}>清除凭据</button>}
+        }}>{task.busy && clearing ? '正在清除凭据…' : '清除凭据'}</button>}
       </div>
       <Feedback {...task} />
     </form>
-  </>;
+  </div>;
 }
 
 function CalendarEditor({ subscriptions, revision }: { subscriptions: CalendarSubscription[]; revision: string }) {
   const [editing, setEditing] = useState<CalendarSubscription | null>(null);
+  const [removedUrl, setRemovedUrl] = useState<string | null>(null);
   const task = useResearchAction();
   const editingKey = editing && JSON.stringify(editing);
   const editingIndex = editing ? subscriptions.findIndex((item) => JSON.stringify(item) === editingKey) : -1;
   const targetChanged = editing !== null && editingIndex < 0;
 
-  function update(next: CalendarSubscription[], form?: HTMLFormElement) {
+  function update(next: CalendarSubscription[], form?: HTMLFormElement, removing: string | null = null) {
     void task.execute(async () => {
+      setRemovedUrl(removing);
       try {
         await writeResearch('/settings/calendars', { revision, subscriptions: next }, 'PUT');
       } catch (error) {
@@ -773,12 +887,14 @@ function CalendarEditor({ subscriptions, revision }: { subscriptions: CalendarSu
         <td><div className="research-actions">
           <button type="button" className="secondary-button" aria-label={`编辑 ${item.name}`} disabled={task.busy}
             onClick={() => { task.clearFeedback(); setEditing(item); }}>编辑</button>
-          <button type="button" className="secondary-button" aria-label={`移除 ${item.name}`} disabled={task.busy}
-            onClick={() => update(subscriptions.filter((_, position) => position !== index))}>移除</button>
+          <button type="button" className="secondary-button" aria-label={`${task.busy && removedUrl === item.url ? '正在移除' : '移除'} ${item.name}`}
+            aria-busy={task.busy && removedUrl === item.url} disabled={task.busy}
+            onClick={() => update(subscriptions.filter((_, position) => position !== index), undefined, item.url)}>
+            {task.busy && removedUrl === item.url ? '正在移除…' : '移除'}</button>
         </div></td>
       </tr>)}
     </DataTable>}
-    <form key={editingKey ?? 'new'} className="research-form" onSubmit={save}>
+    <form key={editingKey ?? 'new'} className="research-form" onSubmit={save} onChange={task.clearProblem}>
       <div className="research-fields">
         <label className="research-field"><span>日历名称</span><input name="calendarName" required maxLength={120}
           defaultValue={editing?.name} disabled={task.busy} /></label>
@@ -787,11 +903,12 @@ function CalendarEditor({ subscriptions, revision }: { subscriptions: CalendarSu
         <label className="research-field"><span>关联标的（选填，逗号分隔）</span><input name="calendarInstruments"
           defaultValue={editing?.instruments.join('，')} disabled={task.busy} /></label>
       </div>
-      {targetChanged && <p className="research-note" role="status">原订阅已修改或移除。可保留草稿内容，再选择最新订阅编辑。</p>}
-      {!editing && subscriptions.length >= 4 && <p className="research-note">最多保存 4 个日历。移除一个订阅后可继续添加。</p>}
+      {targetChanged && <Notice tone="warning" announce="polite">原订阅已修改或移除。可保留草稿内容，再选择最新订阅编辑。</Notice>}
+      {!editing && subscriptions.length >= 4 && <Notice>最多保存 4 个日历。移除一个订阅后可继续添加。</Notice>}
       <div className="research-actions">
-        <button type="submit" className="research-primary" disabled={task.busy || targetChanged || (!editing && subscriptions.length >= 4)}>
-          {editing ? '保存订阅' : '添加订阅'}</button>
+        <button type="submit" className="research-primary" aria-busy={task.busy && removedUrl === null}
+          disabled={task.busy || targetChanged || (!editing && subscriptions.length >= 4)}>
+          {task.busy && removedUrl === null ? '正在保存订阅…' : editing ? '保存订阅' : '添加订阅'}</button>
         {editing && <button type="button" className="secondary-button" disabled={task.busy} onClick={() => setEditing(null)}>取消</button>}
       </div>
     </form>
@@ -803,34 +920,45 @@ export function SettingsPage() {
   const { settings, instruments } = useLoaderData<typeof loadInstrumentSettings>();
   const [modelTest, setModelTest] = useState<ModelDiagnostic | null>(null);
   const task = useResearchAction();
-  return <><PageHeading title="系统设置" />
+  return <><PageHeading title="系统设置" description="管理关注标的、日历订阅、供应商凭据与自部署研究模型。">
+    <Link className="research-ghost-link" to="/sources">查看数据源</Link>
+  </PageHeading>
     <div className="research-stack">
-      <Panel title="运行配置"><dl className="research-facts">
-        <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div><div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
-        <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
-        <div><dt>部署配置</dt><dd>编辑部署的环境变量后重启服务。<Link className="text-link" to="/agents">管理自动研究任务</Link></dd></div>
-      </dl></Panel>
-      <Panel title="API 凭据">
-        <p className="research-note">更改会在下次使用供应商时生效。</p>
-        <CredentialEditor credentials={settings.credentials} />
-      </Panel>
-      <WatchlistPanel settings={settings} instruments={instruments} />
-      <CalendarEditor subscriptions={settings.calendarSubscriptions} revision={settings.calendarSubscriptionsRevision} />
-      <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" disabled={task.busy}
-        onClick={() => void task.execute(async () => {
-          setModelTest(null);
-          setModelTest(await writeResearch<ModelDiagnostic>('/settings/model-test'));
-        })}>{task.busy ? '正在测试…' : '测试连接与输出'}</button>}>
-        <dl className="research-facts">
-          <div><dt>自部署模型</dt><dd>{settings.localModel ?? (settings.modelConfigError
-            ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</>
-            : '未配置，使用本地规则。')}</dd></div>
+      <Panel title="运行配置" action={<Link className="text-link" to="/agents">管理自动研究任务</Link>}>
+        <dl className="research-metrics">
+          <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div>
+          <div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
+          <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
         </dl>
-        <p className="research-note">通过环境变量 <code>RICHMAN_LOCAL_MODEL_URL</code> 和 <code>RICHMAN_LOCAL_MODEL</code> 启用研究报告和工作台的模型解读。
-          如需信任额外主机，请设置 <code>RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS</code>。在上方填写自部署模型的 API 密钥（如需鉴权）。OpenAI 凭据用于单标的云端解读。</p>
-        {modelTest && <p className="research-feedback" role="status">{modelDiagnosticLabel(modelTest)}</p>}
-        <Feedback {...task} />
+        <p className="research-meta">部署参数通过环境变量配置，修改后需重启服务。</p>
       </Panel>
+      <div className="research-grid">
+        <div className="research-stack">
+          <WatchlistPanel settings={settings} instruments={instruments} />
+          <CalendarEditor subscriptions={settings.calendarSubscriptions} revision={settings.calendarSubscriptionsRevision} />
+        </div>
+        <div className="research-stack">
+          <Panel title="API 凭据">
+            <p className="research-note">更改会在下次使用供应商时生效。</p>
+            <CredentialEditor credentials={settings.credentials} />
+          </Panel>
+          <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" aria-busy={task.busy} disabled={task.busy}
+            onClick={() => void task.execute(async () => {
+              setModelTest(null);
+              setModelTest(await writeResearch<ModelDiagnostic>('/settings/model-test'));
+            })}>{task.busy ? '正在测试…' : '测试连接与输出'}</button>}>
+            <dl className="research-facts">
+              <div><dt>自部署模型</dt><dd>{settings.localModel ?? (settings.modelConfigError
+                ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</>
+                : '未配置，使用本地规则。')}</dd></div>
+            </dl>
+            <p className="research-note">通过环境变量 <code>RICHMAN_LOCAL_MODEL_URL</code> 和 <code>RICHMAN_LOCAL_MODEL</code> 启用研究报告和工作台的模型解读。
+              如需信任额外主机，请设置 <code>RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS</code>。在上方填写自部署模型的 API 密钥（如需鉴权）。OpenAI 凭据用于单标的云端解读。</p>
+            {modelTest && <Notice tone={modelTest.status === 'ok' ? 'success' : 'warning'} announce="polite">{modelDiagnosticLabel(modelTest)}</Notice>}
+            <Feedback {...task} />
+          </Panel>
+        </div>
+      </div>
     </div>
   </>;
 }

@@ -98,6 +98,11 @@
 }
 .ui-state[data-illustrated] .ui-state-illustration { grid-row: 1 / span 2; }
 .ui-state[data-illustrated] .ui-state-actions { grid-column: 2; justify-content: flex-start; }
+@media (prefers-reduced-motion: no-preference) {
+  .ui-state :is(.ui-state-icon, .ui-state-illustration) { animation: ui-state-art-in var(--motion-enter) backwards; }
+}
+@keyframes ui-state-art-in { from { opacity: .6; translate: 0 4px; } }
+
 .ui-retry { min-inline-size: 7rem; }
 .ui-retry[aria-disabled='true'] {
   background: var(--accent-soft);
@@ -130,19 +135,29 @@
   background: var(--accent);
 }
 .ui-skeleton {
+  position: relative;
   display: grid;
   min-inline-size: 0;
   gap: 14px;
+  overflow: clip;
 }
 .ui-skeleton span {
   display: block;
   block-size: 10px;
   border-radius: 5px;
-  background: linear-gradient(110deg, var(--surface-soft) 23%, var(--rule) 50%, var(--surface-soft) 77%);
-  background-size: 230% 100%;
-  animation: ui-skeleton-wave 1.65s ease-in-out infinite;
+  background: var(--surface-soft);
 }
-@keyframes ui-skeleton-wave { from { background-position: 120% 0; } to { background-position: -80% 0; } }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .ui-skeleton::after {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 28%, var(--accent-soft) 50%, transparent 72%);
+    content: '';
+    pointer-events: none;
+    animation: ui-skeleton-wave 1.95s ease-in-out infinite;
+  }
+}
+@keyframes ui-skeleton-wave { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 .ui-skeleton-heading { display: grid; gap: 10px; padding: 4px 0 16px; border-block-end: 1px solid var(--border); }
 .ui-skeleton-heading span:first-child { inline-size: min(185px, 57%); block-size: 24px; }
 .ui-skeleton-heading span:last-child { inline-size: min(310px, 76%); }
@@ -192,10 +207,6 @@
     min-block-size: 73px;
   }
   .ui-skeleton-row span:first-child { grid-column: 1 / -1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ui-skeleton span { animation: none; background: var(--surface-soft); }
 }
 
 @media (forced-colors: active) {

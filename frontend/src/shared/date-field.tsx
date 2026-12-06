@@ -1,4 +1,5 @@
 import type { ComponentProps, MouseEvent } from 'react';
+import { BrandIcon } from './brand-icon';
 import './date-field.css';
 
 function openFallbackPicker(event: MouseEvent<HTMLInputElement>) {
@@ -15,11 +16,7 @@ function openFallbackPicker(event: MouseEvent<HTMLInputElement>) {
 
 export function DateInput({ className, onClick, ...props }: Omit<ComponentProps<'input'>, 'type' | 'children'>) {
   return <span className="ui-date-field">
-    <svg className="ui-date-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
-      strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3.5" y="5" width="17" height="15.5" rx="2.5" />
-      <path d="M7.5 3v4m9-4v4m-13 3h17" />
-    </svg>
+    <BrandIcon name="calendar" className="ui-date-icon" size={18} />
     <input {...props} type="date" className={className ? `field-control ${className}` : 'field-control'} onClick={(event) => {
       onClick?.(event);
       openFallbackPicker(event);

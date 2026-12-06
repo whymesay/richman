@@ -30,7 +30,7 @@
   line-height: 1.35;
   text-align: center;
   text-decoration: none;
-  transition: background var(--motion), border-color var(--motion), box-shadow var(--motion), transform var(--motion);
+  transition: background-color var(--motion), border-color var(--motion), box-shadow var(--motion), transform var(--motion-fast);
 }
 
 :is(.research-primary, .stock-primary-button) {
@@ -49,13 +49,19 @@
   --button-text: var(--secondary);
 }
 
-:is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet):hover:not(:disabled) {
+:is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet):hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--button-hover-line);
-  background: var(--button-hover-fill);
+  background-color: var(--button-hover-fill);
 }
 
-:is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet):active:not(:disabled) {
-  transform: translateY(1px);
+@media (hover: hover) and (pointer: fine) {
+  :is(.research-primary, .stock-primary-button):hover:not(:disabled, [aria-disabled='true']) {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%), 0 3px 12px rgb(169 154 250 / 26%);
+  }
+}
+
+:is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet):active:not(:disabled, [aria-disabled='true']) {
+  transform: translateY(1px) scale(.985);
 }
 
 :is(.research-primary, .stock-primary-button, .secondary-button, .button-quiet):disabled {
@@ -111,7 +117,7 @@
   font-weight: 620;
   line-height: 1.3;
   white-space: nowrap;
-  transition: background var(--motion), color var(--motion), border-color var(--motion);
+  transition: background-color var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast), transform var(--motion-fast);
 }
 
 :is(.segmented-control > .segmented-option, .research-periods > button):hover:not(:disabled) {
@@ -126,6 +132,7 @@
 }
 
 :is(.segmented-control > .segmented-option, .research-periods > button):focus-visible { outline-offset: -2px; }
+:is(.segmented-control > .segmented-option, .research-periods > button):active:not(:disabled) { transform: scale(.97); }
 :is(.segmented-control > .segmented-option, .research-periods > button):disabled { color: var(--muted); opacity: .65; }
 
 :where(.research-field) :is(input:not([type='checkbox'], [type='radio']), textarea, select),
@@ -252,6 +259,11 @@ input:is([type='checkbox'], [type='radio']) { accent-color: var(--accent); }
       color: var(--ink);
       box-shadow: 0 12px 34px rgb(5 6 13 / 54%);
     }
+    @media (prefers-reduced-motion: no-preference) {
+      :is(.research-field select, select.field-control):not([multiple], [size]):open::picker(select) {
+        animation: control-picker-in var(--motion) backwards;
+      }
+    }
     :is(.research-field select, select.field-control):not([multiple], [size]) option {
       min-block-size: 34px;
       align-items: center;
@@ -279,6 +291,8 @@ input:is([type='checkbox'], [type='radio']) { accent-color: var(--accent); }
   }
 }
 
+@keyframes control-picker-in { from { opacity: .65; translate: 0 -4px; } }
+
 @media (max-width: 720px), (pointer: coarse) {
   :root { --control-height: 44px; --segment-height: 44px; }
   :where(.research-field) :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea),
@@ -286,7 +300,8 @@ input:is([type='checkbox'], [type='radio']) { accent-color: var(--accent); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet):active:not(:disabled) { transform: none; }
+  :is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet):active:not(:disabled, [aria-disabled='true']),
+  :is(.segmented-control > .segmented-option, .research-periods > button):active:not(:disabled) { transform: none; }
   :is(.research-primary, .stock-primary-button, .secondary-button, .button-quiet)[aria-busy='true']::before { animation: none; }
 }
 

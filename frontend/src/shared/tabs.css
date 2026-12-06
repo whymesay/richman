@@ -11,6 +11,7 @@
 }
 
 .ui-tab {
+  position: relative;
   flex: 1 0 auto;
   min-block-size: 40px;
   padding: 6px 12px;
@@ -25,17 +26,29 @@
   font-weight: 650;
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
-  transition: background var(--motion), color var(--motion), border-color var(--motion);
+  transition: background-color var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast);
 }
 
+.ui-tab::after {
+  position: absolute;
+  inset: auto 4px -2px;
+  block-size: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  content: '';
+  opacity: 0;
+  pointer-events: none;
+  transform: scaleX(.25);
+  transition: transform var(--motion-enter), opacity var(--motion-fast);
+}
 .ui-tab:hover { background: var(--surface-soft); color: var(--ink); }
 .ui-tab:active { background: var(--accent-soft); }
 .ui-tab[aria-selected='true'] {
   border-color: var(--accent-border);
-  border-block-end-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-ink);
 }
+.ui-tab[aria-selected='true']::after { opacity: 1; transform: scaleX(1); }
 .ui-tab:focus-visible { outline-offset: -4px; }
 
 @media (max-width: 720px), (pointer: coarse) {
@@ -43,9 +56,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ui-tab { transition: none; }
+  .ui-tab, .ui-tab::after { transition: none; }
 }
 
 @media (forced-colors: active) {
+  .ui-tab::after { display: none; }
   .ui-tab[aria-selected='true'] { border-block-end-color: Highlight; }
 }

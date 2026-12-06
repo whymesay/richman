@@ -31,7 +31,10 @@
   --info: #88bafa;
   --info-bg: rgba(56, 189, 248, 0.12);
   --radius: 14px;
+  --motion-fast: 120ms ease;
   --motion: 180ms cubic-bezier(.2, .8, .2, 1);
+  --motion-enter: 240ms cubic-bezier(.2, .7, .2, 1);
+  --motion-surface: 300ms cubic-bezier(.2, .75, .25, 1);
   --gutter: clamp(16px, 2.8vw, 36px);
   color: var(--ink);
   background: var(--paper);
@@ -300,5 +303,10 @@ h1[tabindex='-1']:focus { outline: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root { --motion: 0ms; }
+  :root {
+    --motion-fast: 0ms;
+    --motion: 0ms;
+    --motion-enter: 0ms;
+    --motion-surface: 0ms;
+  }
 }

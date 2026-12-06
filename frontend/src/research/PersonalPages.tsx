@@ -434,27 +434,40 @@ const holdingFilters = [
 function SectorAllocation({ exposures, currency }: { exposures: CurrencyAnalysis['sectorExposures']; currency: string }) {
   const [selected, setSelected] = useState<string | null>(null);
   const sectors = Object.entries(exposures).sort(([, left], [, right]) => right.weightRatio - left.weightRatio);
-  const active = selected === null ? undefined : exposures[selected];
-  let angle = 0;
+  let end = 0;
   const segments = sectors.map(([name, sector], index) => {
-    const start = angle;
-    angle = index === sectors.length - 1 ? 100 : Math.min(100, angle + sector.weightRatio * 100);
+    const start = end;
+    end = index === sectors.length - 1 ? 100 : Math.min(100, start + sector.weightRatio * 100);
     const color = allocationColors[index % allocationColors.length];
-    const fill = !active || selected === name ? color : `color-mix(in srgb, ${color} 28%, var(--paper))`;
-    return { name, ...sector, color, stop: `${fill} ${start}% ${angle}%` };
+    return { name, ...sector, color, start, length: end - start };
   });
+  const active = segments.find(({ name }) => name === selected);
   if (!segments.length) return <StatePanel layout="compact" title="暂无可计算的行业敞口" />;
 
+  function toggleSector(name: string) {
+    setSelected((current) => current === name ? null : name);
+  }
+
   return <div className="sector-allocation">
-    <div className="sector-ring" aria-hidden="true" style={{ backgroundImage: `conic-gradient(${segments.map(({ stop }) => stop).join(', ')})` }}>
-      <div className="sector-ring-center">
-        <strong>{active ? ratio(active.weightRatio) : sectors.length}</strong>
-        <span>{active ? selected : '已估值行业'}</span>
+    <div className="sector-ring" data-selected={!!active} style={{ '--sector-color': active?.color } as CSSProperties}>
+      <svg className="sector-ring-chart" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
+        <circle className="sector-ring-track" cx="64" cy="64" r="51" />
+        <g transform="rotate(-90 64 64)">
+          {segments.map(({ name, color, start, length }) => <circle key={name} className="sector-ring-segment" data-sector={name}
+            data-selected={active?.name === name} cx="64" cy="64" r="51" pathLength={100} stroke={color}
+            strokeDasharray={`${length} ${100 - length}`} strokeDashoffset={-start} onClick={() => toggleSector(name)} />)}
+        </g>
+      </svg>
+      <div className="sector-ring-center" role="status" aria-atomic="true">
+        <div className="sector-ring-reading" key={active?.name ?? null}>
+          <strong>{active ? ratio(active.weightRatio) : sectors.length}</strong>
+          <span title={active?.name}>{active?.name ?? '已估值行业'}</span>
+        </div>
       </div>
     </div>
     <ul className="sector-legend" aria-label={`${currency} 行业敞口`}>
       {segments.map(({ name, marketValue, weightRatio, color }) => <li key={name}>
-        <button type="button" aria-pressed={!!active && selected === name} onClick={() => setSelected(selected === name ? null : name)}
+        <button type="button" aria-pressed={active?.name === name} onClick={() => toggleSector(name)}
           style={{ '--sector-color': color } as CSSProperties}>
           <span className="sector-swatch" aria-hidden="true" />
           <span className="sector-legend-name">{name}<small>{formatNumber(marketValue)} {currency}</small></span>

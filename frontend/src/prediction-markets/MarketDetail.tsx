@@ -26,7 +26,7 @@ const liveStatusNotices = {
 const settlementRetryDelays = [2_000, 61_000, 61_000];
 
 function RatioTrack({ value }: { value: number }) {
-  return <span className="quote-meter" aria-hidden="true"><span style={{ width: `${value * 100}%` }} /></span>;
+  return <span className="quote-meter" aria-hidden="true"><span style={{ transform: `translateX(${(value - 1) * 100}%)` }} /></span>;
 }
 
 function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {

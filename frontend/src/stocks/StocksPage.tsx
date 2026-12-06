@@ -41,7 +41,7 @@ export function StockLayout() {
 
   return (
     <>
-      <PageHero theme="stocks" title={crypto ? '加密货币' : '行情研究'}
+      <PageHero theme="stocks" title={crypto ? '加密货币' : '行情研究'} icon={crypto ? 'crypto' : undefined}
         description={crypto ? '追踪交易对的现货行情、技术指标与研究证据。' : '从标的行情、技术指标和新闻查阅研究证据。'}>
         {pickerInstruments.length > 0 && (
           <InstrumentPicker instruments={pickerInstruments} selected={selected} onSelect={(id) => void navigate(stockPath(id))} />

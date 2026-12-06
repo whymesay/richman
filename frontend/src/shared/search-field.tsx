@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from 'react';
+import { BrandIcon } from './brand-icon';
 import './search-field.css';
 
 type SearchFieldProps = Omit<ComponentPropsWithRef<'input'>, 'defaultValue' | 'onChange' | 'value' | 'type'> & {
@@ -9,10 +10,7 @@ type SearchFieldProps = Omit<ComponentPropsWithRef<'input'>, 'defaultValue' | 'o
 };
 
 export function SearchIcon() {
-  return <svg className="ui-search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-    <circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4 4" />
-  </svg>;
+  return <BrandIcon name="search" className="ui-search-icon" size={18} />;
 }
 
 export function SearchField({ className, clearLabel = '清除搜索', type = 'search', value, onValueChange, ...input }: SearchFieldProps) {

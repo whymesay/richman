@@ -12,15 +12,15 @@
   .ui-date-field > .field-control { padding-inline-start: 34px; }
   .ui-date-icon {
     position: absolute;
-    inset-inline-start: 11px;
+    inset-inline-start: 10px;
     inset-block-start: 50%;
     display: block;
-    color: var(--secondary);
+    opacity: .8;
     pointer-events: none;
     transform: translateY(-50%);
   }
-  .ui-date-field:focus-within .ui-date-icon { color: var(--accent-ink); }
-  .ui-date-field:has(input:disabled) .ui-date-icon { color: var(--muted); }
+  .ui-date-field:focus-within .ui-date-icon { opacity: 1; }
+  .ui-date-field:has(input:disabled) .ui-date-icon { opacity: .45; }
 
   @supports selector(input::-webkit-calendar-picker-indicator) {
     .ui-date-field input::-webkit-calendar-picker-indicator {

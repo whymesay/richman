@@ -1,5 +1,8 @@
-import type { ReactNode } from 'react';
+import { useState } from 'react';
+import type { PointerEvent, ReactNode } from 'react';
 import { Link, useLoaderData, useSearchParams } from 'react-router';
+import { BrandIcon } from '../shared/brand-icon';
+import type { BrandIconName } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { PageArt, PageHero } from '../shared/page-art';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
@@ -28,19 +31,13 @@ const categoryLabels: Record<Mark['category'], string> = {
   equity: '股票', crypto: '加密', probability: '概率', macro: '宏观', derivative: '衍生',
 };
 
-const categoryIcons: Record<Mark['category'], string> = {
-  equity: 'M5 3v3m0 7v4m5-10v3m0 6v3m5-16v2m0 7v6M3 6h4v7H3zm5 4h4v6H8zm5-5h4v7h-4z',
-  crypto: 'm10 2.5 6.5 3.75v7.5L10 17.5l-6.5-3.75v-7.5L10 2.5Zm0 4 3 3.5-3 3.5L7 10l3-3.5Z',
-  probability: 'M5 15 15 5m-9 .25a1.75 1.75 0 1 0 0 3.5 1.75 1.75 0 0 0 0-3.5Zm8 6a1.75 1.75 0 1 0 0 3.5 1.75 1.75 0 0 0 0-3.5Z',
-  macro: 'M2.5 7.5 10 3l7.5 4.5h-15Zm1 9h13m-11-6.5v6.5M10 10v6.5m4.5-6.5v6.5',
-  derivative: 'm3 10 7-4.5 7 4.5-7 4.5L3 10Zm0 4 7 4.5 7-4.5M3 6l7-4.5L17 6',
+const categoryIcons: Record<Mark['category'], BrandIconName> = {
+  equity: 'stocks', crypto: 'crypto', probability: 'polymarket', macro: 'macro', derivative: 'derivative',
 };
 
 function MarketCategoryIcon({ category }: { category: Mark['category'] }) {
   return <span className="dash-tile-symbol" aria-hidden="true">
-    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
-      <path d={categoryIcons[category]} />
-    </svg>
+    <BrandIcon name={categoryIcons[category]} size={24} />
   </span>;
 }
 
@@ -71,13 +68,22 @@ function MarkTime({ mark }: { mark: Mark }) {
 }
 
 function Tile({ mark, report }: { mark: Mark; report: Report }) {
+  const [pressedPointer, setPressedPointer] = useState<number | null>(null);
   const change = report.changes.find((item) => item.id === mark.id);
   const move = mark.category === 'probability' ? change?.delta ?? null : mark.move;
   const unit = mark.category === 'probability' ? 'pp' : mark.moveUnit;
   const direction = move && move < 0 ? 'down' : move && move > 0 ? 'up' : undefined;
   const to = markDestination(mark);
+  function releasePress(event: PointerEvent<HTMLLIElement>) {
+    if (event.pointerId === pressedPointer) setPressedPointer(null);
+  }
   return (
-    <li className="research-tile" data-category={mark.category}>
+    <li className="research-tile" data-category={mark.category} data-pressed={pressedPointer !== null ? '' : undefined}
+      onPointerDown={(event) => {
+        if (event.isPrimary && event.pointerType !== 'mouse') setPressedPointer(event.pointerId);
+      }}
+      onPointerUp={releasePress} onPointerCancel={releasePress} onLostPointerCapture={releasePress}>
+      <span className="dash-tile-light" aria-hidden="true" />
       <div className="research-tile-top">
         <div className="dash-tile-identity">
           <MarketCategoryIcon category={mark.category} />

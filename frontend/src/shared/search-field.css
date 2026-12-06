@@ -15,9 +15,9 @@
   inset-block-start: 50%;
   transform: translateY(-50%);
   pointer-events: none;
-  color: var(--muted);
+  opacity: .8;
 }
-.ui-search-field:focus-within > .ui-search-icon { color: var(--accent-ink); }
+.ui-search-field:focus-within > .ui-search-icon { opacity: 1; }
 
 .ui-search-clear {
   display: grid;

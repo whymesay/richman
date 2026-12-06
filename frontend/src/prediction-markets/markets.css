@@ -119,6 +119,7 @@
 }
 
 .market-detail .quote-details summary::-webkit-details-marker { display: none; }
+.market-detail .quote-details > summary:is(:hover, :focus-visible),
 .market-detail .quote-details[open] > summary {
   border-color: var(--accent-border);
   background: var(--surface-elevated);
@@ -199,14 +200,21 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .market-list .market-arrow { transition: color 140ms ease, transform 140ms ease; }
-  .market-list .market-link:is(:hover, :focus-visible) .market-arrow { transform: translateX(3px); }
-  .market-list .market-table tbody tr {
-    transition: background var(--motion), border-color var(--motion), color var(--motion);
+  .market-list .market-arrow, .market-detail .detail-actions button > span {
+    display: inline-block;
+    transition: color var(--motion-fast), transform var(--motion-fast);
   }
-  .market-detail .market-disclosure-icon { transition: transform 160ms ease; }
-  .market-detail .outcome-card .quote-meter > span { transition: width 220ms ease-out; }
-  .market-detail .quote-details[open] .quote-detail-grid { animation: market-details-in 150ms ease-out; }
+  .market-list .market-link:is(:hover, :focus-visible) .market-arrow { transform: translateX(3px); }
+  .market-detail .detail-actions button:is(:hover, :focus-visible) > span { transform: translateY(2px); }
+  .market-list .market-table tbody tr {
+    transition: background-color var(--motion-fast), border-color var(--motion-fast);
+  }
+  .market-detail .quote-details > summary {
+    transition: background-color var(--motion-fast), border-color var(--motion-fast);
+  }
+  .market-detail .market-disclosure-icon { transition: transform var(--motion-fast); }
+  .market-detail .outcome-card .quote-meter > span { transition: transform var(--motion-fast); }
+  .market-detail .quote-details[open] .quote-detail-grid { animation: market-details-in var(--motion-enter) both; }
 }
 
 @keyframes market-details-in {

@@ -204,12 +204,15 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
           onToggle={(metric) => setHiddenAverages((hidden) => hidden.includes(metric) ? hidden.filter((item) => item !== metric) : [...hidden, metric])} />
         <div className="stock-chart-tools">
           <span className="stock-axis-unit">价格（{quoteCurrency}）</span>
-          <button className="secondary-button" type="button" onClick={() => {
+          <button className="secondary-button stock-chart-reset" type="button" onClick={() => {
             if (plot.current) fitRange(plot.current.chart, view.range, firstDate, lastDate);
           }}><span aria-hidden="true">↺</span> 重置视图</button>
         </div>
       </div>
-      <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} role="group" aria-label="日 K 交互图表" />
+      <div className="stock-chart-viewport">
+        <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} role="group" aria-label="日 K 交互图表" />
+        <span key={view.range} className="stock-chart-scale-flash" aria-hidden="true" />
+      </div>
       <section id={barTarget} className="stock-daily-reading" tabIndex={-1} aria-labelledby="stock-reading-title">
         <div className="stock-reading-header">
           <h4 id="stock-reading-title"><time dateTime={reading.sessionDate}>{reading.sessionDate}</time> 日 K</h4>
@@ -500,15 +503,17 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
         <div>
           <h3 id="stock-daily-title">日 K 与指标</h3>
           {first && latest && (
-            <p className="stock-chart-unit stock-chart-range" role="status">
-              <time dateTime={first.sessionDate}>{first.sessionDate}</time>
-              {first !== latest && <> 至 <time dateTime={latest.sessionDate}>{latest.sessionDate}</time></>}
-              {' · '}{bars.length} 个交易日 · {priceBasis}
+            <p className="stock-chart-range" role="status">
+              <span className="stock-chart-dates">
+                <time dateTime={first.sessionDate}>{first.sessionDate}</time>
+                {first !== latest && <> 至 <time dateTime={latest.sessionDate}>{latest.sessionDate}</time></>}
+              </span>{' '}
+              <span className="stock-chart-unit">{bars.length} 个交易日 · {priceBasis}</span>
             </p>
           )}
         </div>
         {first && (
-          <div className="segmented-control stock-range-options" role="group" aria-label="图表范围">
+          <div className="segmented-control stock-range-options" data-range={view.range} role="group" aria-label="图表范围">
             {chartRanges.map(({ value, label }) => (
               <button key={value} className="segmented-option" type="button"
                 aria-pressed={view.range === value} onClick={() => onSelectRange(value)}>{label}</button>

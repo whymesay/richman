@@ -433,6 +433,9 @@ const holdingFilters = [
 
 function SectorAllocation({ exposures, currency }: { exposures: CurrencyAnalysis['sectorExposures']; currency: string }) {
   const [selected, setSelected] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
+  const preview = hovered ?? focused;
   const sectors = Object.entries(exposures).sort(([, left], [, right]) => right.weightRatio - left.weightRatio);
   let end = 0;
   const segments = sectors.map(([name, sector], index) => {
@@ -442,40 +445,64 @@ function SectorAllocation({ exposures, currency }: { exposures: CurrencyAnalysis
     return { name, ...sector, color, start, length: end - start };
   });
   const active = segments.find(({ name }) => name === selected);
-  if (!segments.length) return <StatePanel layout="compact" title="暂无可计算的行业敞口" />;
+  if (!segments.length) return <><h3>行业敞口</h3><StatePanel layout="compact" title="暂无可计算的行业敞口" /></>;
 
   function toggleSector(name: string) {
     setSelected((current) => current === name ? null : name);
   }
 
-  return <div className="sector-allocation">
-    <div className="sector-ring" data-selected={!!active} style={{ '--sector-color': active?.color } as CSSProperties}>
-      <svg className="sector-ring-chart" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
-        <circle className="sector-ring-track" cx="64" cy="64" r="51" />
-        <g transform="rotate(-90 64 64)">
-          {segments.map(({ name, color, start, length }) => <circle key={name} className="sector-ring-segment" data-sector={name}
-            data-selected={active?.name === name} cx="64" cy="64" r="51" pathLength={100} stroke={color}
-            strokeDasharray={`${length} ${100 - length}`} strokeDashoffset={-start} onClick={() => toggleSector(name)} />)}
-        </g>
-      </svg>
-      <div className="sector-ring-center" role="status" aria-atomic="true">
-        <div className="sector-ring-reading" key={active?.name ?? null}>
-          <strong>{active ? ratio(active.weightRatio) : sectors.length}</strong>
-          <span title={active?.name}>{active?.name ?? '已估值行业'}</span>
+  function clearPreview() {
+    setHovered(null);
+    setFocused(null);
+  }
+
+  return <>
+    <div className="sector-allocation-heading">
+      <h3>行业敞口</h3>
+      <button className="button-quiet sector-allocation-reset" type="button" aria-pressed={!active}
+        aria-label={`${currency} 全部行业`} onClick={() => setSelected(null)}>全部行业</button>
+    </div>
+    <div className="sector-allocation" onPointerDown={(event) => { if (event.pointerType !== 'mouse') clearPreview(); }}>
+      <div className="sector-ring" data-selected={!!active} style={{ '--sector-color': active?.color } as CSSProperties}>
+        <svg className="sector-ring-chart" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
+          <circle className="sector-ring-track" cx="64" cy="64" r="51" />
+          <g transform="rotate(-90 64 64)">
+            {segments.map(({ name, color, start, length }) => <circle key={name} className="sector-ring-segment" data-sector={name}
+              data-selected={active?.name === name} data-preview={preview === name} cx="64" cy="64" r="51" pathLength={100} stroke={color}
+              strokeDasharray={`${length} ${100 - length}`} strokeDashoffset={-start} onClick={() => toggleSector(name)}
+              onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(name); }}
+              onPointerLeave={() => setHovered(null)} />)}
+          </g>
+        </svg>
+        <div className="sector-ring-center" role="status" aria-atomic="true">
+          <div className="sector-ring-reading" key={active?.name ?? null}>
+            <strong>{active ? ratio(active.weightRatio) : sectors.length}</strong>
+            <span title={active?.name}>{active?.name ?? '已估值行业'}</span>
+          </div>
         </div>
       </div>
+      <ul className="sector-legend" aria-label={`${currency} 行业敞口`}>
+        {segments.map(({ name, marketValue, weightRatio, color }) => <li key={name}>
+          <button type="button" aria-pressed={active?.name === name} data-preview={preview === name} onClick={() => toggleSector(name)}
+            onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(name); }}
+            onPointerLeave={() => setHovered(null)}
+            onFocus={(event) => {
+              if (event.currentTarget.matches(':focus-visible')) {
+                setHovered(null);
+                setFocused(name);
+              }
+            }}
+            onBlur={() => setFocused(null)}
+            style={{ '--sector-color': color } as CSSProperties}>
+            <span className="sector-swatch" aria-hidden="true" />
+            <span className="sector-legend-name">{name}</span>
+            <small className="sector-legend-value">{formatNumber(marketValue)} {currency}</small>
+            <strong>{ratio(weightRatio)}</strong>
+          </button>
+        </li>)}
+      </ul>
     </div>
-    <ul className="sector-legend" aria-label={`${currency} 行业敞口`}>
-      {segments.map(({ name, marketValue, weightRatio, color }) => <li key={name}>
-        <button type="button" aria-pressed={active?.name === name} onClick={() => toggleSector(name)}
-          style={{ '--sector-color': color } as CSSProperties}>
-          <span className="sector-swatch" aria-hidden="true" />
-          <span className="sector-legend-name">{name}<small>{formatNumber(marketValue)} {currency}</small></span>
-          <strong>{ratio(weightRatio)}</strong>
-        </button>
-      </li>)}
-    </ul>
-  </div>;
+  </>;
 }
 
 export function PortfolioPage() {
@@ -603,7 +630,7 @@ export function PortfolioPage() {
           </dl>
           <p className="research-meta">最早报价 <UtcTime value={summary.oldestPriceAt} /></p>
           <div className="research-grid">
-            <div className="research-subsection"><h3>行业敞口</h3>
+            <div className="research-subsection">
               <SectorAllocation exposures={summary.sectorExposures} currency={currency} />
             </div>
             <div className="research-subsection"><h3>压力测试</h3>

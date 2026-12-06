@@ -1,5 +1,5 @@
 import { memo, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart, createSeriesMarkers } from 'lightweight-charts';
 import type { IChartApi, IPriceLine, ISeriesApi, ISeriesMarkersPluginApi, Time } from 'lightweight-charts';
 import { Await } from 'react-router';
@@ -80,6 +80,7 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
   }), [bars, indicators]);
   const hover = useEffectEvent(onHover);
   const selectDate = useEffectEvent(onSelectDate);
+  const isPreview = reading.sessionDate !== selectedDate;
 
   useEffect(() => {
     const element = container.current;
@@ -200,10 +201,20 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
   return (
     <>
       <div className="stock-chart-key">
-        <ChartLegend averages={averages} hiddenAverages={hiddenAverages} showVolume={showVolume} volumeLabel={volumeLabel}
-          onToggle={(metric) => setHiddenAverages((hidden) => hidden.includes(metric) ? hidden.filter((item) => item !== metric) : [...hidden, metric])} />
-        <div className="stock-chart-tools">
-          <span className="stock-axis-unit">价格（{quoteCurrency}）</span>
+        <ul className="stock-legend" aria-label="图例" role="list">
+          <li><span className="legend-candle legend-up" aria-hidden="true" />收盘 ≥ 开盘</li>
+          <li><span className="legend-candle legend-down" aria-hidden="true" />收盘 &lt; 开盘</li>
+          {showVolume && <li><span className="legend-volume" aria-hidden="true" />{volumeLabel}</li>}
+          <li className="stock-axis-unit">价格 · {quoteCurrency}</li>
+        </ul>
+        <div className="stock-chart-tools" role="group" aria-label="图表工具">
+          {averages.map((metric) => (
+            <button key={metric} className="stock-average-toggle" type="button" aria-pressed={!hiddenAverages.includes(metric)}
+              onClick={() => setHiddenAverages((hidden) => hidden.includes(metric) ? hidden.filter((item) => item !== metric) : [...hidden, metric])}>
+              <span className={`legend-line legend-${metric}`} aria-hidden="true" />
+              {metricLabels[metric]}
+            </button>
+          ))}
           <button className="secondary-button stock-chart-reset" type="button" onClick={() => {
             if (plot.current) fitRange(plot.current.chart, view.range, firstDate, lastDate);
           }}><span aria-hidden="true">↺</span> 重置视图</button>
@@ -213,11 +224,11 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
         <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} role="group" aria-label="日 K 交互图表" />
         <span key={view.range} className="stock-chart-scale-flash" aria-hidden="true" />
       </div>
-      <section id={barTarget} className="stock-daily-reading" tabIndex={-1} aria-labelledby="stock-reading-title">
+      <section id={barTarget} className="stock-daily-reading" data-preview={isPreview} tabIndex={-1} aria-labelledby="stock-reading-title">
         <div className="stock-reading-header">
           <h4 id="stock-reading-title"><time dateTime={reading.sessionDate}>{reading.sessionDate}</time> 日 K</h4>
-          <span className="stock-reading-mode" data-pinned={reading.sessionDate === selectedDate}>
-            {reading.sessionDate === selectedDate ? '已选交易日' : '悬停预览'}
+          <span className="stock-reading-mode">
+            {isPreview ? '图表预览' : reading.sessionDate === lastDate ? '最新交易日' : '已选交易日'}
           </span>
         </div>
         <dl>
@@ -334,30 +345,6 @@ const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency,
     </div>
   );
 });
-
-function ChartLegend({ averages, hiddenAverages, showVolume, volumeLabel, onToggle }: {
-  averages: MovingAverage[];
-  hiddenAverages: MovingAverage[];
-  showVolume: boolean;
-  volumeLabel: string;
-  onToggle: (metric: MovingAverage) => void;
-}) {
-  return (
-    <ul className="stock-legend" aria-label="图例" role="list">
-      <li><span className="legend-candle legend-up" aria-hidden="true" />收盘 ≥ 开盘</li>
-      <li><span className="legend-candle legend-down" aria-hidden="true" />收盘 &lt; 开盘</li>
-      {averages.map((metric) => (
-        <li key={metric}>
-          <button type="button" aria-pressed={!hiddenAverages.includes(metric)} onClick={() => onToggle(metric)}>
-            <span className={`legend-line legend-${metric}`} aria-hidden="true" />
-            {metricLabels[metric]}
-          </button>
-        </li>
-      ))}
-      {showVolume && <li><span className="legend-volume" aria-hidden="true" />{volumeLabel}</li>}
-    </ul>
-  );
-}
 
 function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
   instrument: Instrument;
@@ -487,6 +474,7 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
   const priceBasis = equity ? '拆股调整' : 'UTC 划日';
   const volumeLabel = instrument.base ? `成交量（${instrument.base}）` : '成交量（股）';
   const [tableOpen, setTableOpen] = useState(false);
+  const dateControl = useRef<HTMLSelectElement>(null);
   const dateOptions = useMemo(() => [...bars].reverse().map(({ sessionDate }) => (
     <option key={sessionDate} value={sessionDate}>{sessionDate}</option>
   )), [bars]);
@@ -496,6 +484,11 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
   const olderDay = bars[selectedIndex - 1];
   const newerDay = bars[selectedIndex + 1];
   const values = reading ? indicators.get(reading.sessionDate) : undefined;
+
+  function selectDay(event: MouseEvent<HTMLButtonElement>, day: DailyBar, keepFocus: boolean) {
+    if (!keepFocus && document.activeElement === event.currentTarget) dateControl.current?.focus({ preventScroll: true });
+    onSelectDate(day.sessionDate);
+  }
 
   return (
     <section className="stock-daily" aria-labelledby="stock-daily-title">
@@ -532,19 +525,26 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
             <div className="stock-date-toolbar">
               <div className="stock-date-controls" role="group" aria-label="浏览交易日">
                 <button className="secondary-button stock-step" type="button" aria-label="上一交易日" disabled={!olderDay}
-                  onClick={() => olderDay && onSelectDate(olderDay.sessionDate)}><span aria-hidden="true">‹</span></button>
-                <div className="stock-field">
-                  <label htmlFor="stock-session-date">交易日</label>
-                  <select id="stock-session-date" className="field-control" value={selectedBar.sessionDate} onChange={(event) => onSelectDate(event.currentTarget.value)}>
-                    {dateOptions}
-                  </select>
-                </div>
+                  title={olderDay?.sessionDate} onClick={(event) => olderDay && selectDay(event, olderDay, selectedIndex > 1)}>
+                  <span aria-hidden="true">‹</span>
+                </button>
+                <label className="sr-only" htmlFor="stock-session-date">选定交易日</label>
+                <select ref={dateControl} id="stock-session-date" className="field-control" value={selectedBar.sessionDate} onChange={(event) => onSelectDate(event.currentTarget.value)}>
+                  {dateOptions}
+                </select>
                 <button className="secondary-button stock-step" type="button" aria-label="下一交易日" disabled={!newerDay}
-                  onClick={() => newerDay && onSelectDate(newerDay.sessionDate)}><span aria-hidden="true">›</span></button>
+                  title={newerDay?.sessionDate} onClick={(event) => newerDay && selectDay(event, newerDay, newerDay !== latest)}>
+                  <span aria-hidden="true">›</span>
+                </button>
+                <span role="status" className="sr-only">已选交易日 {selectedBar.sessionDate}</span>
               </div>
-              <button className="secondary-button" type="button" aria-expanded={tableOpen} aria-controls="stock-prices-table" onClick={() => setTableOpen((open) => !open)}>
-                {tableOpen ? '收起数据表' : '查看数据表'}
-              </button>
+              <div className="stock-date-actions">
+                {selectedBar !== latest && <button className="secondary-button stock-date-latest" type="button"
+                  onClick={(event) => selectDay(event, latest, false)}>返回最新日 <span aria-hidden="true">→</span></button>}
+                <button className="secondary-button" type="button" aria-expanded={tableOpen} aria-controls="stock-prices-table" onClick={() => setTableOpen((open) => !open)}>
+                  {tableOpen ? '收起数据表' : '查看数据表'}
+                </button>
+              </div>
             </div>
           </div>
           {equity && (

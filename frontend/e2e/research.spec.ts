@@ -85,6 +85,19 @@ test('searches and opens a page with the keyboard, and restores focus on Escape'
 
   await page.keyboard.press('Control+k');
   await expect(search).toHaveValue('');
+  const firstPage = jump.getByRole('button', { name: '市场总览' });
+  const lastPage = jump.getByRole('button', { name: '系统设置' });
+  await search.press('ArrowUp');
+  await expect(lastPage).toBeFocused();
+  await lastPage.press('Home');
+  await expect(firstPage).toBeFocused();
+  await firstPage.press('End');
+  await expect(lastPage).toBeFocused();
+  await lastPage.press('Escape');
+  await expect(trigger).toBeFocused();
+  await trigger.press('Enter');
+  await expect(search).toBeFocused();
+  await expect.poll(() => jump.locator('.terminal-jump-results').evaluate((list) => list.scrollTop)).toBe(0);
   await search.fill('holdings');
   await search.press('ArrowDown');
   const destination = jump.getByRole('button', { name: '个人持仓' });

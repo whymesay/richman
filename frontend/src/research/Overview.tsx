@@ -74,6 +74,13 @@ function Tile({ mark, report }: { mark: Mark; report: Report }) {
   const unit = mark.category === 'probability' ? 'pp' : mark.moveUnit;
   const direction = move && move < 0 ? 'down' : move && move > 0 ? 'up' : undefined;
   const to = markDestination(mark);
+  const identity = <>
+    <MarketCategoryIcon category={mark.category} />
+    <span className="dash-tile-identity-text">
+      <strong className="dash-tile-label">{mark.name}</strong>
+      <span className="dash-tile-category">{categoryLabels[mark.category]}</span>
+    </span>
+  </>;
   function releasePress(event: PointerEvent<HTMLLIElement>) {
     if (event.pointerId === pressedPointer) setPressedPointer(null);
   }
@@ -85,13 +92,9 @@ function Tile({ mark, report }: { mark: Mark; report: Report }) {
       onPointerUp={releasePress} onPointerCancel={releasePress} onLostPointerCapture={releasePress}>
       <span className="dash-tile-light" aria-hidden="true" />
       <div className="research-tile-top">
-        <div className="dash-tile-identity">
-          <MarketCategoryIcon category={mark.category} />
-          <div className="dash-tile-identity-text">
-            {to ? <Link className="dash-tile-link" to={to}>{mark.name}</Link> : <strong>{mark.name}</strong>}
-            <span className="dash-tile-category">{categoryLabels[mark.category]}</span>
-          </div>
-        </div>
+        {to ? <Link className="dash-tile-identity dash-tile-link" to={to} aria-label={mark.name}
+          aria-description={categoryLabels[mark.category]}>{identity}</Link>
+          : <div className="dash-tile-identity">{identity}</div>}
         {mark.source === 'demo' ? <FixtureBadge /> : <span className="dash-tile-source">{sourceLabel[mark.source] ?? mark.source}</span>}
       </div>
       <div className="research-tile-value">

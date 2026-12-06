@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, PropsWithChildren } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -164,6 +164,13 @@ function TerminalJump() {
     items: items.filter(([label, path]) => terms.every((term) => `${label} ${path} ${navigationKeywords[path]}`.toLowerCase().includes(term))),
   })).filter(({ items }) => items.length > 0);
 
+  const openJump = useCallback(() => {
+    const command = dialog.current;
+    if (!command || command.open) return;
+    command.showModal();
+    results.current?.scrollTo(0, 0);
+  }, []);
+
   useEffect(() => {
     const shortcutListener = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat || !(event.metaKey || event.ctrlKey) ||
@@ -171,11 +178,11 @@ function TerminalJump() {
       const command = dialog.current;
       if (!command || (!command.open && document.querySelector('dialog:modal'))) return;
       event.preventDefault();
-      if (!command.open) command.showModal();
+      openJump();
     };
     window.addEventListener('keydown', shortcutListener);
     return () => window.removeEventListener('keydown', shortcutListener);
-  }, []);
+  }, [openJump]);
 
   function jump(path: string) {
     dialog.current?.close();
@@ -199,18 +206,27 @@ function TerminalJump() {
       if (firstPath) jump(firstPath);
       return;
     }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const { key } = event;
+    const fromSearch = event.target === search.current;
+    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return;
+    if (fromSearch && (key === 'Home' || key === 'End')) return;
     const buttons = Array.from(results.current?.querySelectorAll('button') ?? []);
     const index = buttons.findIndex((button) => button === event.target);
-    if (index < 0 && event.target !== search.current) return;
+    if (index < 0 && !fromSearch) return;
     event.preventDefault();
-    const next = event.key === 'ArrowDown' ? buttons[index + 1] : buttons[index - 1];
+    let next: HTMLButtonElement | undefined;
+    switch (key) {
+      case 'ArrowDown': next = buttons[index + 1]; break;
+      case 'ArrowUp': next = fromSearch ? buttons.at(-1) : buttons[index - 1]; break;
+      case 'Home': next = buttons[0]; break;
+      case 'End': next = buttons.at(-1); break;
+    }
     (next ?? search.current)?.focus();
   }
 
   return <>
     <button className="button-quiet terminal-jump-trigger" type="button" aria-label="快速跳转" aria-haspopup="dialog"
-      aria-keyshortcuts="Meta+K Control+K" onClick={() => dialog.current?.showModal()}>
+      aria-keyshortcuts="Meta+K Control+K" onClick={openJump}>
       <SearchIcon /><span>快速跳转</span><kbd aria-hidden="true">{shortcut}</kbd>
     </button>
     <dialog className="ui-dialog terminal-jump" data-placement="top" aria-label="快速跳转" ref={dialog} onClose={() => setQuery('')} onKeyDown={moveFocus}

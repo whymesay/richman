@@ -16,6 +16,7 @@
   transform: translateY(-50%);
   pointer-events: none;
   opacity: .8;
+  transition: opacity var(--motion-fast);
 }
 .ui-search-field:focus-within > .ui-search-icon { opacity: 1; }
 
@@ -33,9 +34,14 @@
   border-radius: calc(var(--radius-control) - 2px);
   background: transparent;
   color: var(--secondary);
+  transition: background-color var(--motion-fast), color var(--motion-fast);
 }
-.ui-search-clear:is(:hover, :focus-visible):not(:disabled) { background-color: var(--surface-elevated); color: var(--ink); }
+.ui-search-clear:focus-visible { background-color: var(--surface-elevated); color: var(--ink); }
 .ui-search-clear:active:not(:disabled) { background-color: var(--surface-soft); }
+
+@media (hover: hover) and (pointer: fine) {
+  .ui-search-clear:hover:not(:active) { background-color: var(--surface-elevated); color: var(--ink); }
+}
 
 @media (max-width: 720px), (pointer: coarse) {
   .ui-search-field { --search-clear-size: 44px; }

@@ -157,8 +157,12 @@
 .change-down { color: #8e2d28; }
 
 .stock-snapshot { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 20px; margin-block: 10px 14px; }
-.stock-latest-quote { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 0.86rem; }
+.stock-quote-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; flex-basis: 100%; }
+.stock-quote-line:empty { display: none; }
+.stock-latest-quote, .stock-quote-status { margin: 0; color: var(--muted); font-size: 0.86rem; }
 .stock-latest-quote strong { color: var(--ink); font-size: 1rem; }
+.stock-quote-status { padding: 1px 5px; font-size: 0.75rem; background: var(--surface-soft); border-radius: 2px; }
+.stock-quote-status[data-status='live'] { color: var(--accent); background: var(--accent-soft); }
 .stock-source { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted); font-size: 0.8rem; }
 .stock-source-line { display: inline-flex; align-items: center; gap: 5px; }
 .stock-source-status { border-radius: 2px; background: var(--accent-soft); color: var(--accent); padding: 1px 5px; font-weight: 650; }
@@ -176,7 +180,8 @@
 .stock-date-controls { justify-content: flex-start; }
 
 .stock-chart-frame { border: 1px solid var(--border); background: var(--surface); }
-.stock-chart-key { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 4px 10px; padding: 8px 10px 4px; }
+.stock-chart-key { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; padding: 6px 10px 4px; }
+.stock-chart-tools { display: inline-flex; align-items: center; gap: 6px 10px; margin-inline-start: auto; }
 .stock-axis-unit { color: var(--muted); font-size: 0.75rem; font-weight: 650; white-space: nowrap; }
 .stock-legend {
   display: flex;
@@ -194,9 +199,8 @@
 .legend-candle { width: 8px; height: 11px; border: 1.5px solid currentColor; }
 .legend-down, .legend-volume { background: currentColor; }
 .legend-volume { width: 9px; height: 8px; }
-.stock-chart { width: 100%; height: clamp(230px, 23vw, 345px); background: var(--surface); }
-.stock-chart-volume { height: clamp(285px, 27vw, 408px); }
-.stock-chart-attribution { padding: 3px 9px 5px; color: var(--muted); font-size: 0.72rem; text-align: right; }
+.stock-chart { width: 100%; height: clamp(260px, 25vw, 390px); background: var(--surface); }
+.stock-chart-volume { height: clamp(320px, 30vw, 455px); }
 
 .stock-daily-reading {
   display: grid;

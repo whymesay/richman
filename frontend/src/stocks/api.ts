@@ -19,6 +19,10 @@ export function loadInstruments({ request }: LoaderFunctionArgs) {
   return fetchJson<Instrument[]>(instrumentsApiPath, { signal: request.signal });
 }
 
+export function instrumentLivePath(instrumentId: string) {
+  return `/api/v1/live/instruments/${encodeURIComponent(instrumentId)}`;
+}
+
 export async function loadOverview({ params, request }: LoaderFunctionArgs): Promise<InstrumentDetail> {
   if (!params.instrumentId) throw new Response(null, { status: 404 });
   const path = `${instrumentsApiPath}/${encodeURIComponent(params.instrumentId)}`;

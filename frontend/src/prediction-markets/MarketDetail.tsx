@@ -1,15 +1,25 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
 import { Link, useLoaderData } from 'react-router';
 import { marketMonitorDraftPath } from '../research/researchActions';
+import { useLiveFeed } from '../shared/useLiveFeed';
+import type { LiveStatus } from '../shared/useLiveFeed';
+import { readMarketDetail } from './api';
 import type { loadMarketDetail } from './api';
-import { canTrackMarket } from './contract';
-import type { MarketDetail, OutcomeQuote } from './contract';
+import { canTrackMarket, marketLivePath } from './contract';
+import type { LiveOutcomeQuote, MarketDetail, MarketLiveMessage, OutcomeQuote } from './contract';
 import { MarketBackLink } from './navigation';
 import {
   FixtureBadge, MarketTime, StatusBadge, formatPercent, formatPrice,
   quoteMethodLabels, quoteReasonLabels, safeSourceUrl,
 } from './display';
+
+const liveStatusLabels: Record<LiveStatus, string> = {
+  connecting: '正在连接实时盘口…',
+  live: '实时盘口已连接',
+  reconnecting: '正在重连实时盘口',
+  unavailable: '实时盘口暂不可用',
+};
 
 function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
   const method = outcome.method ?? 'unavailable';
@@ -35,27 +45,37 @@ function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
   );
 }
 
-function ProbabilityPanel({ market }: { market: MarketDetail }) {
+function ProbabilityPanel({ outcomes, liveStatus }: { outcomes: (OutcomeQuote | LiveOutcomeQuote)[]; liveStatus: LiveStatus | null }) {
   return (
     <section className="panel" aria-labelledby="probability-title">
       <h2 id="probability-title">市场隐含概率</h2>
+      {liveStatus !== null && <p className="outcome-context" role="status">{liveStatusLabels[liveStatus]}</p>}
       <div className="outcome-grid">
-        {market.outcomes.map((outcome) => <OutcomeCard key={outcome.label} outcome={outcome} />)}
+        {outcomes.map((outcome) => <OutcomeCard key={outcome.label} outcome={outcome} />)}
       </div>
       <details className="quote-details">
         <summary>报价明细</summary>
         <div className="quote-detail-grid">
-          {market.outcomes.map(({ label, method, price, spread, tradeAt, asOf }) => (
-            <div key={label}>
-              <h3>{label}</h3>
-              <dl className="quote-fields">
-                <div><dt>价格</dt><dd>{method && method !== 'unavailable' ? formatPrice(price) : '—'}</dd></div>
-                <div><dt>盘口价差</dt><dd>{formatPrice(spread)}</dd></div>
-                {tradeAt && <div><dt>成交时间</dt><dd><MarketTime value={tradeAt} /></dd></div>}
-                <div><dt>采集时间</dt><dd><MarketTime value={asOf ?? null} /></dd></div>
-              </dl>
-            </div>
-          ))}
+          {outcomes.map((outcome) => {
+            const { label, method, price, spread, tradeAt, asOf } = outcome;
+            const live = 'bestBid' in outcome ? outcome : null;
+            return (
+              <div key={label}>
+                <h3>{label}</h3>
+                <dl className="quote-fields">
+                  <div><dt>价格</dt><dd>{method && method !== 'unavailable' ? formatPrice(price) : '—'}</dd></div>
+                  {live && <>
+                    <div><dt>买一价</dt><dd>{formatPrice(live.bestBid)}</dd></div>
+                    <div><dt>卖一价</dt><dd>{formatPrice(live.bestAsk)}</dd></div>
+                  </>}
+                  <div><dt>盘口价差</dt><dd>{formatPrice(spread)}</dd></div>
+                  {live?.lastTradePrice != null && <div><dt>最近成交价</dt><dd>{formatPrice(live.lastTradePrice)}</dd></div>}
+                  {tradeAt && <div><dt>成交时间</dt><dd><MarketTime value={tradeAt} /></dd></div>}
+                  <div><dt>采集时间</dt><dd><MarketTime value={asOf ?? null} /></dd></div>
+                </dl>
+              </div>
+            );
+          })}
         </div>
       </details>
     </section>
@@ -118,6 +138,36 @@ function RulesPanel({ market, headingRef }: { market: MarketDetail; headingRef: 
 
 export function MarketDetailPage() {
   const market = useLoaderData<typeof loadMarketDetail>();
+  return <MarketDetailView key={market.conditionId} snapshot={market} />;
+}
+
+function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
+  const { conditionId } = snapshot;
+  const canStream = snapshot.source === 'polymarket' && snapshot.tradingStatus === 'open' && snapshot.resolutionStatus !== 'settled';
+  const { data, status } = useLiveFeed<MarketLiveMessage>(canStream ? marketLivePath(conditionId) : null);
+  const resolved = data?.type === 'resolved' ? data : null;
+  const [settledMarket, setSettledMarket] = useState<MarketDetail | null>(null);
+
+  useEffect(() => {
+    if (resolved === null) return;
+    const controller = new AbortController();
+    void readMarketDetail(conditionId, controller.signal).then((detail) => {
+      if (!controller.signal.aborted && detail.resolutionStatus === 'settled') setSettledMarket(detail);
+    }, () => undefined);
+    return () => controller.abort();
+  }, [conditionId, resolved]);
+
+  const market = settledMarket ?? snapshot;
+  const resolutionStatus = resolved ? 'settled' : market.resolutionStatus;
+  const tradingStatus = resolved ? 'closed' : market.tradingStatus;
+  const settlement = market.settlementResult ?? (resolved && {
+    payouts: null, winningOutcome: resolved.winningOutcome, resolvedAt: resolved.resolvedAt,
+  });
+  const outcomes = market.outcomes.map((outcome) => {
+    const live = data?.type === 'quotes' && data.outcomes.find(({ assetId, label }) =>
+      outcome.assetId === null ? label === outcome.label : assetId === outcome.assetId);
+    return live ? { ...live, label: outcome.label } : outcome;
+  });
   const rulesHeading = useRef<HTMLHeadingElement>(null);
   const officialUrl = safeSourceUrl(market.marketUrl);
 
@@ -139,12 +189,12 @@ export function MarketDetailPage() {
         )}
         <div className="detail-summary">
           <dl className="market-facts">
-            <div><dt>交易状态</dt><dd><StatusBadge status={market.tradingStatus} /></dd></div>
-            <div><dt>结算状态</dt><dd><StatusBadge status={market.resolutionStatus} /></dd></div>
+            <div><dt>交易状态</dt><dd><StatusBadge status={tradingStatus} /></dd></div>
+            <div><dt>结算状态</dt><dd><StatusBadge status={resolutionStatus} /></dd></div>
             <div><dt>市场结束时间</dt><dd><MarketTime value={market.marketEndUtc} /></dd></div>
           </dl>
           <div className="detail-actions">
-            {canTrackMarket(market) && <Link className="research-primary" to={marketMonitorDraftPath(market.conditionId)}
+            {resolved === null && canTrackMarket(market) && <Link className="research-primary" to={marketMonitorDraftPath(market.conditionId)}
               state={{ marketMonitorReturn: market.conditionId }}>跟踪这个问题</Link>}
             <button className="secondary-button rules-jump" type="button" onClick={jumpToRules}>
               查看结算规则 <span aria-hidden="true">↓</span>
@@ -155,9 +205,9 @@ export function MarketDetailPage() {
       </header>
 
       <div className="detail-grid">
-        {market.resolutionStatus === 'settled'
-          ? <SettlementPanel result={market.settlementResult} />
-          : <ProbabilityPanel key={market.conditionId} market={market} />}
+        {resolutionStatus === 'settled'
+          ? <SettlementPanel result={settlement} />
+          : <ProbabilityPanel outcomes={outcomes} liveStatus={canStream ? status : null} />}
         <RulesPanel market={market} headingRef={rulesHeading} />
       </div>
     </article>

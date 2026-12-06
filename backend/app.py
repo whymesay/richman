@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from functools import lru_cache
 from logging import LogRecord, getLogger
@@ -7,7 +7,8 @@ from os import getenv
 from typing import Any
 
 from apprise import Apprise
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 from httpx import URL
 from pydantic import ValidationError
@@ -18,7 +19,9 @@ from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
 from .credentials import ApiCredential, CredentialStore
 from .crypto import CryptoMarketProvider
 from .demo import DemoUsEquityProvider, demo_brief
+from .live import FeedInactive, relay_live
 from .market import IntradayPrice, MarketDataProvider, overview_for
+from .market_live import EquityQuotes, crypto_quotes
 from .market_vendors import NewsVendors, equity_and_news_from_env
 from .massive_stocks import MassiveUsEquityProvider
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, LatestQuote, Overview
@@ -85,6 +88,10 @@ def create_app(
     else:
         resolve_market = market_services
     initial_market = resolve_market()
+    equity_quotes = EquityQuotes(
+        tuple(instrument.symbol for instrument, _ in initial_market.instruments.values() if instrument.assetClass == "equity"),
+        credential_store,
+    )
     not_found = {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."}
 
     def current_overview(instrument_id: str) -> Overview:
@@ -132,6 +139,25 @@ def create_app(
         instrument, feed = entry
         load = getattr(feed, "latest_quote", None)
         return load(instrument) if load is not None else None
+
+    @app.websocket("/api/v1/live/instruments/{id}")
+    async def stream_quote(socket: WebSocket, id: str) -> None:
+        async def updates():
+            market = await run_in_threadpool(resolve_market)
+            entry = market.instruments.get(id)
+            if entry is None:
+                raise FeedInactive
+            instrument, feed = entry
+            if isinstance(feed, DemoUsEquityProvider) or (
+                isinstance(feed, CryptoMarketProvider) and feed.has_demo_data(id)
+            ):
+                raise FeedInactive
+            upstream = crypto_quotes(instrument) if instrument.assetClass == "crypto" else equity_quotes.updates(instrument.symbol)
+            async with aclosing(upstream):
+                async for quote in upstream:
+                    yield quote
+
+        await relay_live(socket, updates())
 
     @app.post(
         "/api/v1/instruments/{id}/brief", tags=["Research"], summary="Generate a brief with verified citations",

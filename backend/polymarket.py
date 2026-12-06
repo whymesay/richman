@@ -2,8 +2,9 @@ import asyncio
 import json
 import re
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from os import environ
@@ -12,14 +13,20 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Request
-from polymarket import AsyncPublicClient, Resolution
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, WebSocket
+from polymarket import AsyncPublicClient, PolymarketError, Resolution
+from polymarket.models.clob.market_events import (
+    MarketBestBidAskEvent, MarketBookEvent, MarketLastTradePriceEvent, MarketPriceChangeEvent, MarketResolvedEvent,
+)
+from polymarket.streams import MarketSpec
 from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError
+from starlette.requests import HTTPConnection
 
 from .credentials import ApiCredential
+from .live import FeedInactive, FeedUnavailable, relay_live
 from .models import ApiError, UtcDatetime
 from .polymarket_alerts import watch_opportunities
-from .polymarket_source import DemoPolymarket, PredictionSource, PublicPolymarket, SkewtapePolymarket, UpstreamUnavailable
+from .polymarket_source import Book, DemoPolymarket, PredictionSource, PublicPolymarket, SkewtapePolymarket, UpstreamUnavailable
 from .vendor_config import vendor_order
 
 
@@ -84,6 +91,23 @@ class PredictionDetail(PredictionMarket):
     _official_source: PublicPolymarket | None = PrivateAttr(default=None)
 
 
+class LiveOutcomeQuote(OutcomeQuote):
+    bestBid: Fraction | None = None
+    bestAsk: Fraction | None = None
+    lastTradePrice: Fraction | None = None
+
+
+class LiveMarketQuotes(BaseModel):
+    type: Literal["quotes"] = "quotes"
+    outcomes: list[LiveOutcomeQuote]
+
+
+class LiveMarketResolved(BaseModel):
+    type: Literal["resolved"] = "resolved"
+    winningOutcome: str | None
+    resolvedAt: UtcDatetime | None
+
+
 class TtlCache[K, V]:
     def __init__(self, ttl: int, elapsed: Callable[[], float]):
         self.ttl = ttl
@@ -103,6 +127,10 @@ class TtlCache[K, V]:
             if len(self.values) > 256:
                 self.values.popitem(last=False)
             return value
+
+    async def discard(self, key: K) -> None:
+        async with self.locks[hash(key) % len(self.locks)]:
+            self.values.pop(key, None)
 
 
 def string_pair(raw: object) -> tuple[str, str] | None:
@@ -168,6 +196,64 @@ def valid_price(value: Decimal | None) -> bool:
     return value is not None and value.is_finite() and 0 <= value <= 1
 
 
+def _book_values(bid: Decimal | None, ask: Decimal | None) -> tuple[Decimal | None, Decimal | None, QuoteReason | None]:
+    if bid is None or ask is None:
+        return None, None, "one_sided"
+    if not valid_price(bid) or not valid_price(ask) or bid > ask:
+        return None, None, "invalid_book"
+    spread = ask - bid
+    return spread, (bid + ask) / 2 if spread <= Decimal("0.10") else None, None
+
+
+@dataclass
+class _LiveOutcome:
+    label: str
+    asset_id: str
+    book: Book | None = None
+    last_trade: Decimal | None = None
+    trade_at: datetime | None = None
+    trade_lookup: Literal["pending", "done", "failed"] = "pending"
+    quote: LiveOutcomeQuote | None = None
+
+    def top(self, bid: Decimal | None, ask: Decimal | None, timestamp: datetime | None) -> None:
+        # The CLOB uses 0 and 1 as the empty bid and ask in top-of-book updates.
+        self.book = Book(bid if bid != 0 else None, ask if ask != 1 else None, timestamp)
+
+    def trade(self, price: Decimal | None, timestamp: datetime | None) -> None:
+        if valid_price(price):
+            self.last_trade = price
+            self.trade_at = timestamp
+
+    async def update(self, source: PublicPolymarket, now: Callable[[], datetime]) -> None:
+        if self.book is None:
+            return
+        bid, ask = self.book.bid, self.book.ask
+        spread, price, reason = _book_values(bid, ask)
+        method = "unavailable"
+        if reason is None:
+            if price is not None:
+                method = "midpoint"
+            else:
+                if self.last_trade is None and self.trade_lookup == "pending":
+                    try:
+                        self.trade(await source.last_trade(self.asset_id), None)
+                    except UpstreamUnavailable:
+                        self.trade_lookup = "failed"
+                    else:
+                        self.trade_lookup = "done"
+                price = self.last_trade
+                if price is not None:
+                    method = "last_trade"
+                else:
+                    reason = "upstream_unavailable" if self.trade_lookup == "failed" else "no_trade"
+        self.quote = LiveOutcomeQuote(
+            label=self.label, assetId=self.asset_id, method=method, price=price, impliedProbability=price,
+            spread=spread, reason=reason, asOf=now(), bookAt=self.book.observed_at, tradeAt=self.trade_at,
+            bestBid=bid if valid_price(bid) else None, bestAsk=ask if valid_price(ask) else None,
+            lastTradePrice=self.last_trade,
+        )
+
+
 def settlement(row: Resolution, labels: tuple[str, str]) -> SettlementResult | None:
     payouts = row.payouts
     if payouts is None or not all(valid_price(value) for value in payouts) or sum(payouts) != 1:
@@ -214,14 +300,11 @@ class _PredictionVendor:
                       "bookAt": book.observed_at,
                       "bidSize": float(book.bid_size) if book.bid_size is not None else None,
                       "askSize": float(book.ask_size) if book.ask_size is not None else None}
-            if bid is None or ask is None:
-                return OutcomeQuote(**fields, reason="one_sided")
-            if not valid_price(bid) or not valid_price(ask) or bid > ask:
-                return OutcomeQuote(**fields, reason="invalid_book")
-            spread = ask - bid
-            if spread <= Decimal("0.10"):
-                price, method = (ask + bid) / 2, "midpoint"
-            else:
+            spread, price, reason = _book_values(bid, ask)
+            if reason is not None:
+                return OutcomeQuote(**fields, reason=reason)
+            method = "midpoint"
+            if price is None:
                 price, method = await source.last_trade(asset_id), "last_trade"
                 fields["asOf"] = self.now()
                 if price is None or not valid_price(price):
@@ -255,7 +338,7 @@ class _PredictionVendor:
 
         return quote(labels[0], assets[0]), quote(labels[1], assets[1])
 
-    async def detail(self, condition_id: str, *, outcome: str | None = None) -> PredictionDetail | None:
+    async def detail(self, condition_id: str, *, outcome: str | None = None, metadata_only: bool = False) -> PredictionDetail | None:
         source = self.source
         rows = await self.markets.read(condition_id, lambda: source.markets(condition_id))
         for row in rows:
@@ -273,7 +356,7 @@ class _PredictionVendor:
             assets = string_pair(row.get("positionIds"))
 
         async def notes() -> list[str] | None:
-            if isinstance(source, SkewtapePolymarket) or not market_id.isdecimal():
+            if metadata_only or isinstance(source, SkewtapePolymarket) or not market_id.isdecimal():
                 return None
             try:
                 return await self.notes.read(market_id, lambda: source.clarifications(market_id))
@@ -312,6 +395,8 @@ class _PredictionVendor:
 
         async def quotes(trading_status: TradingStatus) -> tuple[OutcomeQuote, OutcomeQuote]:
             if trading_status == "open" and assets is not None:
+                if metadata_only:
+                    return OutcomeQuote(label=labels[0], assetId=assets[0]), OutcomeQuote(label=labels[1], assetId=assets[1])
                 if isinstance(source, SkewtapePolymarket):
                     return await self._fill_quotes(source, condition_id, assets, labels, row.get("lastTradeAt"))
 
@@ -476,6 +561,71 @@ class PredictionMarkets:
             raise UpstreamUnavailable
         return primary
 
+    async def live(self, condition_id: str) -> AsyncGenerator[LiveMarketQuotes | LiveMarketResolved, None]:
+        for vendor in self.vendors:
+            if isinstance(vendor, _PredictionVendor) and isinstance(vendor.source, PublicPolymarket):
+                source = vendor.source
+                break
+        else:
+            raise FeedInactive
+        condition_id = condition_id.lower()
+        try:
+            market = await vendor.detail(condition_id, metadata_only=True)
+            if market is None or market.tradingStatus != "open" or market.resolutionStatus == "settled":
+                raise FeedInactive
+            first, second = market.outcomes
+            if first.assetId is None or second.assetId is None:
+                raise FeedInactive
+            outcomes = {quote.assetId: _LiveOutcome(quote.label, quote.assetId) for quote in (first, second)}
+            spec = MarketSpec(asset_ids=(first.assetId, second.assetId), custom_feature_enabled=True)
+            async with await source.client.subscribe(spec) as subscription:
+                async for event in subscription:
+                    if event.type not in {"book", "price_change", "best_bid_ask", "last_trade_price", "market_resolved"}:
+                        continue
+                    payload = event.payload
+                    if payload.condition_id.lower() != condition_id:
+                        continue
+                    if isinstance(event, MarketResolvedEvent):
+                        winner = outcomes.get(payload.winning_asset_id)
+                        label = winner.label if winner is not None else payload.winning_outcome
+                        await asyncio.gather(vendor.markets.discard(condition_id), vendor.resolutions.discard(condition_id))
+                        yield LiveMarketResolved(
+                            winningOutcome=label if label in market.outcomeLabels else None,
+                            resolvedAt=payload.timestamp,
+                        )
+                        return
+                    changed = set()
+                    if isinstance(event, MarketPriceChangeEvent):
+                        for change in payload.price_changes:
+                            outcome = outcomes.get(change.asset_id)
+                            fields = change.model_fields_set
+                            if outcome is None or fields.isdisjoint(("best_bid", "best_ask")):
+                                continue
+                            prior_bid = outcome.book.bid if outcome.book else None
+                            prior_ask = outcome.book.ask if outcome.book else None
+                            bid = change.best_bid if "best_bid" in fields else prior_bid
+                            ask = change.best_ask if "best_ask" in fields else prior_ask
+                            outcome.top(bid, ask, payload.timestamp)
+                            changed.add(change.asset_id)
+                    elif (outcome := outcomes.get(payload.asset_id)) is not None:
+                        if isinstance(event, MarketBookEvent):
+                            bid = max((level.price for level in payload.bids if level.size > 0 and valid_price(level.price)), default=None)
+                            ask = min((level.price for level in payload.asks if level.size > 0 and valid_price(level.price)), default=None)
+                            outcome.book = Book(bid, ask, payload.timestamp)
+                            # The book snapshot can repeat one last trade price across both tokens.
+                        elif isinstance(event, MarketBestBidAskEvent):
+                            outcome.top(payload.best_bid, payload.best_ask, payload.timestamp)
+                        elif isinstance(event, MarketLastTradePriceEvent):
+                            outcome.trade(payload.price, payload.timestamp)
+                        changed.add(payload.asset_id)
+                    for asset_id in changed:
+                        await outcomes[asset_id].update(source, vendor.now)
+                    if any(outcomes[asset_id].quote is not None for asset_id in changed):
+                        yield LiveMarketQuotes(outcomes=[outcome.quote for outcome in outcomes.values() if outcome.quote is not None])
+        except (UpstreamUnavailable, PolymarketError) as error:
+            raise FeedUnavailable from error
+        raise FeedUnavailable
+
 
 @asynccontextmanager
 async def prediction_lifespan(app: FastAPI):
@@ -506,16 +656,16 @@ async def prediction_lifespan(app: FastAPI):
         yield
 
 
-def get_prediction_markets(request: Request) -> PredictionMarkets:
-    return request.app.state.prediction_markets
+def get_prediction_markets(connection: HTTPConnection) -> PredictionMarkets:
+    return connection.app.state.prediction_markets
 
 
-router = APIRouter(prefix="/api/v1/prediction-markets", tags=["Prediction markets"])
+router = APIRouter(prefix="/api/v1", tags=["Prediction markets"])
 Service = Annotated[PredictionMarkets, Depends(get_prediction_markets)]
 UNAVAILABLE = {"model": ApiError, "description": "Official market metadata unavailable (prediction_markets_unavailable)."}
 
 
-@router.get("", responses={503: UNAVAILABLE}, summary="List binary prediction markets")
+@router.get("/prediction-markets", responses={503: UNAVAILABLE}, summary="List binary prediction markets")
 async def list_prediction_markets(service: Service) -> list[PredictionMarket]:
     try:
         return await service.list()
@@ -524,7 +674,7 @@ async def list_prediction_markets(service: Service) -> list[PredictionMarket]:
 
 
 @router.get(
-    "/{conditionId}", summary="Get a binary prediction market by condition ID",
+    "/prediction-markets/{conditionId}", summary="Get a binary prediction market by condition ID",
     responses={404: {"model": ApiError, "description": "Unknown or unsupported market (prediction_market_not_found)."}, 503: UNAVAILABLE},
 )
 async def get_prediction_market(conditionId: Annotated[str, Path(pattern=CONDITION_ID)], service: Service) -> PredictionDetail:
@@ -535,3 +685,8 @@ async def get_prediction_market(conditionId: Annotated[str, Path(pattern=CONDITI
     if market is None:
         raise HTTPException(404, "prediction_market_not_found")
     return market
+
+
+@router.websocket("/live/prediction-markets/{conditionId}")
+async def live_prediction_market(socket: WebSocket, conditionId: Annotated[str, Path(pattern=CONDITION_ID)], service: Service) -> None:
+    await relay_live(socket, service.live(conditionId))

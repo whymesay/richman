@@ -1,5 +1,6 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
@@ -11,9 +12,11 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import httpx
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from polymarket import AsyncPublicClient
 from polymarket.clients.async_public import AsyncTransport
+from polymarket.models.clob.market_events import parse_market_event
 
 from backend.app import create_app
 from backend.credentials import ApiCredential, CredentialStore
@@ -22,6 +25,7 @@ from backend.polymarket_source import PublicPolymarket
 
 
 ROOT = "/api/v1/prediction-markets"
+LIVE_ROOT = "/api/v1/live/prediction-markets"
 SKEWTAPE_SETTINGS = "/api/v1/research/settings/credentials/skewtape"
 FIXTURE = json.loads(Path(__file__).with_name("polymarket_cases.json").read_text(encoding="utf-8"))
 MARKET_KEYS = tuple(FIXTURE["markets"])
@@ -285,6 +289,86 @@ class PredictionMarketTest(TestCase):
         self.assertEqual(upstream.calls["/markets/keyset"], 1)
         self.assertEqual(upstream.calls["/v2/resolutions"], 1)
 
+    def test_live_order_books_trades_and_resolution(self):
+        upstream = Upstream()
+        upstream.price_input(FIXTURE["cases"]["P01"]["input"])
+        client = self.client(upstream)
+        market = FIXTURE["markets"]["station-a"]
+        condition = market["conditionId"]
+        yes, no = market["clobTokenIds"]
+        other_asset = "99999"
+        snapshot = self.detail(client, "station-a")
+
+        def event(kind, seconds=0, **fields):
+            timestamp = str((int(upstream.now.timestamp()) + seconds) * 1000)
+            return parse_market_event({"event_type": kind, "market": condition, "timestamp": timestamp, **fields})
+
+        async def updates():
+            yield event("book", asset_id=yes, bids=[{"price": "0.40", "size": "5"}],
+                        asks=[{"price": "0.50", "size": "3"}], last_trade_price="0.09")
+            yield event("book", asset_id=no, bids=[{"price": "0.45", "size": "3"}], asks=[], last_trade_price="0.09")
+            yield event("price_change", 1, price_changes=[
+                {"asset_id": yes, "side": "BUY", "price": "0.30", "size": "2", "best_bid": "0.30", "best_ask": "0.70"},
+                {"asset_id": no, "side": "SELL", "price": "0.61", "size": "1", "best_bid": "0.52", "best_ask": "0.61"},
+                {"asset_id": other_asset, "side": "SELL", "price": "0.10", "size": "4", "best_bid": "0.08", "best_ask": "0.10"},
+            ])
+            yield event("last_trade_price", 2, asset_id=yes, side="BUY", price="0.61")
+            yield event("last_trade_price", 3, asset_id=no, side="SELL", price="0.57")
+            yield event("best_bid_ask", 4, asset_id=no, best_bid="0.45", best_ask="0.60")
+            yield event("best_bid_ask", 5, asset_id=yes, best_bid="0", best_ask="0.70")
+            upstream.settlement = {"status": "settled", "payouts": ["1", "0"]}
+            yield event("market_resolved", 6, id="1", assets_ids=[yes, no], winning_asset_id=yes)
+
+        @asynccontextmanager
+        async def subscription():
+            yield updates()
+
+        def quotes(socket):
+            message = socket.receive_json()
+            self.assertEqual(message["type"], "quotes")
+            return {quote["assetId"]: quote for quote in message["outcomes"]}
+
+        with patch.object(AsyncPublicClient, "subscribe", return_value=subscription()) as subscribe:
+            with client.websocket_connect(f"{LIVE_ROOT}/{condition}", headers={"origin": "http://testserver"}) as socket:
+                first = quotes(socket)[yes]
+                self.assertEqual((first["bestBid"], first["bestAsk"], first["method"], first["price"]), (0.40, 0.50, "midpoint", 0.45))
+                self.assertIsNone(first["lastTradePrice"])
+                one_sided = quotes(socket)[no]
+                self.assertEqual((one_sided["reason"], one_sided["bestAsk"], one_sided["price"]), ("one_sided", None, None))
+                changed = quotes(socket)
+                self.assertEqual(set(changed), {yes, no})
+                self.assertEqual((changed[yes]["method"], changed[yes]["price"]), ("last_trade", 0.81))
+                self.assertEqual((changed[no]["method"], changed[no]["price"]), ("midpoint", 0.565))
+                yes_trade = quotes(socket)[yes]
+                self.assertEqual((yes_trade["price"], yes_trade["lastTradePrice"], yes_trade["tradeAt"]),
+                                 (0.61, 0.61, "2026-12-01T12:00:02Z"))
+                no_trade = quotes(socket)[no]
+                self.assertEqual((no_trade["price"], no_trade["lastTradePrice"]), (0.565, 0.57))
+                wider = quotes(socket)[no]
+                self.assertEqual((wider["bestBid"], wider["bestAsk"], wider["method"], wider["price"]), (0.45, 0.60, "last_trade", 0.57))
+                empty_bid = quotes(socket)[yes]
+                self.assertEqual((empty_bid["bestBid"], empty_bid["price"], empty_bid["reason"]), (None, None, "one_sided"))
+                self.assertEqual(socket.receive_json(), {
+                    "type": "resolved", "winningOutcome": "Yes", "resolvedAt": "2026-12-01T12:00:06Z",
+                })
+                with self.assertRaises(WebSocketDisconnect) as close:
+                    socket.receive_json()
+                self.assertEqual(close.exception.code, 1000)
+
+            settled = self.detail(client, "station-a")
+            self.assertEqual(settled["resolutionStatus"], "settled")
+            self.assertEqual(settled["settlementResult"]["winningOutcome"], "Yes")
+            self.assertEqual(settled["resolutionSourceUrls"], snapshot["resolutionSourceUrls"])
+            with client.websocket_connect(f"{LIVE_ROOT}/{condition}") as socket:
+                with self.assertRaises(WebSocketDisconnect) as close:
+                    socket.receive_json()
+                self.assertEqual(close.exception.code, 1008)
+            subscribe.assert_awaited_once()
+            spec, = subscribe.await_args.args
+            self.assertEqual(tuple(spec.asset_ids), (yes, no))
+            self.assertTrue(spec.custom_feature_enabled)
+        self.assertEqual(upstream.calls["/last-trade-price"], 1)
+
     def test_offline_entry_points_and_openapi(self):
         with patch.dict(environ, {"RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_PREDICTION_VENDORS": ""}), TestClient(create_app()) as client:
             rows = client.get(ROOT).json()
@@ -292,6 +376,10 @@ class PredictionMarketTest(TestCase):
             details = [client.get(f"{ROOT}/{row['conditionId']}").json() for row in rows]
             self.assertAlmostEqual(details[0]["outcomes"][0]["price"], 0.47)
             self.assertEqual(details[1]["settlementResult"]["winningOutcome"], "Yes")
+            with client.websocket_connect(f"{LIVE_ROOT}/{rows[0]['conditionId']}") as socket:
+                with self.assertRaises(WebSocketDisconnect) as close:
+                    socket.receive_json()
+                self.assertEqual(close.exception.code, 1008)
             self.assertTrue(all(row["marketUrl"] is None for row in details))
             self.assertEqual(client.get(f"{ROOT}/invalid").status_code, 422)
             static = Path(__file__).parents[1] / "openapi.json"

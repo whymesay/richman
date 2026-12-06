@@ -5,11 +5,13 @@ import {
   useRevalidator, useRouteError,
 } from 'react-router';
 import { UtcTime } from '../shared/display';
+import { useLiveFeed } from '../shared/useLiveFeed';
+import { instrumentLivePath } from './api';
 import type { InstrumentDetail, loadInstruments } from './api';
 import { barsInRange } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
 import { cryptoPath, stockPath } from './contract';
-import type { Evidence, Instrument, Overview } from './contract';
+import type { Evidence, Instrument, LatestQuote, Overview } from './contract';
 import { InstrumentPicker } from './InstrumentPicker';
 import { StockBrief, useStockBrief } from './StockBrief';
 import { StockDaily, StockQuote } from './StockDaily';
@@ -122,6 +124,8 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   const switching = useNavigation().state !== 'idle';
   const { instrument, bars, indicators, marketMeta, news, newsMeta } = overview;
   const quoteCurrency = instrument.quote ?? instrument.currency;
+  const livePath = marketMeta.source === 'demo' ? null : instrumentLivePath(instrument.id);
+  const { data: liveQuote, status: liveStatus } = useLiveFeed<LatestQuote>(livePath);
   const [view, setView] = useState<DailyView>({ range: '3m' });
   const [hoverDate, setHoverDate] = useState<string | null>(null);
   const [citation, setCitation] = useState<{ targetId: string; source: HTMLButtonElement } | null>(null);
@@ -131,7 +135,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   const rangeBars = useMemo(() => barsInRange(bars, view.range), [bars, view.range]);
   const indicatorsByDate = useMemo(() => new Map(indicators.map((row) => [row.sessionDate, row])), [indicators]);
   const selectedBar = rangeBars.find(({ sessionDate }) => sessionDate === view.date) ?? rangeBars.at(-1);
-  const reading = rangeBars.find(({ sessionDate }) => sessionDate === hoverDate) ?? selectedBar;
+  const reading = bars.find(({ sessionDate }) => sessionDate === hoverDate) ?? selectedBar;
 
   useLayoutEffect(() => {
     const target = citation ? document.getElementById(citation.targetId) : returnFocus.current;
@@ -154,7 +158,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
 
   function selectDate(date: string) {
     setHoverDate(null);
-    setView({ range: view.range, date });
+    setView({ range: rangeBars.some(({ sessionDate }) => sessionDate === date) ? view.range : 'all', date });
   }
 
   function selectEvidence(evidence: Exclude<Evidence, { kind: 'news' }>, source: HTMLButtonElement) {
@@ -213,6 +217,8 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
         marketMeta={marketMeta}
         quoteCurrency={quoteCurrency}
         latestQuote={latestQuote}
+        liveQuote={liveQuote}
+        liveStatus={livePath ? liveStatus : null}
         reading={reading}
         values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
         citationReturn={citationReturn}
@@ -225,6 +231,8 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
       <div className="stock-grid">
         <StockDaily
           bars={rangeBars}
+          chartBars={bars}
+          liveQuote={liveQuote}
           indicators={indicatorsByDate}
           instrument={instrument}
           marketMeta={marketMeta}

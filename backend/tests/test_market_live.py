@@ -1,0 +1,147 @@
+import asyncio
+import json
+from base64 import b64encode
+from contextlib import asynccontextmanager
+from os import environ
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+from fastapi import WebSocketDisconnect
+from fastapi.testclient import TestClient
+from yfinance.pricing_pb2 import PricingData
+
+from backend.app import create_app_from_env
+from backend.credentials import ApiCredential, CredentialStore
+
+
+AAPL = "/api/v1/live/instruments/XNAS:AAPL"
+IBM = "/api/v1/live/instruments/XNYS:IBM"
+BITCOIN = "/api/v1/live/instruments/CRYPTO:BTC-USD"
+ETHER = "/api/v1/live/instruments/CRYPTO:ETH-USDT"
+STAMP = 1_796_139_000_000
+
+
+class Upstream:
+    def __init__(self, *frames):
+        self.frames = asyncio.Queue()
+        for frame in frames:
+            self.frames.put_nowait(frame)
+        self.sent = []
+        self.closed = False
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+    async def recv(self):
+        frame = await self.frames.get()
+        if isinstance(frame, Exception):
+            raise frame
+        return json.dumps(frame)
+
+
+def yahoo_quote(symbol, price, time=STAMP):
+    frame = PricingData(id=symbol, price=price, time=time, change_percent=1.25)
+    return {"message": b64encode(frame.SerializeToString()).decode()}
+
+
+class LiveMarketTest(TestCase):
+    def setUp(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
+        self.env = self.enterContext(patch.dict(environ, {
+            "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_RESEARCH_DB": str(database),
+        }, clear=True))
+        self.credentials = CredentialStore()
+        self.upstreams: dict[str, Upstream] = {}
+        self.connections = []
+        self.enterContext(patch("backend.market_live.connect", self.connect_upstream))
+
+    @asynccontextmanager
+    async def connect_upstream(self, url, **kwargs):
+        host = urlsplit(url).hostname
+        self.connections.append(host)
+        stream = self.upstreams[host]
+        try:
+            yield stream
+        finally:
+            stream.closed = True
+
+    def client(self):
+        return TestClient(create_app_from_env(credentials=self.credentials))
+
+    def test_equity_views_share_connection_and_receive_newer_trades(self):
+        yahoo = Upstream(yahoo_quote("AAPL", 200))
+        self.upstreams["streamer.finance.yahoo.com"] = yahoo
+        with self.client() as client, client.websocket_connect(AAPL) as first:
+            quote = first.receive_json()
+            self.assertEqual((quote["source"], quote["price"], quote["dayChangePct"]), ("yfinance", 200, 1.25))
+            with client.websocket_connect(IBM) as second:
+                client.portal.call(yahoo.frames.put_nowait, yahoo_quote("IBM", 235))
+                self.assertEqual(second.receive_json()["price"], 235)
+                client.portal.call(yahoo.frames.put_nowait, yahoo_quote("AAPL", 199, STAMP - 1000))
+                client.portal.call(yahoo.frames.put_nowait, yahoo_quote("AAPL", 201, STAMP + 1000))
+                self.assertEqual(first.receive_json()["price"], 201)
+                self.assertEqual(self.connections, ["streamer.finance.yahoo.com"])
+        self.assertTrue(yahoo.closed)
+        self.assertTrue({"AAPL", "IBM"}.issubset(yahoo.sent[0]["subscribe"]))
+
+    def test_alpaca_auth_and_iex_trades(self):
+        self.credentials.set("alpaca", ApiCredential("fixture-id", "fixture-secret"))
+        alpaca = Upstream(
+            [{"T": "success", "msg": "connected"}],
+            [{"T": "success", "msg": "authenticated"}],
+            [{"T": "t", "S": "AAPL", "p": 204, "t": "2026-12-01T14:30:01.000000001Z"}],
+        )
+        self.upstreams["stream.data.alpaca.markets"] = alpaca
+        with self.client() as client, client.websocket_connect(AAPL) as socket:
+            quote = socket.receive_json()
+            self.assertEqual((quote["source"], quote["price"], quote["dayChangePct"]), ("alpaca_iex", 204, None))
+            self.assertIn("AAPL", alpaca.sent[1]["trades"])
+            self.assertEqual(alpaca.sent[0]["action"], "auth")
+
+    def test_equity_falls_back_to_configured_finnhub(self):
+        self.env["RICHMAN_EQUITY_VENDORS"] = "alpaca,finnhub,yfinance"
+        self.credentials.set("alpaca", ApiCredential("fixture-id", "fixture-secret"))
+        self.credentials.set("finnhub", ApiCredential("fixture-token"))
+        self.upstreams["stream.data.alpaca.markets"] = Upstream([{"T": "error", "code": 402}])
+        self.upstreams["ws.finnhub.io"] = Upstream({"type": "trade", "data": [{"s": "AAPL", "p": 202, "t": STAMP}]})
+        with self.client() as client, client.websocket_connect(AAPL) as socket:
+            quote = socket.receive_json()
+            self.assertEqual((quote["source"], quote["price"]), ("finnhub", 202))
+        self.assertEqual(self.connections, ["stream.data.alpaca.markets", "ws.finnhub.io"])
+
+    def test_usd_coinbase_pushes_successive_trades(self):
+        def ticker(price, second):
+            return {"type": "ticker", "product_id": "BTC-USD", "price": price, "time": f"2026-12-01T14:30:0{second}Z"}
+
+        upstream = Upstream({"type": "subscriptions"}, ticker("92100.10", 1), ticker("92101.22", 2))
+        self.upstreams["ws-feed.exchange.coinbase.com"] = upstream
+        with self.client() as client, client.websocket_connect(BITCOIN) as socket:
+            first, second = socket.receive_json(), socket.receive_json()
+            self.assertEqual((first["source"], first["price"], second["price"]), ("coinbase", 92100.10, 92101.22))
+            self.assertGreater(second["asOf"], first["asOf"])
+        self.assertEqual(upstream.sent[0]["product_ids"], ["BTC-USD"])
+        self.assertTrue(upstream.closed)
+
+    def test_usdt_uses_okx_then_binance_when_the_upstream_closes(self):
+        okx = Upstream({"data": [{"instId": "ETH-USDT", "last": "3200.11", "ts": str(STAMP)}]}, OSError())
+        binance = Upstream({"e": "24hrTicker", "s": "ETHUSDT", "c": "3201.32", "E": STAMP + 1000})
+        self.upstreams.update({"ws.okx.com": okx, "data-stream.binance.vision": binance})
+        with self.client() as client, client.websocket_connect(ETHER) as socket:
+            quotes = [socket.receive_json(), socket.receive_json()]
+            self.assertEqual([(q["source"], q["price"]) for q in quotes], [("okx", 3200.11), ("binance", 3201.32)])
+        self.assertEqual(okx.sent[0]["args"], [{"channel": "tickers", "instId": "ETH-USDT"}])
+        self.assertTrue(binance.closed)
+
+    def test_unknown_demo_and_cross_origin_do_not_start_upstream(self):
+        self.env["RICHMAN_DATA_MODE"] = "demo"
+        with self.client() as client:
+            for route, origin in ((AAPL, "http://testserver"), (BITCOIN, "http://testserver"),
+                                  ("/api/v1/live/instruments/UNKNOWN", "http://testserver"), (AAPL, "https://example.org")):
+                with self.subTest(route=route, origin=origin), self.assertRaises(WebSocketDisconnect) as error:
+                    with client.websocket_connect(route, headers={"origin": origin}) as socket:
+                        socket.receive_json()
+                self.assertEqual(error.exception.code, 1008)
+        self.assertFalse(self.connections)

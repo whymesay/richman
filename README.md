@@ -62,6 +62,10 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 - GDELT Cloud 需开通相应宏观或 SEC 财报模块。宏观观测和历史版本按序列回退，宏观回放在同一来源内识别修订。已配置的 FRED 和 ICS 独立提供发布日期。财报按标的回退。GDELT 公告只有申报日期时，从纽约时间次日零点起纳入研究。GDELT 财报事实缺少会计期间起始日时，工作台可引用数值和原文，净利率计算需要具备可核对的完整会计期间。
 - Skewtape 按原 Polymarket 条件 ID 回退。规则和结算状态按供应商提供的字段显示。成交报价需要 Builder 或以上权限，逐结果在最近一笔成交之前最多 24 小时内查找。缺失报价或兑付比例时保留可用详情。只有备用元数据时，结果标签采用上游的 `1` 和 `2`。Yes／No 监控使用 Polymarket 的实时盘口中点。
 
+个股和加密货币详情在日 K 图上标出 WebSocket 最新价，同时显示来源和报价时间。图表支持滚轮缩放、拖动和触屏双指缩放，点击 K 线可查看当日 OHLC 和指标。展示的日 K 使用已完成的交易日，实时报价单独标示。
+
+美股推送优先使用配置的 Alpaca IEX 或 Finnhub，随后回退到 Yahoo Finance。IEX 仅覆盖该交易所，Yahoo Finance 的时效随标的和数据授权而异。加密货币 USD 用 Coinbase Exchange，USDT 按配置使用欧易或币安。离线样例保留固定行情。断线时详情显示最后一次成功收到的报价并自动重连。
+
 ## 研究终端配置
 
 研究任务以美股交易所日历计算盘前、盘后和每周时点，支持按间隔巡检、信号和 Polymarket 盘口中点变化触发。配置 Alpaca 且有可用数据时，盘中报告显示常规交易时段的延迟 SIP 分钟收盘价和相对前一交易日收盘的涨跌幅。任务执行结果、报告、证据和主题修订可以在终端回查。系统默认用本地规则生成报告。
@@ -168,6 +172,8 @@ OpenAPI 契约位于 `backend/openapi.json`，运行时可从 `http://127.0.0.1:
 | `GET /api/v1/instruments/{id}/overview` | 返回 `snapshotId`、最多 252 根日 K、逐日 `indicators`、新闻、两组来源状态和 `evidence`。日 K 与指标按 `sessionDate` 升序，可按日期关联。 |
 | `GET /api/v1/instruments/{id}/quote` | 返回最新美股报价的 `source`、`price`、`asOf` 和 `dayChangePct`。无可用报价时返回 `null`。 |
 | `POST /api/v1/instruments/{id}/brief` | 传入 `{ "snapshotId": "…" }`，返回中文观察、风险、下一步研究建议和局限。 |
+
+`WS /api/v1/live/instruments/{id}` 推送单笔 `LatestQuote`。`WS /api/v1/live/prediction-markets/{conditionId}` 推送该合约的盘口。浏览器使用同源连接，Vite 和 Compose 均转发 WebSocket 升级。
 
 `dayChangePct` 使用百分数，例如 `1.25` 表示上涨 1.25%。SMA20 和 SMA50 使用对应窗口的收盘价，历史样本不足时该值为 `null`。新闻限最近七天，按文章 ID 和 URL 去重，最多返回 20 条。两组来源状态各自返回 `source`、`fetchedAt`、`through`、`status`。自造样例的时间和 `fresh` 状态以固定的样例截点为准。
 
@@ -280,6 +286,8 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS%3AAAPL/overview
 ## Polymarket 只读市场
 
 列表接口 `GET /api/v1/prediction-markets` 返回二元市场摘要。选择市场后，页面调用 `GET /api/v1/prediction-markets/{conditionId}`，展示市场隐含概率、原始规则、澄清、判定来源和结算。列表按交易状态筛选，已结算的详情展示官方结果和各结果兑付比例。
+
+交易中的官方市场详情订阅 Polymarket 公共盘口 WebSocket。买一、卖一、价差和隐含概率随行情更新。价差不超过 0.10 时使用盘口中点，价差更宽时使用最近成交。结算规则仍可在详情页查看。
 
 | 离线样例 `conditionId` | 浏览器验收 |
 | --- | --- |

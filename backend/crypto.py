@@ -191,6 +191,9 @@ class CryptoMarketProvider:
     def instruments(self) -> tuple[Instrument, ...]:
         return CRYPTO_INSTRUMENTS
 
+    def has_demo_data(self, instrument_id: str) -> bool:
+        return instrument_id in self._demo
+
     def _series(self, instrument: Instrument, source: CryptoSource, now: datetime) -> _History | None:
         key = (instrument.id, source.name)
         cached = self._history.get(key)

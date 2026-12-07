@@ -21,6 +21,11 @@ test('shows a skeleton during slow navigation and then renders the empty result'
   try {
     await page.getByRole('navigation', { name: '终端导航' }).getByRole('link', { name: 'Polymarket' }).click();
     await expect(main.getByRole('status')).toHaveText('正在加载预测市场…');
+    const dividerIsVisible = await page.locator('.terminal-bar').evaluate((header) => {
+      const { left, width, bottom } = header.getBoundingClientRect();
+      return document.elementFromPoint(left + width / 2, bottom - 1) === header;
+    });
+    expect(dividerIsVisible).toBe(true);
     await expect(main.getByRole('heading', { name: '宏观经济', exact: true })).toBeHidden();
     expect(await main.locator('.ui-skeleton').evaluate((element) =>
       getComputedStyle(element, '::after').animationName)).toBe('none');

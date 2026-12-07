@@ -335,7 +335,6 @@ function TerminalLayout({ children }: PropsWithChildren) {
       <div className="terminal-shell">
         <aside className="terminal-index"><NavigationLinks /></aside>
         <main className="workspace" id="main-content" ref={main} tabIndex={-1}>
-          {pendingLocation && <div className="navigation-progress" aria-hidden="true" />}
           <div className="terminal-route">
             <div className="terminal-route-content" inert={skeletonPath !== null}>{children ?? <Outlet />}</div>
             {skeletonPath && <div className="terminal-route-loading"><RouteLoading pathname={skeletonPath} /></div>}

@@ -12,6 +12,9 @@ test('generates a demo report and reopens its archived evidence', async ({ page 
   await expect(headline).toBeVisible({ timeout: 15_000 });
   await expect(main.getByText('本地规则', { exact: true })).toBeVisible();
   const title = await headline.innerText();
+  const marketMoves = main.locator('.dash-hero').getByRole('region', { name: '市场涨跌', exact: true });
+  await expect(marketMoves.getByText('最近完整日线')).toBeVisible();
+  await expect(marketMoves.getByRole('link', { name: /^QQQ / })).toHaveAttribute('href', '/stocks/XNAS%3AQQQ');
   const marketMatrix = main.getByRole('region', { name: '市场观测矩阵' });
   await main.getByRole('group', { name: '资产类别筛选' }).getByRole('button', { name: /^加密/ }).click();
   await expect(page).toHaveURL(/\?period=close&asset=crypto$/);

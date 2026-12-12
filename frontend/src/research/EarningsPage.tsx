@@ -3,14 +3,16 @@ import type { FormEvent } from 'react';
 import { Link, useLoaderData, useNavigation, useSearchParams } from 'react-router';
 import { DateInput } from '../shared/date-field';
 import { FixtureBadge, safeSourceUrl, UtcTime } from '../shared/display';
+import { PageHeading } from '../shared/page-heading';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
 import type { Instrument } from '../stocks/contract';
 import { readEarningsStudy, refreshEarnings } from './api';
+import { calendarStatusLabels, providerLabels } from './earningsLabels';
 import type { loadEarnings } from './api';
-import type { EarningsCalendar, EarningsCalendarRow, EarningsProvider, EarningsSurpriseStudy } from './contract';
-import { DataTable, Feedback, InstrumentOptions, PageHeading, Panel, formatNumber, labelSymbol, ratio, signed, sourceLabel, useResearchAction } from './ui';
+import type { EarningsCalendar, EarningsCalendarRow, EarningsSurpriseStudy } from './contract';
+import { DataTable, Feedback, InstrumentOptions, Panel, formatNumber, labelSymbol, ratio, signed, sourceLabel, useResearchAction } from './ui';
 
 const epsFormat = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 12 });
 const newYorkDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
@@ -21,14 +23,7 @@ const demoStudy = new URLSearchParams({
   studyStart: '2026-01-01', studyEnd: '2026-11-30',
 }).toString();
 const epsMethodLabels: Record<string, string> = { gaap: 'GAAP', adj: '调整后', ffo: 'FFO' };
-const providerLabels: Record<EarningsProvider, string> = {
-  issuer: '发行方公告', 'alpha_vantage:earnings': 'Alpha Vantage', 'finnhub:earnings': 'Finnhub', 'massive:benzinga': 'Benzinga',
-};
 const credentialNote = '美光的发行方日程无需密钥。在来源设置配置 Finnhub 或 Alpha Vantage，可采集供应商日程和 EPS 一致预期。';
-const calendarStatusLabels: Record<EarningsCalendar['status'], string> = {
-  not_configured: '尚未配置', ok: '采集正常', access_denied: '来源访问受限',
-  rate_limited: '来源请求受限', unavailable: '来源暂不可用', demo: '样例模式',
-};
 const calendarStatusNotes: Partial<Record<EarningsCalendar['status'], string>> = {
   not_configured: credentialNote,
   access_denied: '请在来源设置核对相应的数据源密钥及权限。',

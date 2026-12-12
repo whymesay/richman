@@ -20,9 +20,12 @@ import { instrumentMatch } from './stocks/instrumentSearch';
 import {
   loadEarnings, loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
   loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadScreener, loadSettings, loadTheses,
-  loadWorkspace, submitWorkspace, workspacePath,
+  loadAnswers, loadWorkspace, submitWorkspace, workspacePath,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
+import { loadAlerts } from './research/alerts/api';
+import { loadQuality } from './research/quality/api';
+import { loadDaily, loadWatchlist } from './research/boards/api';
 import { BrandIcon } from './shared/brand-icon';
 import type { BrandIconName } from './shared/brand-icon';
 import { SearchField, SearchIcon } from './shared/search-field';
@@ -66,6 +69,8 @@ type NavigationItem = [label: string, path: string, icon: BrandIconName, detail?
 const navigationGroups: { title: string; items: NavigationItem[] }[] = [
   { title: '研究中心', items: [
     ['市场总览', '/', 'overview'],
+    ['自选看板', '/watchlist', 'watchlist'],
+    ['每日摘要', '/daily', 'daily'],
     ['标的筛选', '/screener', 'search'],
     ['财报与预期', '/earnings', 'calendar'],
     ['情报中心', '/intelligence', 'intelligence'],
@@ -82,17 +87,21 @@ const navigationGroups: { title: string; items: NavigationItem[] }[] = [
     ['个人持仓', '/portfolio', 'portfolio'],
     ['预测与回测', '/lab', 'lab'],
     ['AI 研究工作台', workspacePath, 'workspace'],
+    ['提醒中心', '/alerts', 'alerts'],
     ['自动研究任务', '/agents', 'agents'],
     ['研究历史', '/history', 'history'],
   ] },
   { title: '系统', items: [
     ['数据源管理', '/sources', 'sources'],
+    ['数据质量', '/quality', 'quality'],
     ['系统设置', '/settings', 'settings'],
   ] },
 ];
 const navigationItems = navigationGroups.flatMap(({ items }) => items);
 const compactNavigation = '(max-width: 1040px)';
 const navigationKeywords: Record<string, string> = {
+  '/daily': '每日研究摘要 隔夜 daily digest', '/watchlist': '自选股 关注 watchlist',
+  '/alerts': '预警 条件 alerts', '/quality': '覆盖 延迟 缺失 quality',
   '/': '首页 overview dashboard', '/screener': '选股 量比 相对强弱 走势对比 compare screener', '/intelligence': '新闻 news', '/radar': '信号 signal',
   '/earnings': '财报日历 预期差 每股收益 earnings consensus EPS',
   '/thesis': '论点 thesis', [stocksPath]: '股票 stock equity', [cryptoPath]: '币 crypto BTC',
@@ -117,7 +126,7 @@ function NavigationLinks({ onSelect }: { onSelect?: (event: MouseEvent<HTMLAncho
   return <nav className="terminal-index-nav" aria-label="终端导航">
     {navigationGroups.map(({ title, items }) => <section className="terminal-nav-group" key={title}>
       <h2>{title}</h2>{items.map(([label, path, icon]) => <NavLink to={path} end={path === '/'} key={path} onClick={onSelect}>
-        <BrandIcon name={icon} className="terminal-nav-icon" size={20} /><span>{label}</span>
+        <BrandIcon name={icon} className="terminal-nav-icon" /><span>{label}</span>
       </NavLink>)}
     </section>)}
   </nav>;
@@ -150,7 +159,7 @@ function TerminalMobileNavigation() {
   return <>
     <button className="button-quiet terminal-drawer-trigger" type="button" ref={trigger} aria-label="打开终端导航"
       aria-haspopup="dialog" aria-controls="terminal-navigation-drawer" onClick={openDrawer}>
-      <BrandIcon name="menu" size={22} />
+      <BrandIcon name="menu" />
     </button>
     <dialog className="ui-dialog terminal-drawer" id="terminal-navigation-drawer" data-placement="start"
       aria-labelledby="terminal-navigation-title" ref={drawer}
@@ -406,8 +415,8 @@ function TerminalLayout({ children }: PropsWithChildren) {
           <div className="terminal-brand">
             <TerminalMobileNavigation />
             <Link className="wordmark" to="/" aria-label="richman 首页">
-              <img className="wordmark-mark" src={`${import.meta.env.BASE_URL}brand/richman-mark-v2.webp`} alt="" width={30} height={30} />
-              <span>richman<span className="wordmark-dot" aria-hidden="true">.</span></span>
+              <img className="wordmark-mark" src={`${import.meta.env.BASE_URL}brand/richman-mark.png`} alt="" width={24} height={24} />
+              <span>richman</span>
             </Link>
             <span className="terminal-subtitle">金融研究终端</span>
           </div>
@@ -453,6 +462,10 @@ const router = createBrowserRouter([
     children: [
       { index: true, loader: loadResearchOverview, shouldRevalidate: shouldRevalidateReport, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await reportPages()).OverviewPage }) },
+      { path: '/watchlist', loader: loadWatchlist, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/WatchlistPage')).WatchlistPage }) },
+      { path: '/daily', loader: loadDaily, errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/DailyPage')).DailyPage }) },
       { path: '/screener', loader: loadScreener, errorElement: <ResearchRouteError />,
         shouldRevalidate: revalidateFor('reportId'),
         lazy: async () => ({ Component: (await import('./research/ScreenerPage')).ScreenerPage }) },
@@ -471,14 +484,20 @@ const router = createBrowserRouter([
       { path: '/lab', loader: loadLab, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).LabPage }) },
       { path: '/lab/predictions/:predictionId', loader: loadPrediction, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await personalPages()).PredictionPage }) },
+      { path: '/workspace/history', loader: loadAnswers, errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/AnswerHistory')).AnswerHistoryPage }) },
       { path: `${workspacePath}/:answerId?`, loader: loadWorkspace, action: submitWorkspace,
         errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).WorkspacePage }) },
+      { path: '/alerts', loader: loadAlerts, shouldRevalidate: revalidateFor('cursor'), errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/AlertsPage')).AlertsPage }) },
       { path: '/agents', loader: loadMonitors, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).AgentsPage }) },
       { path: '/history', loader: loadHistory, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).HistoryPage }) },
       { path: '/history/:reportId', loader: loadReport, shouldRevalidate: shouldRevalidateReport, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await reportPages()).ReportPage }) },
       { path: '/history/evidence/:id', loader: loadEvidence,
         errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).EvidencePage }) },
+      { path: '/quality', loader: loadQuality, shouldRevalidate: revalidateFor('days'), errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/QualityPage')).QualityPage }) },
       { path: '/sources', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SourcesPage }) },
       { path: '/settings', loader: loadInstrumentSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SettingsPage }) },
       ...[stocksPath, cryptoPath].map((path) => ({

@@ -16,7 +16,7 @@ function openFallbackPicker(event: MouseEvent<HTMLInputElement>) {
 
 export function DateInput({ className, onClick, ...props }: Omit<ComponentProps<'input'>, 'type' | 'children'>) {
   return <span className="ui-date-field">
-    <BrandIcon name="calendar" className="ui-date-icon" size={18} />
+    <BrandIcon name="calendar" className="ui-date-icon" />
     <input {...props} type="date" className={className ? `field-control ${className}` : 'field-control'} onClick={(event) => {
       onClick?.(event);
       openFallbackPicker(event);

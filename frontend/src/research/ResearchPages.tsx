@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
@@ -6,25 +6,25 @@ import { canTrackMarket, marketDetailPath } from '../prediction-markets/contract
 import type { MarketDetail } from '../prediction-markets/contract';
 import { DateInput } from '../shared/date-field';
 import { UtcTime, safeSourceUrl } from '../shared/display';
-import { PageArt, PageHero } from '../shared/page-art';
-import { SearchField } from '../shared/search-field';
+import { PageHeading } from '../shared/page-heading';
+import { WatchlistPanel } from './WatchlistPanel';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
-import type { Instrument, SourceMeta } from '../stocks/contract';
-import { instrumentMatch } from '../stocks/instrumentSearch';
+import type { Instrument } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
 import { readResearch, readTasks, writeResearch } from './api';
+import { AnswerList } from './AnswerHistory';
 import type {
   CalendarSubscription, CounterEvidenceDecision, CredentialProvider, Evidence, FinancialEvent, Hypothesis, MacroSeries,
   ModelDiagnostic, Monitor, MonitorDraft, Period,
-  Report, Settings, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
+  Report, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
-import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel } from './macroSources';
+import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel, macroUnit } from './macroSources';
 import { citedInstruments, claimPath, correlationDraft, dispositionLabel, eventDraftPath, reportPath, thesisPath } from './researchActions';
 import type { EvidenceLinkFor } from './ui';
 import {
   ArchiveForm, ArchivePager, ArchivedClaim, CalendarList, Claims, CounterEvidenceActions, DataTable, EventList, EvidenceLinks,
-  EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel, NewResearchNotice, PageHeading, Panel, SourcesTable,
+  EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel, NewResearchNotice, Panel, SourcesTable,
   ThesisReviewDetails, archiveClearPath, formatNumber, modelDiagnosticLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel,
   useResearchAction,
 } from './ui';
@@ -54,7 +54,7 @@ export function IntelligencePage() {
   const [query] = useSearchParams();
   const filtered = [...query].some(([name, value]) => name !== 'limit' && name !== 'cursor' && Boolean(value));
   const countLabel = `本页 ${events.length} 条`;
-  return <><PageHero theme="intelligence" title="情报中心" description="按标的、信息性质或研究任务筛选事件，打开原始来源核对。" />
+  return <><PageHeading title="情报中心" description="按标的、信息性质或研究任务筛选事件，打开原始来源核对。" />
     <div className="research-stack">
       <Panel title="筛选情报">
         <ArchiveForm instruments={instruments} theses={theses} monitors={monitors} eventFilters />
@@ -63,7 +63,6 @@ export function IntelligencePage() {
         <span className="research-tag" data-tone="quiet">{countLabel}</span>}>
         {events.length ? <div className="research-feed"><EventList events={events} detailed thesisActions /></div> :
           <StatePanel layout="compact" title={filtered ? '暂无匹配情报' : '暂无已归档情报'}
-            illustration={<PageArt theme="intelligence" kind="empty" />}
             description={filtered ? '可以缩短关键词或清除筛选，再查看归档事件。' : '研究任务采集到相关事件后，会收录在这里。'}
             actions={filtered && <Link className="secondary-button" to={archiveClearPath(query)}>清除筛选</Link>} />}
         <ArchivePager previousCursor={previousCursor} nextCursor={nextCursor} countLabel={countLabel} resultsHeading="archive-events-heading" />
@@ -211,9 +210,9 @@ export function ThesisPage() {
   const eventPath = eventDraft?.reportId ? `${reportPath(eventDraft.reportId)}#event-${eventDraft.event.id}` : '/intelligence';
   const cancelTo = counterDraft && selected ? thesisPath(selected.id) : eventDraft ? eventPath : undefined;
   const title = counterDraft ? `反证处置草稿 · ${counterDraft.label}` : eventDraft ? '情报入题草稿' : selected?.title ?? '新建主题';
-  return <><PageHero theme="thesis" title="投资主题" description="记录投资假设和失效条件，持续核对支持与反对证据。">
+  return <><PageHeading title="投资主题" description="记录投资假设和失效条件，持续核对支持与反对证据。">
     <Link className="research-primary" to="/thesis?new=1">新建主题</Link>
-  </PageHero>
+  </PageHeading>
     <div className="research-grid research-grid-sidebar">
       <Panel title={eventDraft ? '选择加入的主题' : '跟踪列表'}
         action={<span className="research-tag" data-tone="quiet">{theses.length} 个主题</span>}>
@@ -246,7 +245,6 @@ export function ThesisPage() {
           <Link className="text-link" to={`/intelligence?thesis=${encodeURIComponent(selected.id)}`}>打开主题情报</Link>
         </Panel>}
         {!selected && !isNew && !eventDraft && <StatePanel layout="panel" title="选择主题或建立新研究"
-          illustration={<PageArt theme="thesis" kind="empty" />}
           description="先写下要验证的判断，或从情报中心选择一条事件加入主题。"
           actions={<Link className="secondary-button" to="/intelligence">前往情报中心</Link>} />}
         {!!selected?.counterEvidenceDecisions?.length && <CounterEvidenceHistory thesis={selected} />}
@@ -394,6 +392,7 @@ export function AgentsPage() {
     setVersion((counter) => counter + 1);
   }
   return <><PageHeading title="自动研究任务" description="配置跟踪条件，查看执行记录和关联报告。">
+    <Link className="research-ghost-link" to="/alerts">提醒中心</Link>
     <span className="research-tag" data-tone={settings.automatic ? undefined : 'quiet'}>
       后台调度{settings.automatic ? '运行中' : '已暂停 · 仍可手动运行'}
     </span>
@@ -490,12 +489,12 @@ export function MacroPage() {
   const observations = new Map(source.macro.map((series) => [series.id, series]));
   const seriesIds = new Set([...Object.keys(macroSeries).filter((id) => getMacroSource(source.statuses, id)), ...observations.keys()]);
 
-  return <><PageHero theme="macro" title="宏观经济" description="查看最新指标与官方发布日程，并还原指定日期可知的历史版本。" />
+  return <><PageHeading title="宏观经济" />
     <div className="research-stack">
       <Panel title="最新宏观观测" action={seriesIds.size > 0 && <Link className="text-link" to="/sources">来源设置</Link>}>
-        {seriesIds.size > 0 && configured === false && <Notice>尚未启用宏观数据源。可在来源设置中查看当前配置。</Notice>}
-        {seriesIds.size > 0 && invalidConfig && <Notice tone="warning">最近一次研究发现宏观数据源的凭据缺失或无效。</Notice>}
-        {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测" numericColumns={[2]}>
+        {seriesIds.size > 0 && (invalidConfig ? <Notice tone="warning">最近一次研究发现宏观数据源的凭据缺失或无效。</Notice> :
+          configured === false && <p className="research-note">尚未启用宏观数据源</p>)}
+        {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测" stickyFirst numericColumns={[2]}>
           {[...seriesIds].map((id) => {
             const series = observations.get(id);
             const status = getMacroSource(source.statuses, id)?.status;
@@ -505,7 +504,7 @@ export function MacroPage() {
             return <tr key={id}>
               <th scope="row">{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{label}</a> : label}</th>
               <td>{status ? <span className="research-tag" data-state={status}>{macroStatusLabel[status]}</span> : '—'}</td>
-              <td className="table-number">{formatNumber(last?.value)}{last && series?.unit === 'Percent' ? ' %' : ''}</td>
+              <td className="table-number">{formatNumber(last?.value)}{last && macroUnit(series?.unit)}</td>
               <td>{last?.date ? <time dateTime={last.date}>{last.date}</time> : '—'}</td>
               <td>{last?.vintageDate ? <time dateTime={last.vintageDate}>{last.vintageDate}</time> : '—'}</td>
             </tr>;
@@ -514,7 +513,6 @@ export function MacroPage() {
           description="更新凭据后，重新运行研究即可检查采集状态。"
           actions={<Link className="secondary-button" to="/settings">管理凭据</Link>} /> :
           <StatePanel layout="compact" title={configured === false ? '尚未启用宏观数据源' : '暂无已归档的宏观观测'}
-            illustration={<PageArt theme="macro" kind="empty" />}
             description={configured === null ? '当前来源配置暂不可读取。' : configured ? '生成首轮研究后可查看宏观观测。' : '接入来源后，可查看指标读数、观测日期和查询版本。'}
             actions={<Link className="secondary-button" to="/sources">来源设置</Link>} />}
       </Panel>
@@ -534,8 +532,10 @@ export function MacroPage() {
           <div className="research-fields">
             <label className="research-field"><span>宏观序列</span><select name="series">{Object.entries(macroSeries).map(([value, label]) =>
               <option value={value} key={value}>{label}</option>)}</select></label>
-            <label className="research-field"><span>截至日期</span><DateInput name="asOf" max={new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)} required /></label>
+            <label className="research-field"><span>截至日期</span><DateInput name="asOf" max={source.latestVintageDate} required
+              aria-describedby="macro-vintage-limit" /></label>
           </div>
+          <p id="macro-vintage-limit" className="research-muted">按芝加哥时间计算，最晚可查 {source.latestVintageDate}。</p>
           <button className="research-primary" type="submit" aria-busy={task.busy} disabled={task.busy}>
             {task.busy ? '正在查询…' : task.problem ? '重试查询' : '查询历史版本'}</button>
         </form><Feedback {...task} />
@@ -543,7 +543,7 @@ export function MacroPage() {
           {vintage && <div className="research-subsection"><h3>{vintage.title} · 截至 {vintageDate} 可用的观测</h3>
             {vintage.observations.length ? <DataTable labels={['观测日期', '数值', '查询版本']} caption="宏观历史版本" numericColumns={[1]}>
               {vintage.observations.slice(-12).reverse().map((row) => <tr key={row.date}><th scope="row"><time dateTime={row.date}>{row.date}</time></th>
-                <td className="table-number">{formatNumber(row.value)}</td><td><time dateTime={row.vintageDate}>{row.vintageDate}</time></td></tr>)}
+                <td className="table-number">{formatNumber(row.value)}{macroUnit(vintage.unit)}</td><td><time dateTime={row.vintageDate}>{row.vintageDate}</time></td></tr>)}
             </DataTable> : <StatePanel layout="compact" title="此次查询未返回观测" description="可选择其他指标或截至日期。" />}
           </div>}
         </Panel>
@@ -553,7 +553,8 @@ export function MacroPage() {
 }
 
 export function WorkspacePage() {
-  const result = useLoaderData<typeof loadWorkspace>();
+  const { result, recent } = useLoaderData<typeof loadWorkspace>();
+  const { state } = useLocation();
   const feedback = useActionData<typeof submitWorkspace>();
   const busy = useNavigation().formMethod === 'POST';
   const [query] = useSearchParams();
@@ -562,20 +563,22 @@ export function WorkspacePage() {
   useEffect(() => { if (!result) setQuestion(draft); }, [draft, result]);
   const input = useRef<HTMLTextAreaElement>(null);
   const canSubmit = !busy && question.trim().length > 0;
-  return <><PageHero theme="workspace" title="AI 研究工作台" description={draft
+  return <><PageHeading title="AI 研究工作台" description={draft
     ? '已带入对比标的。工作台按提交时可用的日线计算，日期可能与对比图不同。'
-    : '用本地行情与归档材料回答问题，逐条打开引用核对。'} />
+    : '检索本地行情、财报与归档证据'}>
+    <Link className="research-ghost-link" to={{ pathname: '/workspace/history', search: state?.answerSearch ?? '' }}>AI 研究历史</Link>
+  </PageHeading>
     <div className="research-stack">
       <div className="research-grid research-grid-wide">
-        <Panel title="向本地研究资料提问"><Form className="research-form workspace-composer" method="post">
-          <label className="research-field"><span>研究问题</span><textarea ref={input} name="question" rows={4} required maxLength={240}
+        <Panel title="研究问题"><Form className="research-form workspace-composer" method="post">
+          <label className="research-field"><span className="sr-only">研究问题</span><textarea ref={input} name="question" rows={4} required maxLength={240}
             value={question} onChange={(event) => setQuestion(event.currentTarget.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.nativeEvent.isComposing) return;
               event.preventDefault();
               if (canSubmit) event.currentTarget.form?.requestSubmit();
             }}
-            aria-describedby="workspace-date-help workspace-question-limit" placeholder="输入要研究的标的、事件或时间范围…" /></label>
+            aria-describedby="workspace-date-help workspace-question-limit" placeholder="输入标的、事件或时间范围" /></label>
           <div className="workspace-composer-actions">
             <span id="workspace-question-limit" className="research-muted" data-limit={question.length === 240}>已输入 {question.length} / 240</span>
             <button className="research-primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" aria-busy={busy} disabled={!canSubmit}>
@@ -586,20 +589,22 @@ export function WorkspacePage() {
             {workspaceTemplates.map(({ label, prompt }) => <button key={label} className="button-quiet" type="button" disabled={busy} onClick={() => {
               setQuestion(prompt);
               input.current?.focus();
-            }}>{label}<span aria-hidden="true">↖</span></button>)}
+            }}>{label}</button>)}
           </div>
         </Form><Feedback problem={feedback?.problem} /></Panel>
         <Panel title="指定研究时间">
-          <div id="workspace-date-help">
-            <p className="research-note">查询某天已知的信息：在问题中写「截至 <code>YYYY-MM-DD</code>」。</p>
-            <p className="research-muted">查询指定会计期间：写「会计期末 <code>YYYY-MM-DD</code>」或「会计期间 <code>YYYY-MM-DD</code> 至 <code>YYYY-MM-DD</code>」。</p>
-          </div>
+          <dl className="workspace-date-syntax" id="workspace-date-help">
+            <div><dt>查询某天已知的信息</dt><dd>截至 <code>YYYY-MM-DD</code></dd></div>
+            <div><dt>查询指定会计期间</dt><dd>会计期末 <code>YYYY-MM-DD</code></dd>
+              <dd>会计期间 <code>YYYY-MM-DD</code> 至 <code>YYYY-MM-DD</code></dd></div>
+          </dl>
         </Panel>
       </div>
       {result ? <WorkspaceAnswer key={result.id} result={result} /> : busy ?
-        <LoadingSkeleton variant="detail" label="正在检索本地研究资料…" /> : !feedback?.problem &&
-        <StatePanel title="等待研究问题" description="输入问题或选择上方示例，研究结果和证据将在这里显示。"
-          illustration={<PageArt theme="workspace" kind="empty" />} />}
+        <LoadingSkeleton variant="detail" label="正在检索本地研究资料…" /> :
+        <Panel title="最近问答" action={<Link className="text-link" to="/workspace/history">查看全部问答</Link>}>
+          <AnswerList items={recent} />
+        </Panel>}
     </div>
   </>;
 }
@@ -730,6 +735,7 @@ export function SourcesPage() {
   const configured = settings.configured.includes(fredProvider);
   const otherSources = settings.configured.filter((name) => name !== fredProvider);
   return <><PageHeading title="数据源管理" description="核对供应商配置、最近采集状态与数据截止时间。来源优先级由部署配置决定。">
+    <Link className="research-ghost-link" to="/quality">查看数据质量</Link>
     <Link className="research-ghost-link" to="/settings">管理 API 凭据</Link>
   </PageHeading>
     <div className="research-grid research-grid-sidebar">
@@ -754,42 +760,6 @@ export function SourcesPage() {
       </div>
     </div>
   </>;
-}
-
-function WatchlistPanel({ settings, instruments }: { settings: Settings; instruments: Instrument[] }) {
-  const [query, setQuery] = useState('');
-  const searchId = useId();
-  const [checked, setChecked] = useState<{ id: string; source?: string } | null>(null);
-  const task = useResearchAction();
-  const search = query.trim();
-  const matches = search ? instruments.filter((item) => instrumentMatch(item, search)) : [];
-  return <Panel title="关注标的" action={<span className="research-tag" data-tone="quiet">{settings.instruments.length} 项</span>}>
-    {settings.instruments.length > 0 ? <ul className="research-list research-chip-list" aria-label="当前关注">
-      {settings.instruments.map((id) => <li key={id}><span className="research-tag" data-tone="quiet">{id}</span></li>)}
-    </ul> : <p className="research-note">暂无关注标的。</p>}
-    {settings.unknownInstruments.length > 0 && <Notice tone="error" announce="assertive">
-      关注列表中的标的 {settings.unknownInstruments.join('、')} 未注册。
-    </Notice>}
-    <div className="research-field"><label htmlFor={searchId}>搜索标的</label>
-      <SearchField id={searchId} value={query} onValueChange={setQuery} maxLength={120} placeholder="代码、名称或标的 ID" />
-    </div>
-    {search && (matches.length ? <DataTable caption="匹配的标的" labels={['标的', '交易所', '币种', '关注']}>
-      {matches.map((item) => <tr key={item.id}>
-        <th scope="row">{item.symbol} · {item.name}</th><td>{item.mic ?? '加密现货'}</td><td>{item.currency}</td>
-        <td>{settings.instruments.includes(item.id) ? '已关注' : <button className="research-primary" type="button"
-          aria-label={`${task.busy && checked?.id === item.id ? '正在验证' : '验证并添加'} ${item.symbol}`}
-          aria-busy={task.busy && checked?.id === item.id} disabled={task.busy} onClick={() => void task.execute(async () => {
-            setChecked({ id: item.id });
-            const source = await writeResearch<SourceMeta>('/settings/watchlist', { instrumentId: item.id });
-            await task.refresh();
-            setChecked({ id: item.id, source: sourceLabel[source.source] ?? source.source });
-          })}>{task.busy && checked?.id === item.id ? '正在验证…' : '验证并添加'}</button>}</td>
-      </tr>)}
-    </DataTable> : <StatePanel layout="compact" title="未找到已注册标的" announce="polite" />)}
-    {task.busy ? <Notice announce="polite">正在验证行情来源…</Notice> :
-      <Feedback message={checked?.source ? `已关注 ${checked.id}，行情来源为${checked.source}。` : undefined}
-        problem={task.problem && checked ? `${checked.id} ${task.problem}` : undefined} />}
-  </Panel>;
 }
 
 const credentialProviderLabel: Record<CredentialProvider, string> = {

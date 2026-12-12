@@ -28,6 +28,7 @@ export interface OutcomeQuote {
   impliedProbability?: number | null;
   spread?: number | null;
   asOf?: string | null;
+  bookAt?: string | null;
   tradeAt?: string | null;
   reason?: QuoteReason | null;
 }

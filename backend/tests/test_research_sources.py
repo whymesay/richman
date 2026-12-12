@@ -126,20 +126,27 @@ class ResearchSourcesTest(TestCase):
             self.assertEqual(set(query), {"id", "vintage_date", "coed"})
             self.assertEqual(query["vintage_date"], query["coed"])
             vintage = "20240301" if query["id"] == "DTWEXBGS" else query["vintage_date"].replace("-", "")
+            values = {"DGS2": "2024-02-27,4.60\n2024-02-28,4.63\n", "T10Y2Y": "2024-02-27,-0.43\n2024-02-28,-0.39\n"}
             return httpx.Response(200, text=(
                 f"observation_date,{query['id']}_{vintage}\n"
-                "2024-01-01,299.2\n2024-02-01,301.2\n2024-02-02,\n2024-02-03,NaN\n2024-03-01,999\n"
+                + values.get(query["id"], "2024-01-01,299.2\n2024-02-01,301.2\n2024-02-02,\n2024-02-03,NaN\n2024-03-01,999\n")
             ))
 
         self.upstream = upstream
         sources = self.sources(RICHMAN_DATA_MODE="live", RICHMAN_MACRO_VENDORS="fred")
         batch = sources.collect(NOW)
-        self.assertEqual([series.id for series in batch.macro], ["CPIAUCSL", "UNRATE", "DGS10"])
+        self.assertEqual([series.id for series in batch.macro], ["CPIAUCSL", "UNRATE", "DGS10", "DGS2", "T10Y2Y"])
         self.assertEqual([(row.date, row.value, row.vintageDate) for row in batch.macro[0].observations], [
             (date(2024, 1, 1), 299.2, date(2024, 2, 28)),
             (date(2024, 2, 1), 301.2, date(2024, 2, 28)),
         ])
         self.assertEqual(batch.macro_status("DTWEXBGS").status, "unavailable")
+        marks, evidence = macro_marks(batch, NOW)
+        self.assertEqual([(mark.id, mark.value, mark.unit, mark.moveUnit) for mark in marks[-2:]], [
+            ("DGS2", 4.63, "%", "pp"), ("T10Y2Y", -0.39, "个百分点", "pp"),
+        ])
+        self.assertAlmostEqual(marks[-1].move, 0.04)
+        self.assertEqual(evidence[-1].url, "https://fred.stlouisfed.org/series/T10Y2Y")
         self.assertEqual([(row.title, row.date, row.scheduledAt) for row in batch.calendar], [
             ("Employment Situation", date(2024, 3, 8), None),
             ("Consumer Price Index", date(2024, 3, 12), None),
@@ -170,7 +177,7 @@ class ResearchSourcesTest(TestCase):
                     raise httpx.ReadTimeout(f"Timeout for {request.url}", request=request)
                 case "DGS10":
                     return httpx.Response(429, text=FRED_KEY)
-                case "DTWEXBGS":
+                case "DTWEXBGS" | "DGS2" | "T10Y2Y":
                     return httpx.Response(200, json={"observations": []})
                 case "CPIAUCSL":
                     return httpx.Response(200, json={"observations": [
@@ -188,10 +195,10 @@ class ResearchSourcesTest(TestCase):
         self.assertTrue(all(release.scheduledAt is None for release in batch.calendar))
         self.assertEqual({row.source: row.status for row in batch.statuses}, {
             "fred:CPIAUCSL": "fresh", "fred:UNRATE": "unavailable", "fred:DGS10": "unavailable",
-            "fred:DTWEXBGS": "empty", "fred:release-dates": "fresh",
+            "fred:DTWEXBGS": "empty", "fred:DGS2": "empty", "fred:T10Y2Y": "empty", "fred:release-dates": "fresh",
         })
         self.assertNotIn(FRED_KEY, batch.model_dump_json())
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.requests), 7)
 
     def test_sec_uses_acceptance_time_and_shares_requests_for_cik_aliases(self):
         def upstream(request):
@@ -337,7 +344,7 @@ class ResearchSourcesTest(TestCase):
                 {"url": f"https://rss.example/{i}", "name": f"Feed {i}", "nature": "report"} for i in range(8)
             ]),
         ).collect(NOW)
-        self.assertEqual(len(self.requests), 17)
+        self.assertEqual(len(self.requests), 19)
         self.assertTrue(large.closed)
         self.assertEqual(large.count, 5)
         statuses = {row.source: row.status for row in batch.statuses}
@@ -405,7 +412,7 @@ class ResearchSourcesTest(TestCase):
                 return httpx.Response(403, text=GDELT_KEY)
             if query["series_id"] == "UNRATE":
                 return gdelt([{"date": "2024-01-01", "value": 4.1, "vintage": "2024-02-02"}], series_id="UNRATE")
-            return gdelt([], series_id="DGS10")
+            return gdelt([], series_id=query["series_id"])
 
         self.upstream = upstream
         batch = self.sources(
@@ -416,7 +423,9 @@ class ResearchSourcesTest(TestCase):
                           for request in self.requests], [
             ("api.stlouisfed.org", "CPIAUCSL"), ("api.stlouisfed.org", "UNRATE"), ("gdeltcloud.com", "UNRATE"),
             ("api.stlouisfed.org", "DGS10"), ("gdeltcloud.com", "DGS10"),
-            ("api.stlouisfed.org", "DTWEXBGS"), ("gdeltcloud.com", "DTWEXBGS"), ("api.stlouisfed.org", "/fred/releases/dates"),
+            ("api.stlouisfed.org", "DTWEXBGS"), ("gdeltcloud.com", "DTWEXBGS"),
+            ("api.stlouisfed.org", "DGS2"), ("gdeltcloud.com", "DGS2"),
+            ("api.stlouisfed.org", "T10Y2Y"), ("gdeltcloud.com", "T10Y2Y"), ("api.stlouisfed.org", "/fred/releases/dates"),
             ("gdeltcloud.com", "320193"), ("data.sec.gov", "/submissions/CIK0000320193.json"), ("gdeltcloud.com", "723125"),
         ])
         marks, evidence = macro_marks(batch, NOW)

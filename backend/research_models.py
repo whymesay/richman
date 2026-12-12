@@ -496,3 +496,22 @@ class WorkspaceResult(BaseModel):
     tools: list[ToolFinding] = Field(default_factory=list)
     plan: WorkspacePlan | None = None
     limitations: list[str]
+
+
+class AnswerSummary(BaseModel):
+    id: str
+    question: str
+    headline: str
+    createdAt: UtcDatetime
+    method: Literal["rules", "local_model"]
+    evidenceCount: int
+    favorite: bool
+
+
+class AnswerPage(BaseModel):
+    items: list[AnswerSummary]
+    hasMore: bool
+
+
+class AnswerFavorite(Input):
+    favorite: bool

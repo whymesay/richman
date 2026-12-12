@@ -1,0 +1,61 @@
+import { expect, test } from '@playwright/test';
+
+test('filters a watchlist, opens linked events and pre-fills the alert editor', async ({ page }) => {
+  await page.goto('/watchlist');
+  const main = page.getByRole('main');
+  const card = main.getByRole('article', { name: 'MU', exact: true });
+  await expect(card.getByRole('link', { name: 'MU', exact: true })).toHaveAttribute('href', '/stocks/XNAS%3AMU');
+  await expect(card).toContainText('20 日量比');
+  await expect(card).toContainText('RSI 14');
+  await expect(card.locator('polyline')).toHaveCount(1);
+  await main.getByRole('searchbox', { name: '筛选自选标的' }).fill('XNAS:MU');
+  await expect(main.getByRole('article')).toHaveCount(1);
+  await expect(page).toHaveURL(/q=XNAS%3AMU/);
+  await page.reload();
+  const event = card.locator('a[href^="/intelligence?"]');
+  const title = await event.innerText();
+  await event.click();
+  await expect(page).toHaveURL(/instrument=XNAS%3AMU#event-/);
+  await expect(main.getByRole('heading', { name: title, exact: true }).first()).toBeVisible();
+  await page.goBack();
+  await card.getByRole('link', { name: '设置提醒' }).click();
+  await expect(page.getByLabel('提醒标的')).toHaveValue('XNAS:MU');
+  await page.goBack();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(card).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('adds and removes a custom watch without changing the default list', async ({ page }) => {
+  await page.goto('/watchlist');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: '添加关注' }).click();
+  await main.getByRole('searchbox', { name: '搜索标的' }).fill('XNAS:AMD');
+  await main.getByRole('button', { name: '验证并添加 AMD' }).click();
+  const card = main.getByRole('article', { name: 'AMD', exact: true });
+  await expect(card).toBeVisible();
+  await page.reload();
+  await card.getByRole('button', { name: '移除关注 AMD' }).click();
+  await card.getByRole('button', { name: '确认移除' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(main.getByRole('article', { name: 'MU', exact: true })).toBeVisible();
+});
+
+test('shows the daily digest on mobile and follows its report-specific evidence', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/daily');
+  const main = page.getByRole('main');
+  for (const name of ['每日研究摘要', '隔夜变化', '隔夜事件', '持仓风险', '今日财报', '待验证判断', '下一步核对']) {
+    await expect(main.getByRole('heading', { name, exact: true })).toBeVisible();
+  }
+  const report = await main.getByRole('link', { name: /原报告/ }).getAttribute('href');
+  const table = main.getByRole('table', { name: '最近归档的隔夜变化' });
+  const row = table.getByRole('row').filter({ hasText: 'QQQ' });
+  await expect(row).toContainText('开盘缺口');
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await row.getByRole('link', { name: /证据 1/ }).click();
+  await expect(main.getByRole('link', { name: '查看原报告' })).toHaveAttribute('href', report!);
+  await page.goBack();
+  await main.getByRole('link', { name: '查看财报日历' }).click();
+  await expect(page).toHaveURL(/\/earnings\?start=(\d{4}-\d{2}-\d{2})&end=\1$/);
+});

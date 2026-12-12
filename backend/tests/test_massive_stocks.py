@@ -323,6 +323,37 @@ class MassiveStocksTest(TestCase):
         self.assertEqual(expired.news, [])
         self.assertEqual(expired.news_meta.status, "unavailable")
 
+    def test_empty_bar_refresh_preserves_history_until_retry(self) -> None:
+        initial = self.provider.snapshot(AAPL)
+        self.now = datetime(2026, 11, 27, 18, 21, tzinfo=UTC)
+        self.respond = lambda url, fields: reply([]) if "/aggs/" in url else self.upstream(url, fields)
+        stale = self.provider.snapshot(AAPL)
+        self.assertEqual(stale.bars, initial.bars)
+        self.assertEqual(stale.provider_indicators, initial.provider_indicators)
+        self.assertEqual(stale.market_meta, initial.market_meta.model_copy(update={"status": "stale"}))
+        self.assertEqual(stale.news_meta.status, "fresh")
+        self.assertEqual(self.make_provider().snapshot(AAPL), stale)
+        calls = len(self.calls)
+        self.respond = self.upstream
+        self.now += timedelta(seconds=59)
+        self.assertEqual(self.provider.snapshot(AAPL), stale)
+        self.assertEqual(len(self.calls), calls)
+        self.now += timedelta(seconds=1)
+        recovered = self.provider.snapshot(AAPL)
+        self.assertEqual(recovered.market_meta.status, "fresh")
+        self.assertEqual(recovered.bars[-1].sessionDate, date(2026, 11, 27))
+
+    def test_empty_first_page_retries_within_same_session(self) -> None:
+        self.respond = lambda url, fields: reply([aggregate(date(2026, 11, 27), 9999)])
+        empty = self.provider.snapshot(AAPL, include_news=False)
+        self.assertEqual((empty.bars, empty.market_meta.status), ([], "empty"))
+        self.respond = self.upstream
+        self.now += timedelta(seconds=59)
+        self.assertEqual(self.provider.snapshot(AAPL, include_news=False), empty)
+        self.assertEqual(len(self.calls), 1)
+        self.now += timedelta(seconds=1)
+        self.assertEqual(self.provider.snapshot(AAPL, include_news=False).market_meta.status, "fresh")
+
     def test_indicator_rate_limit_keeps_available_market_data(self) -> None:
         def upstream(url, fields):
             if "/sma/" in url and fields["window"] == 20:

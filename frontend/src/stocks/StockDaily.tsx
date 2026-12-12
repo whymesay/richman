@@ -2,14 +2,14 @@ import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useS
 import type { MouseEvent, ReactNode } from 'react';
 import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart, createSeriesMarkers } from 'lightweight-charts';
 import type { IChartApi, IPriceLine, ISeriesApi, ISeriesMarkersPluginApi, Time } from 'lightweight-charts';
-import { FixtureBadge, UtcTime } from '../shared/display';
+import { UtcTime } from '../shared/display';
 import { StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
 import type { LiveStatus } from '../shared/useLiveFeed';
 import { chartRanges } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
 import type { DailyBar, DailyIndicators, Instrument, LatestQuote, SourceMeta } from './contract';
-import { SourceNote, barTarget, formatChange, formatPrice, formatVolume, indicatorTarget, isDemoSource, metricLabels } from './display';
+import { SourceNote, barTarget, formatChange, formatPrice, formatVolume, indicatorTarget, metricLabels } from './display';
 
 const venues: Record<string, string> = { XNAS: 'Nasdaq', XNYS: 'NYSE' };
 const movingAverages = ['sma20', 'sma50'] as const;
@@ -88,8 +88,8 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
     const color = (token: string) => styles.getPropertyValue(`--${token}`).trim();
     const background = styles.backgroundColor;
     const rule = color('rule');
-    const rising = color('up');
-    const falling = color('down');
+    const rising = color('chart-up');
+    const falling = color('chart-down');
     const crosshairLine = { color: color('muted'), labelBackgroundColor: color('surface-soft'), style: LineStyle.Dashed };
     const chart = createChart(element, {
       autoSize: true,
@@ -100,7 +100,7 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
         attributionLogo: true,
       },
       localization: { locale: 'zh-CN', dateFormat: 'yyyy-MM-dd' },
-      grid: { vertLines: { color: color('border'), style: LineStyle.Dotted }, horzLines: { color: color('border') } },
+      grid: { vertLines: { visible: false }, horzLines: { color: color('border') } },
       rightPriceScale: { borderColor: rule },
       timeScale: { borderColor: rule, lockVisibleTimeRangeOnResize: true, rightOffset: chartEdgePadding },
       crosshair: { mode: CrosshairMode.Normal, vertLine: crosshairLine, horzLine: crosshairLine },
@@ -131,10 +131,8 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
       const volumeSeries = chart.addSeries(HistogramSeries, {
         color: color('stock-volume'), priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false,
       }, 1);
-      const volumeUp = color('stock-volume-up');
-      const volumeDown = color('stock-volume-down');
-      volumeSeries.setData(bars.map(({ sessionDate: time, volume, open, close }) => (
-        volume == null ? { time } : { time, value: volume, color: close < open ? volumeDown : volumeUp }
+      volumeSeries.setData(bars.map(({ sessionDate: time, volume }) => (
+        volume == null ? { time } : { time, value: volume }
       )));
       chart.panes()[0].setStretchFactor(3);
     }
@@ -219,11 +217,8 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
           }}><span aria-hidden="true">↺</span> 重置视图</button>
         </div>
       </div>
-      <div className="stock-chart-viewport">
-        <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} role="group" aria-label="日 K 交互图表"
-          aria-description={latestPrice === undefined ? undefined : `最新价 ${formatPrice(latestPrice)} ${quoteCurrency}`} />
-        <span key={view.range} className="stock-chart-scale-flash" aria-hidden="true" />
-      </div>
+      <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} role="group" aria-label="日 K 交互图表"
+        aria-description={latestPrice === undefined ? undefined : `最新价 ${formatPrice(latestPrice)} ${quoteCurrency}`} />
       <section id={barTarget} className="stock-daily-reading" data-preview={isPreview} tabIndex={-1} aria-labelledby="stock-reading-title">
         <div className="stock-reading-header">
           <h4 id="stock-reading-title"><time dateTime={reading.sessionDate}>{reading.sessionDate}</time> 日 K</h4>
@@ -357,18 +352,14 @@ function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
 
   return (
     <div className="stock-identity">
-      <span className="stock-avatar" data-asset={isCrypto ? 'crypto' : 'equity'} aria-hidden="true">{instrument.symbol.slice(0, 1)}</span>
-      <div>
-        <div className="heading-line">
-          <h2>{instrument.symbol}</h2>
-          {!isCrypto && instrument.name !== instrument.symbol && <span className="stock-name">{instrument.name}</span>}
-          {isDemoSource(marketMeta) && <FixtureBadge />}
-        </div>
-        <p className="stock-identity-meta">
-          {isCrypto ? <span>交易场所 {venue ?? '暂不可用'}</span> : venue && <span>{venue}</span>}{' '}
-          <span>{isCrypto && '报价币种 '}{[quoteCurrency, instrument.timezone].filter(Boolean).join(' · ')}</span>
-        </p>
+      <div className="heading-line">
+        <h2>{instrument.symbol}</h2>
+        {!isCrypto && instrument.name !== instrument.symbol && <span className="stock-name">{instrument.name}</span>}
       </div>
+      <p className="stock-identity-meta">
+        {isCrypto ? <span>交易场所 {venue ?? '暂不可用'}</span> : venue && <span>{venue}</span>}{' '}
+        <span>{isCrypto && '报价币种 '}{[quoteCurrency, instrument.timezone].filter(Boolean).join(' · ')}</span>
+      </p>
     </div>
   );
 }
@@ -396,13 +387,14 @@ function QuoteDetails({ quote, currency }: { quote: LatestQuote | null; currency
   );
 }
 
-export function StockQuote({ instrument, marketMeta, quoteCurrency, quote, liveStatus, reading, values, citationReturn, action }: {
+export function StockQuote({ instrument, marketMeta, quoteCurrency, quote, liveStatus, reading, previewing, values, citationReturn, action }: {
   instrument: Instrument;
   marketMeta: SourceMeta;
   quoteCurrency: string;
   quote: LatestQuote | null;
   liveStatus: LiveStatus | null;
   reading: DailyBar | undefined;
+  previewing: boolean;
   values: DailyIndicators | undefined;
   citationReturn: CitationReturn;
   action: ReactNode;
@@ -417,6 +409,9 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, quote, liveS
       </div>
       {reading && (
         <div className="stock-quote-metrics">
+          <p className="stock-reading-date" data-preview={previewing}>
+            {previewing ? '图表预览' : '交易日'} <time dateTime={reading.sessionDate}>{reading.sessionDate}</time>
+          </p>
           <dl className="stock-metrics" aria-label={`${reading.sessionDate} 指标`}>
             <div className="stock-close">
               <dt>收盘价</dt>
@@ -437,10 +432,7 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, quote, liveS
           <QuoteDetails quote={quote} currency={quoteCurrency} />
           {liveStatus && <p className="stock-quote-status" role="status" data-status={liveStatus}>{quoteStatuses[liveStatus]}</p>}
         </div>
-        <div className="stock-provenance">
-          <SourceNote meta={marketMeta} />
-          {reading && <p className="stock-reading-date">读数日期 <time dateTime={reading.sessionDate}>{reading.sessionDate}</time></p>}
-        </div>
+        <div className="stock-provenance"><SourceNote meta={marketMeta} /></div>
       </div>
     </section>
   );
@@ -500,7 +492,7 @@ export function StockDaily({ bars, chartBars, quote, indicators, instrument, mar
           )}
         </div>
         {first && (
-          <div className="segmented-control stock-range-options" data-range={view.range} role="group" aria-label="图表范围">
+          <div className="segmented-control stock-range-options" role="group" aria-label="图表范围">
             {chartRanges.map(({ value, label }) => (
               <button key={value} className="segmented-option" type="button"
                 aria-pressed={view.range === value} onClick={() => onSelectRange(value)}>{label}</button>

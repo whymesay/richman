@@ -3,6 +3,7 @@ import type { KeyboardEvent, PointerEvent } from 'react';
 import { Link, useLoaderData, useSearchParams } from 'react-router';
 import { BrandIcon } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
+import { PageHeading } from '../shared/page-heading';
 import { StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
@@ -10,7 +11,7 @@ import type { loadScreener } from './api';
 import type { Comparison } from './comparison';
 import { compareCloses, comparisonIds, comparisonLimit, comparisonProblem, periods } from './comparison';
 import { correlationPath, reportPath } from './researchActions';
-import { DataTable, EvidenceLinks, PageHeading, Panel, formatNumber, signed, sourceLabel } from './ui';
+import { DataTable, EvidenceLinks, Panel, formatNumber, signed, sourceLabel } from './ui';
 import './comparison.css';
 
 function chartScale(series: Comparison['series']) {

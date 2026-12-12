@@ -59,7 +59,10 @@ _QUARTER_FIRST = re.compile(
 )
 _YEAR_FIRST = re.compile(rf"\b(?:FY|fiscal(?: year)?)\s*([0-9]{{4}}|[0-9]{{2}})[ -]*({_QUARTER_TOKEN})\b", re.I)
 _MACRO_TERMS = (("CPIAUCSL", ("cpi", "通胀")), ("UNRATE", ("失业率", "就业")),
-                ("DGS10", ("十年期", "10 年期", "10年期")), ("DTWEXBGS", ("广义美元指数", "dtwexbgs")))
+                ("T10Y2Y", ("t10y2y", "10y-2y", "10年减2年", "10 年减 2 年",
+                           "10年期与2年期国债利差", "10 年期与 2 年期国债利差", "十年期与两年期国债利差")),
+                ("DGS10", ("dgs10", "十年期", "10 年期", "10年期")), ("DGS2", ("dgs2", "两年期", "2 年期", "2年期")),
+                ("DTWEXBGS", ("广义美元指数", "dtwexbgs")))
 
 
 def _count(match: re.Match[str] | None, default: int) -> int:

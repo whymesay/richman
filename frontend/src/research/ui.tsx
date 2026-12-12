@@ -39,6 +39,11 @@ const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, m
 const pairedReturnFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 6 });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const errorLabel: Record<string, string> = {
+  position_already_exists: '标的已有持仓，请刷新后选择加仓或编辑。',
+  portfolio_changed: '持仓已更新，请刷新后核对。',
+  position_oversold: '卖出数量不能超过持有数量。',
+  position_cost_missing: '请先补录原持仓单位成本。',
+  position_out_of_range: '数量或成本超出支持范围，请核对。',
   research_running: '已有研究正在运行，请稍后刷新。', report_not_found: '找不到这份研究报告。',
   invalid_credentials: '凭据无效，请检查填写的密钥。',
   calendar_subscription_duplicate: '已保存相同的日历订阅。',
@@ -87,15 +92,6 @@ export function modelDiagnosticLabel({ status, httpStatus }: ModelDiagnostic) {
 }
 export function LocalTime({ value }: { value: string | null }) {
   return value ? <time dateTime={value} title={new Date(value).toISOString()}>{dateFormat.format(new Date(value))}</time> : <span>—</span>;
-}
-
-export function PageHeading({ title, description, children }: { title: string; description?: string; children?: ReactNode }) {
-  return (
-    <header className="research-heading">
-      <div><h1 tabIndex={-1}>{title}</h1>{description && <p>{description}</p>}</div>
-      {children && <div className="research-actions">{children}</div>}
-    </header>
-  );
 }
 
 export function Panel({ title, action, headingId, children }: PropsWithChildren<{ title: string; action?: ReactNode; headingId?: string }>) {
@@ -271,7 +267,7 @@ export function Claims({ items, evidence, reportId, evidenceLink, section }: {
   return <ul className="research-claims">{items.map((item, claimIndex) => {
     const reference = reportId && section ? { reportId, section, claimIndex } : null;
     return <li key={claimIndex} id={section && claimAnchor(section, claimIndex)} tabIndex={section ? -1 : undefined}>
-      <ClaimContent item={item} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} />
+      <span className="research-claim-copy"><ClaimContent item={item} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></span>
       {reference && item.evidenceIds.length > 0 && <div className="research-actions research-claim-actions">
         <Link className="text-link" to={claimDraftPath('/agents', reference)}>建立监控</Link>
         {citedInstruments(evidence, item.evidenceIds).length > 0 &&

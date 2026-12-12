@@ -1,0 +1,16 @@
+.strategy-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-block: 8px;
+  padding-block: 16px;
+  border-block: 1px solid var(--border);
+}
+.strategy-result > .research-row-title { flex-wrap: wrap; }
+.strategy-result .strategy-readout { gap: 8px 24px; font-size: .8125rem; color: var(--secondary); }
+.strategy-readout :is(b, time) { color: var(--line, var(--ink)); font: 500 .875rem/1.5 var(--mono-font); }
+.strategy-plot { margin-inline-start: 64px; }
+.strategy-result .research-metrics dd { overflow-wrap: anywhere; }
+.strategy-result .research-details { margin: 0; }
+.strategy-result .research-details p { margin-block: 8px 0; }
+.strategy-result > .ui-notice { margin-block: 0; }

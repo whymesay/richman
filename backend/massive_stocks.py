@@ -178,9 +178,12 @@ class MassiveUsEquityProvider:
         except FEED_ERRORS:
             self._retry_after[key] = self._ticks() + REQUEST_WINDOW
             return cached
-        self._cache.replace(db, key, updated)
         if not current(updated):
             self._retry_after[key] = self._ticks() + REQUEST_WINDOW
+            # An empty aggregate page can be transient just after the close.
+            if kind == "bars" and not updated.rows and cached is not None and cached.rows:
+                return cached
+        self._cache.replace(db, key, updated)
         return updated
 
     def snapshot(self, instrument_id: str, *, include_bars: bool = True, include_news: bool = True) -> MarketData:
@@ -198,7 +201,8 @@ class MassiveUsEquityProvider:
                 if expected is not None:
                     market = self._refresh(
                         db, (instrument_id, "bars"), DailyBar, now,
-                        lambda feed: self._bars_current(feed, expected), lambda: self._load_bars(symbol, expected),
+                        lambda feed: bool(feed.rows) and self._bars_current(feed, expected),
+                        lambda: self._load_bars(symbol, expected),
                     )
                 if include_news:
                     news = self._refresh(

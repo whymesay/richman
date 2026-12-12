@@ -26,7 +26,7 @@ const liveStatusNotices = {
 const settlementRetryDelays = [2_000, 61_000, 61_000];
 
 function RatioTrack({ value }: { value: number }) {
-  return <span className="quote-meter" aria-hidden="true"><span style={{ transform: `translateX(${(value - 1) * 100}%)` }} /></span>;
+  return <span className="quote-meter" aria-hidden="true"><span style={{ width: `${value * 100}%` }} /></span>;
 }
 
 function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
@@ -52,6 +52,7 @@ function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
             <RatioTrack value={ratio} />
           </>
         )}
+        {outcome.asOf && <p className="outcome-time">采集 <MarketTime value={outcome.asOf} /></p>}
       </div>
     </div>
   );
@@ -61,8 +62,10 @@ function ProbabilityPanel({ outcomes, liveStatus }: { outcomes: (OutcomeQuote | 
   const notice = liveStatus && liveStatusNotices[liveStatus];
   return (
     <section className="research-panel market-quote-panel" aria-labelledby="probability-title">
-      <div className="research-panel-heading"><h2 id="probability-title">市场隐含概率</h2></div>
-      {notice && <Notice tone={notice.tone} announce="polite">{notice.label}</Notice>}
+      <div className="research-panel-heading">
+        <h2 id="probability-title">市场隐含概率</h2>
+        {notice && <p className="market-quote-status" data-tone={notice.tone} role="status">{notice.label}</p>}
+      </div>
       <div className="outcome-grid">
         {outcomes.map((outcome) => <OutcomeCard key={outcome.label} outcome={outcome} />)}
       </div>
@@ -70,7 +73,7 @@ function ProbabilityPanel({ outcomes, liveStatus }: { outcomes: (OutcomeQuote | 
         <summary className="research-ghost-link">报价明细<span className="market-disclosure-icon" aria-hidden="true" /></summary>
         <div className="quote-detail-grid">
           {outcomes.map((outcome) => {
-            const { label, method, price, spread, tradeAt, asOf } = outcome;
+            const { label, method, price, spread, tradeAt } = outcome;
             const live = 'bestBid' in outcome ? outcome : null;
             return (
               <div key={label}>
@@ -84,7 +87,7 @@ function ProbabilityPanel({ outcomes, liveStatus }: { outcomes: (OutcomeQuote | 
                   <div><dt>盘口价差</dt><dd>{formatPrice(spread)}</dd></div>
                   {live?.lastTradePrice != null && <div><dt>最近成交价</dt><dd>{formatPrice(live.lastTradePrice)}</dd></div>}
                   {tradeAt && <div><dt>成交时间</dt><dd><MarketTime value={tradeAt} /></dd></div>}
-                  <div><dt>采集时间</dt><dd><MarketTime value={asOf ?? null} /></dd></div>
+                  {!outcome.asOf && <div><dt>采集时间</dt><dd>—</dd></div>}
                 </dl>
               </div>
             );
@@ -99,23 +102,25 @@ function SettlementPanel({ result }: { result: MarketDetail['settlementResult'] 
   const { payouts, winningOutcome, resolvedAt } = result ?? {};
   return (
     <section className="research-panel market-quote-panel" aria-labelledby="settlement-title">
-      <div className="research-panel-heading"><h2 id="settlement-title">结算结果</h2></div>
-      {winningOutcome && <Notice tone="success">获胜结果 <strong>{winningOutcome}</strong></Notice>}
-      {payouts ? <dl className="outcome-grid" aria-label="各结果兑付比例">
-        {payouts.map(({ label, fraction }) => {
-          const payout = formatPercent(fraction);
-          return (
-            <div className="outcome-card" key={label} data-winner={label === winningOutcome || undefined}>
+      <div className="research-panel-heading">
+        <h2 id="settlement-title">结算结果</h2>
+        {winningOutcome && <p className="market-winner">获胜结果 <strong>{winningOutcome}</strong></p>}
+      </div>
+      {payouts ? <>
+        <p className="market-panel-note market-payout-label" id="payouts-label">各结果兑付比例</p>
+        <dl className="outcome-grid" aria-labelledby="payouts-label">
+          {payouts.map(({ label, fraction }) => {
+            const payout = formatPercent(fraction);
+            return <div className="outcome-card" key={label}>
               <dt className="outcome-heading">{label}</dt>
               <dd>
                 <span className="outcome-value">{payout ?? '—'}</span>
-                <span className="outcome-context">兑付比例</span>
                 {payout !== null && <RatioTrack value={fraction} />}
               </dd>
-            </div>
-          );
-        })}
-      </dl> : <Notice tone="warning">官方兑付数据暂不可用。</Notice>}
+            </div>;
+          })}
+        </dl>
+      </> : <Notice tone="warning">官方兑付数据暂不可用。</Notice>}
       {resolvedAt && <p className="market-panel-note settlement-time">结算时间 <MarketTime value={resolvedAt} /></p>}
     </section>
   );
@@ -169,13 +174,40 @@ function mergeClosedMarket(current: MarketDetail, detail: MarketDetail): MarketD
   } };
 }
 
+function older(next?: string | null, prior?: string | null) {
+  return !!prior && (!next || Date.parse(next) < Date.parse(prior));
+}
+
+// A new socket can start with an older book or trade, and may initially only quote one token.
+function mergeMarketFeed(previous: MarketLiveMessage | null, next: MarketLiveMessage): MarketLiveMessage {
+  if (previous?.type === 'resolved') return previous;
+  if (!previous || next.type === 'resolved') return next;
+  const outcomes = new Map(previous.outcomes.map(item => [item.assetId ?? item.label, item]));
+  for (const update of next.outcomes) {
+    const key = update.assetId ?? update.label;
+    const prior = outcomes.get(key);
+    if (!prior) {
+      outcomes.set(key, update);
+      continue;
+    }
+    const book = older(update.bookAt, prior.bookAt) ? prior : update;
+    const trade = older(update.tradeAt, prior.tradeAt) ? prior : update;
+    const useTrade = book.method === 'last_trade' && trade.lastTradePrice !== null;
+    outcomes.set(key, {
+      ...book, tradeAt: trade.tradeAt, lastTradePrice: trade.lastTradePrice,
+      ...(useTrade ? { price: trade.lastTradePrice, impliedProbability: trade.lastTradePrice } : {}),
+    });
+  }
+  return { type: 'quotes', outcomes: [...outcomes.values()] };
+}
+
 function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
   const { conditionId } = snapshot;
   const [updated, setUpdated] = useState<MarketDetail | null>(null);
   const [recovering, setRecovering] = useState(false);
   const market = updated ?? snapshot;
   const canStream = market.source === 'polymarket' && market.tradingStatus === 'open' && market.resolutionStatus !== 'settled';
-  const { data, status } = useLiveFeed<MarketLiveMessage>(canStream ? marketLivePath(conditionId) : null);
+  const { data, status } = useLiveFeed<MarketLiveMessage>(canStream ? marketLivePath(conditionId) : null, mergeMarketFeed);
   const resolved = data?.type === 'resolved' ? data : null;
   const resolutionStatus = resolved ? 'settled' : market.resolutionStatus;
   const tradingStatus = resolved ? 'closed' : market.tradingStatus;
@@ -233,10 +265,13 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
   const outcomes = market.outcomes.map((outcome) => {
     const live = canStream && data?.type === 'quotes' && data.outcomes.find(({ assetId, label }) =>
       outcome.assetId === null ? label === outcome.label : assetId === outcome.assetId);
-    return live ? { ...live, label: outcome.label } : outcome;
+    if (!live || older(live.bookAt, outcome.bookAt) ||
+      (live.method === 'last_trade' && older(live.tradeAt, outcome.tradeAt))) return outcome;
+    return { ...live, label: outcome.label };
   });
   const rulesHeading = useRef<HTMLHeadingElement>(null);
   const officialUrl = safeSourceUrl(market.marketUrl);
+  const eventTitle = market.eventTitle === market.question ? null : market.eventTitle;
 
   function jumpToRules() {
     rulesHeading.current?.focus({ preventScroll: true });
@@ -247,11 +282,11 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
     <article className="market-detail" aria-labelledby="market-question">
       <header className="market-detail-heading">
         <MarketBackLink />
-        <div className="research-heading">
+        <div className="market-question">
           <h1 id="market-question" tabIndex={-1}>{market.question}</h1>
-          {(market.eventTitle || market.source === 'demo') && (
+          {(eventTitle || market.source === 'demo') && (
             <div className="market-detail-context">
-              {market.eventTitle && <p>所属事件 <span>{market.eventTitle}</span></p>}
+              {eventTitle && <p>所属事件 <span>{eventTitle}</span></p>}
               {market.source === 'demo' && <FixtureBadge />}
             </div>
           )}

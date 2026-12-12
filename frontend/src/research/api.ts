@@ -3,6 +3,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { loadInstruments } from '../stocks/api';
 import type {
+  AnswerPage,
   Claim, CounterEvidenceDecision, EarningsCalendar, EarningsSurpriseStudy, Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio,
   PredictionRecord, Report, ReportClaimRef, ReportSummary, ResearchStatus, Run, Screener, Settings, Thesis, WorkspaceResult,
 } from './contract';
@@ -41,9 +42,30 @@ export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
   return { settings, instruments };
 }
 export const workspacePath = '/workspace';
-export const loadWorkspace = ({ params, request }: LoaderFunctionArgs) => params.answerId
-  ? readResearch<WorkspaceResult>(`${workspacePath}/${encodeURIComponent(params.answerId)}`, request)
-  : null;
+export async function loadWorkspace({ params, request }: LoaderFunctionArgs) {
+  if (params.answerId) {
+    const result = await readResearch<WorkspaceResult>(`${workspacePath}/${encodeURIComponent(params.answerId)}`, request);
+    return { result, recent: [] };
+  }
+  const recent = await readResearch<AnswerPage>(`${workspacePath}?limit=4`, request);
+  return { result: null, recent: recent.items };
+}
+
+export async function loadAnswers({ request }: LoaderFunctionArgs) {
+  const params = new URL(request.url).searchParams;
+  const offset = Number(params.get('offset'));
+  const query = {
+    q: (params.get('q') ?? '').trim().slice(0, 240),
+    favorites: params.get('favorites') === 'true' ? 'true' : 'false',
+    offset: Number.isSafeInteger(offset) && offset >= 0 ? String(offset) : '0',
+    limit: '20',
+  };
+  const answers = await readResearch<AnswerPage>(`${workspacePath}?${new URLSearchParams(query)}`, request);
+  return { ...answers, offset: Number(query.offset), limit: Number(query.limit), q: query.q, favorites: query.favorites === 'true' };
+}
+
+export const saveFavorite = (id: string, favorite: boolean) =>
+  writeResearch(`${workspacePath}/${encodeURIComponent(id)}/favorite`, { favorite }, 'PUT');
 
 export async function submitWorkspace({ request }: ActionFunctionArgs) {
   const question = (await request.formData()).get('question');

@@ -6,6 +6,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .research import research_database_path
+from .research_models import EvidenceItem
 from .research_store import ResearchStore
 
 
@@ -22,6 +23,22 @@ def _local_data() -> bool:
     return getenv("RICHMAN_MCP_LOCAL_DATA") == "1"
 
 
+def _demo_evidence(item: EvidenceItem) -> dict[str, Any]:
+    public = item.model_dump(mode="json", include={
+        "id", "kind", "title", "source", "publishedAt", "observedAt", "eventDate", "url", "value", "unit", "nature",
+    })
+    public.update(filing=None, calculation=None, polymarket=None, material=None)
+    # A synthetic quote can carry a user's association in both its metadata and its narrative.
+    if item.kind == "probability":
+        public.update(instruments=[], detail=None)
+        if item.polymarket is not None:
+            market = item.polymarket.model_dump(mode="json", include={"conditionId", "marketEndUtc", "rulesText"})
+            public["polymarket"] = {**market, "association": None}
+    else:
+        public.update(instruments=item.instruments, detail=item.detail)
+    return public
+
+
 @server.tool(annotations=readonly)
 def market_research() -> dict[str, Any]:
     """读取最近研究时间、行情观测和可引用的证据。"""
@@ -34,7 +51,7 @@ def market_research() -> dict[str, Any]:
     return {
         "id": latest.id, "period": latest.period, "createdAt": latest.createdAt.isoformat(),
         "marks": [mark.model_dump(mode="json") for mark in latest.marks if mark.source == "demo"],
-        "evidence": [item.model_dump(mode="json") for item in latest.evidence if item.source == "demo"],
+        "evidence": [_demo_evidence(item) for item in latest.evidence if item.source == "demo"],
     }
 
 
@@ -46,7 +63,7 @@ def financial_events(query: Annotated[str, Field(max_length=100)] = "") -> list[
         return []
     if _local_data():
         return [event.model_dump(mode="json") for event in store.events(40) if query.casefold() in event.title.casefold()][:15]
-    return [item.model_dump(mode="json") for event in store.events(40) for item in event.evidence
+    return [_demo_evidence(item) for event in store.events(40) for item in event.evidence
             if item.source == "demo" and query.casefold() in item.title.casefold()][:15]
 
 
@@ -66,7 +83,7 @@ def price_replay(instrument_id: Annotated[str, Field(max_length=48)], horizon: A
         snapshot.marketMeta.source != "demo" and not _local_data()
     ):
         return {"status": "empty"}
-    return store.price_replay(snapshot, horizon, 3).model_dump(mode="json", exclude={"samples"})
+    return store.price_replay(snapshot, horizon, 3).model_dump(mode="json", exclude={"samples", "strategy"})
 
 
 @server.tool(annotations=readonly)

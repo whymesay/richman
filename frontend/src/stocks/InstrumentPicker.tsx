@@ -112,7 +112,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
                 {items.map((instrument) => (
                   <div key={instrument.id} id={`${id}-option-${instrument.id}`} className="stock-picker-option" role="option"
                     aria-selected={instrument.id === active?.id} onClick={() => select(instrument)}>
-                    <span className="stock-avatar" data-asset={instrument.assetClass === 'crypto' ? 'crypto' : 'equity'} aria-hidden="true">{instrument.symbol.slice(0, 1)}</span>
+                    <span className="stock-avatar" aria-hidden="true">{instrument.symbol.slice(0, 1)}</span>
                     <span className="stock-picker-identity">
                       <strong>{instrument.symbol}</strong>
                       {instrument.name !== instrument.symbol && <span className="stock-picker-name">{instrument.name}</span>}

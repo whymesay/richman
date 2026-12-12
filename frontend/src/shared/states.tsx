@@ -1,22 +1,23 @@
 import type { ReactNode } from 'react';
+import { BrandIcon } from './brand-icon';
 
 type StateKind = 'empty' | 'error' | 'missing';
 type StateLayout = 'page' | 'panel' | 'compact';
 export type SkeletonVariant = 'overview' | 'table' | 'detail' | 'panel';
 
-export function StatePanel({ title, description, actions, illustration, kind = 'empty', layout = 'panel', announce }: {
+const stateIcon = { empty: 'empty', error: 'alert', missing: 'info' } as const;
+
+export function StatePanel({ title, description, actions, kind = 'empty', layout = 'panel', announce }: {
   title: string;
   description?: ReactNode;
   actions?: ReactNode;
-  illustration?: ReactNode;
   kind?: StateKind;
   layout?: StateLayout;
   announce?: 'polite' | 'assertive';
 }) {
   const Heading = layout === 'page' ? 'h1' : layout === 'compact' ? 'h3' : 'h2';
-  return <section className="ui-state" data-kind={kind} data-layout={layout} data-illustrated={illustration ? '' : undefined}>
-    {illustration ? <div className="ui-state-illustration" aria-hidden="true">{illustration}</div> :
-      <span className="ui-state-icon" aria-hidden="true" />}
+  return <section className="ui-state" data-kind={kind} data-layout={layout}>
+    <BrandIcon className="ui-state-icon" name={stateIcon[kind]} />
     <div className="ui-state-copy" role={announce === 'assertive' ? 'alert' : announce === 'polite' ? 'status' : undefined}>
       <Heading tabIndex={layout === 'page' ? -1 : undefined}>{title}</Heading>
       {description && <div className="ui-state-description">{description}</div>}

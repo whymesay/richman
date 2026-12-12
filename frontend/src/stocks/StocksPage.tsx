@@ -5,7 +5,7 @@ import {
   useRevalidator, useRouteError,
 } from 'react-router';
 import { UtcTime } from '../shared/display';
-import { PageArt, PageHero } from '../shared/page-art';
+import { PageHeading } from '../shared/page-heading';
 import { RetryButton, StatePanel } from '../shared/states';
 import { TabList } from '../shared/tabs';
 import { useLiveFeed } from '../shared/useLiveFeed';
@@ -42,12 +42,11 @@ export function StockLayout() {
 
   return (
     <>
-      <PageHero theme="stocks" title={crypto ? '加密货币' : '行情研究'} icon={crypto ? 'crypto' : undefined}
-        description={crypto ? '追踪交易对的现货行情、技术指标与研究证据。' : '从标的行情、技术指标和新闻查阅研究证据。'}>
+      <PageHeading title={crypto ? '加密货币' : '行情研究'}>
         {pickerInstruments.length > 0 && (
           <InstrumentPicker instruments={pickerInstruments} selected={selected} onSelect={(id) => void navigate(stockPath(id))} />
         )}
-      </PageHero>
+      </PageHeading>
       <Outlet context={instruments} />
     </>
   );
@@ -59,7 +58,7 @@ export function StockLanding() {
   const first = instruments.find(({ assetClass }) => (assetClass === 'crypto') === crypto);
   return first
     ? <Navigate to={stockPath(first.id)} replace />
-    : <StatePanel title="暂无可选标的" layout="panel" illustration={<PageArt theme="stocks" kind="empty" />} />;
+    : <StatePanel title="暂无可选标的" layout="panel" />;
 }
 
 export function StockRouteError({ detail = false }: { detail?: boolean }) {
@@ -101,7 +100,6 @@ function StockNewsPanel({ instrument, news, newsMeta, retryAction }: Pick<Overvi
         </ul>
       ) : <StatePanel layout="compact" kind={unavailable ? 'error' : 'empty'}
         title={hasNoNewsFeed ? '该交易对暂未接入新闻' : unavailable ? '新闻暂不可用' : '近 7 天暂无新闻'}
-        illustration={!unavailable && <PageArt theme="stocks" kind="empty" />}
         actions={unavailable ? retryAction : undefined} />}
     </section>
   );
@@ -212,6 +210,7 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
         quote={quote}
         liveStatus={liveStatus}
         reading={reading}
+        previewing={reading?.sessionDate !== selectedBar?.sessionDate}
         values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
         citationReturn={citationReturn}
         action={(

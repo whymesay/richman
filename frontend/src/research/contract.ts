@@ -146,8 +146,13 @@ export interface Settings {
   cpiStudySources: CpiSourceStatus[];
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
-export interface MacroData { macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
+export interface MacroData { latestVintageDate: string; macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
 type WorkspaceTool = 'earnings_event_study' | 'price_replay' | 'macro_event_study' | 'correlation';
+export interface AnswerSummary {
+  id: string; createdAt: string; question: string; headline: string;
+  method: Method; evidenceCount: number; favorite: boolean;
+}
+export interface AnswerPage { items: AnswerSummary[]; hasMore: boolean }
 interface WorkspacePlan {
   kind: WorkspaceTool | 'evidence_review'; instruments: string[]; dataNeeds: string[];
   horizon: number | null; eventCount: number | null; lookback: number | null; series: string | null;
@@ -206,11 +211,34 @@ export interface PredictionRecord {
 export interface Lab {
   predictions: PredictionRecord[]; statistics: PredictionStats; demoStatistics: PredictionStats;
 }
-interface ReplayMetrics { sampleCount: number; hitRate: number | null; meanDirectionalReturnRatio: number | null }
+interface ReplayMetrics {
+  sampleCount: number; hitRate: number | null; meanDirectionalReturnRatio: number | null;
+  meanNetDirectionalReturnRatio: number | null; meanNetLongReturnRatio: number | null; meanExcessReturnRatio: number | null;
+}
+interface BacktestSample {
+  signalStartDate: string; signalDate: string; retrospective: boolean; direction: PredictionDraft['direction'];
+  entryDate: string; entryAt: string; entryClose: number; endDate: string; endAt: string; endClose: number;
+  returnRatio: number; maxAdverseExcursionRatio: number; hit: boolean;
+  directionalReturnRatio: number; feeRatio: number; netDirectionalReturnRatio: number; netLongReturnRatio: number; excessReturnRatio: number;
+}
+export interface EquityPoint {
+  sessionDate: string; strategy: number; benchmark: number; drawdownRatio: number; entrySignalDate: string | null;
+}
+interface StrategyWindow {
+  startDate: string | null; endDate: string | null; tradeCount: number; retrospectiveCount: number; overlapCount: number;
+  depletedOn: string | null; netReturnRatio: number | null; maxDrawdownRatio: number | null;
+  benchmarkReturnRatio: number | null; benchmarkMaxDrawdownRatio: number | null; excessReturnRatio: number | null;
+  equityCurve: EquityPoint[];
+}
 export interface Backtest extends ReplayMetrics {
   instrumentId: string; source: string; horizon: number; lookback: number; rule: string; limitations: string[];
+  lastSessionDate: string | null; feeBpsPerSide: number;
   meanMaxAdverseExcursionRatio: number | null; pointInTime: ReplayMetrics; retrospective: ReplayMetrics;
-  samples: (Evaluation & { signalDate: string; retrospective: boolean; direction: PredictionDraft['direction'] })[];
+  samples: BacktestSample[];
+  strategy: {
+    splitDate: string | null; crossingCount: number; pointInTimeOnly: boolean;
+    full: StrategyWindow; inSample: StrategyWindow; outOfSample: StrategyWindow;
+  };
 }
 export interface EventStudy { instrumentId: string; source: string; horizon: number; candidateCount: number;
   sampleCount: number; meanReturnRatio: number | null; limitations: string[];
@@ -230,6 +258,14 @@ export interface CpiStudy {
   sources: CpiSourceStatus[];
 }
 export interface Position { instrumentId: string; quantity: number; entryPrice: number | null; sector: string; leverage: number; thesisId: string | null }
+export interface PositionOperation {
+  id: string; instrumentId: string; recordedAt: string;
+  kind: 'create' | 'edit' | 'import' | 'remove' | 'buy' | 'sell';
+  currency: string | null; before: Position | null; after: Position | null;
+  quantity: number | null; price: number | null; fee: number | null;
+  realizedPnl: number | null; note: string | null;
+}
+export interface OperationPage { items: PositionOperation[]; nextCursor: string | null }
 export interface PositionAnalysis extends Position {
   status: 'fresh' | 'stale' | 'demo' | 'missing'; source: string | null; currency: string | null; priceDate: string | null;
   priceAt: string | null;
@@ -245,6 +281,7 @@ export interface CurrencyAnalysis {
 }
 export interface Portfolio {
   positions: Position[]; calendar: CalendarRelease[]; events: FinancialEvent[];
+  revision: number; operations: OperationPage; realizedByCurrency: Record<string, number>;
   freshnessCheckedAt: string;
   analysis: { positions: PositionAnalysis[]; byCurrency: Record<string, CurrencyAnalysis>; demoByCurrency: Record<string, CurrencyAnalysis>; missingPositionCount: number;
     demoPositionCount: number; leveragedPositionCount: number; benchmarkId: string | null; limitations: string[];

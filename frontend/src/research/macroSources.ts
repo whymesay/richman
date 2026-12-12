@@ -7,6 +7,8 @@ export const macroSeries: Record<string, string> = {
   UNRATE: '美国失业率',
   DGS10: '美国 10 年期国债收益率',
   DTWEXBGS: '广义美元指数',
+  DGS2: '美国 2 年期国债收益率',
+  T10Y2Y: '美国 10 年期与 2 年期国债利差',
 };
 
 export const macroStatusLabel: Record<SourceMeta['status'], string> = {
@@ -15,6 +17,12 @@ export const macroStatusLabel: Record<SourceMeta['status'], string> = {
   empty: '暂无数据',
   unavailable: '暂不可用',
 };
+
+export function macroUnit(unit?: string) {
+  if (unit === 'Percent') return ' %';
+  if (unit === 'Percentage Points') return ' 个百分点';
+  return '';
+}
 
 export function hasMacroProvider(configured: string[]) {
   return configured.includes(fredProvider) || configured.includes(gdeltMacroProvider);

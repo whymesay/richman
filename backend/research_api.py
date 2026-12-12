@@ -32,11 +32,13 @@ from .research_metrics import (
     prediction_close_at, prediction_window, summarize_predictions,
 )
 from .research_models import (
+    AnswerFavorite, AnswerPage,
     CalendarSubscriptionsEdit, Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, MarkStatus, ModelDiagnostic,
     Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput, ReportClaimRef, ReportSummary, ResearchPeriod, ResearchQuery,
     ResearchReport, RunRecord, RunRequest, SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit,
     WatchlistEntry, WorkspaceResult,
 )
+from .research_positions import OperationPage, PositionConflict, PositionLedger, PositionOperation, PositionTrade
 from .research_query import InvalidWorkspaceDateRange
 from .research_screener import ResearchScreener, build_screener
 from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, FundamentalFact, MacroSeries
@@ -173,8 +175,7 @@ def earnings_calendar(engine: Engine, start: date | None = None, end: date | Non
 
 @router.post("/earnings/refresh")
 def refresh_earnings_calendar(engine: Engine) -> EarningsCalendar:
-    engine.earnings.refresh()
-    return engine.earnings.calendar()
+    return engine.refresh_earnings_calendar()
 
 
 @router.get("/earnings/study")
@@ -516,22 +517,29 @@ def add_watchlist_instrument(entry: WatchlistEntry, engine: Engine) -> SourceMet
 
 
 class MacroView(BaseModel):
+    latestVintageDate: date
     macro: list[MacroSeries]
     calendar: list[CalendarRelease]
     statuses: list[SourceMeta]
 
 
+def _latest_vintage_date(now: datetime) -> date:
+    return now.astimezone(ZoneInfo("America/Chicago")).date() - timedelta(days=1)
+
+
 @router.get("/macro")
 def macro(engine: Engine) -> MacroView:
     batch = engine.store.source_batch()
-    today = engine.now().astimezone(NEW_YORK).date()
-    return MacroView(macro=batch.macro, calendar=[item for item in batch.calendar if not item.instruments and item.date >= today],
+    now = engine.now()
+    today = now.astimezone(NEW_YORK).date()
+    return MacroView(latestVintageDate=_latest_vintage_date(now), macro=batch.macro,
+                     calendar=[item for item in batch.calendar if not item.instruments and item.date >= today],
                      statuses=[item for item in batch.statuses if item.source.startswith(("fred:", GDELT_MACRO_SOURCE, "calendar:"))])
 
 
 @router.get("/macro/{series_id}")
 def vintage(series_id: str, asOf: date, engine: Engine) -> MacroSeries:
-    if asOf >= engine.now().astimezone(ZoneInfo("America/Chicago")).date():
+    if asOf > _latest_vintage_date(engine.now()):
         raise HTTPException(422, "vintage_date_not_complete")
     try:
         return engine.sources.macro_at(series_id, asOf)
@@ -546,6 +554,21 @@ def filings(instrument: str, engine: Engine, asOf: date | None = None) -> list[F
     if asOf and asOf > yesterday:
         raise HTTPException(422, "filing_date_not_complete")
     return engine.sources.fundamentals_at(instrument, asOf or yesterday)
+
+
+@router.get("/workspace")
+def workspace_history(
+    engine: Engine, q: Annotated[str, Query(max_length=240)] = "", favorites: bool = False,
+    offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0, limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> AnswerPage:
+    return engine.store.workspace_history(q.strip(), favorites, offset, limit)
+
+
+@router.put("/workspace/{answer_id}/favorite")
+def favorite_answer(answer_id: str, change: AnswerFavorite, engine: Engine) -> AnswerFavorite:
+    if not engine.store.favorite_answer(answer_id, change.favorite):
+        raise HTTPException(404, "workspace_answer_not_found")
+    return change
 
 
 @router.post("/workspace")
@@ -650,11 +673,17 @@ def add_prediction(draft: PredictionDraft, engine: Engine) -> PredictionRecord:
 
 
 @router.get("/lab/backtest")
-def backtest(engine: Engine, instrument: str, horizon: Annotated[int, Query(ge=1, le=60)] = 5,
-             lookback: Annotated[int, Query(ge=1, le=30)] = 3) -> BacktestResult:
+def backtest(
+    engine: Engine, instrument: str, horizon: Annotated[int, Query(ge=1, le=60)] = 5,
+    lookback: Annotated[int, Query(ge=1, le=30)] = 3,
+    fee_bps_per_side: Annotated[float, Query(alias="feeBpsPerSide", ge=0, le=10_000)] = 0,
+    split_date: Annotated[date | None, Query(alias="splitDate", description="Last in-sample session, inclusive. Defaults to the first 70% of sessions.")] = None,
+    point_in_time_only: Annotated[bool, Query(alias="pointInTimeOnly", description="Exclude reconstructed signals from strategy curves.")] = False,
+) -> BacktestResult:
     _instrument(engine, instrument)
     snapshot = engine.store.snapshot(instrument) or engine.overview(instrument)
-    return engine.store.price_replay(snapshot, horizon, lookback)
+    return engine.store.price_replay(snapshot, horizon, lookback, fee_bps_per_side=fee_bps_per_side,
+                                     split_date=split_date, point_in_time_only=point_in_time_only)
 
 
 @router.get("/lab/event-study")
@@ -690,8 +719,7 @@ async def cpi_study(engine: Engine) -> CpiStudyResult:
     return await engine.cpi_replay.run(engine.now)
 
 
-class Portfolio(BaseModel):
-    positions: list[PortfolioPosition]
+class Portfolio(PositionLedger):
     analysis: PortfolioAnalysis
     calendar: list[CalendarRelease]
     events: list[FinancialEvent]
@@ -705,7 +733,8 @@ class PortfolioCSV(Input):
 @router.get("/portfolio")
 def portfolio(engine: Engine) -> Portfolio:
     now = engine.now()
-    positions = engine.store.positions()
+    ledger = engine.store.position_ledger()
+    positions = ledger.positions
     snapshots = {position.instrumentId: snapshot for position in positions if (snapshot := engine.store.snapshot(position.instrumentId))}
     analysis = analyze_portfolio(positions, snapshots, engine.store.snapshot(BENCHMARK_ID), now=now)
     ids = {position.instrumentId for position in positions}
@@ -714,7 +743,27 @@ def portfolio(engine: Engine) -> Portfolio:
     today = now.astimezone(NEW_YORK).date()
     calendar = [release for release in engine.store.source_batch().calendar
                 if release.date >= today and (not release.instruments or ids.intersection(release.instruments))]
-    return Portfolio(positions=positions, analysis=analysis, calendar=calendar[:24], events=relevant, freshnessCheckedAt=now)
+    return Portfolio(**dict(ledger), analysis=analysis, calendar=calendar[:24], events=relevant, freshnessCheckedAt=now)
+
+
+@router.get("/portfolio/operations")
+def portfolio_operations(engine: Engine, before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None) -> OperationPage:
+    return engine.store.position_operations(before)
+
+
+def _currency(engine: ResearchEngine, instrument_id: str) -> str:
+    instrument = engine.instruments[instrument_id]
+    return instrument.quote or instrument.currency
+
+
+@router.post("/portfolio/trades", status_code=201)
+def record_trade(trade: PositionTrade, engine: Engine) -> PositionOperation:
+    """Record a local purchase or sale using moving average cost. Never places an order."""
+    _instrument(engine, trade.instrumentId)
+    try:
+        return engine.store.record_trade(trade, _currency(engine, trade.instrumentId), engine.now())
+    except PositionConflict as error:
+        raise HTTPException(409, str(error)) from None
 
 
 def _check_position(position: PortfolioPosition, engine: ResearchEngine) -> None:
@@ -724,14 +773,23 @@ def _check_position(position: PortfolioPosition, engine: ResearchEngine) -> None
 
 
 @router.put("/portfolio/positions")
-def save_position(position: PortfolioPosition, engine: Engine) -> PortfolioPosition:
+def save_position(
+    position: PortfolioPosition, engine: Engine, createOnly: bool = False,
+    revision: Annotated[int | None, Query(ge=0)] = None,
+) -> PortfolioPosition:
     _check_position(position, engine)
-    engine.store.save_positions([position])
+    try:
+        currencies = {position.instrumentId: _currency(engine, position.instrumentId)}
+        engine.store.save_positions([position], currencies, engine.now(), revision=revision, create_only=createOnly)
+    except PositionConflict as error:
+        raise HTTPException(409, str(error)) from None
     return position
 
 
 @router.post("/portfolio/import")
-def import_positions(request: PortfolioCSV, engine: Engine) -> list[PortfolioPosition]:
+def import_positions(
+    request: PortfolioCSV, engine: Engine, revision: Annotated[int | None, Query(ge=0)] = None,
+) -> list[PortfolioPosition]:
     reader = csv.DictReader(StringIO(request.csv.lstrip("﻿")), strict=True, skipinitialspace=True)
     rows, seen = [], set()
     try:
@@ -757,11 +815,21 @@ def import_positions(request: PortfolioCSV, engine: Engine) -> list[PortfolioPos
         raise HTTPException(422, f"portfolio_csv_row:{reader.line_num}") from None
     if not rows:
         raise HTTPException(422, "portfolio_csv_empty")
-    return engine.store.save_positions(rows, preserve_missing=True)
+    try:
+        currencies = {item.instrumentId: _currency(engine, item.instrumentId) for item in rows}
+        return engine.store.save_positions(rows, currencies, engine.now(), revision=revision, importing=True)
+    except PositionConflict as error:
+        raise HTTPException(409, str(error)) from None
 
 
 @router.delete("/portfolio/positions/{instrument}", status_code=204)
-def delete_position(instrument: str, engine: Engine) -> Response:
-    if not engine.store.remove_position(instrument):
-        raise HTTPException(404, "position_not_found")
+def delete_position(
+    instrument: str, engine: Engine, revision: Annotated[int | None, Query(ge=0)] = None,
+) -> Response:
+    currency = _currency(engine, instrument) if instrument in engine.instruments else None
+    try:
+        if not engine.store.remove_position(instrument, currency, engine.now(), revision):
+            raise HTTPException(404, "position_not_found")
+    except PositionConflict as error:
+        raise HTTPException(409, str(error)) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)

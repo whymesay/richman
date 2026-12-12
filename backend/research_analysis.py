@@ -40,7 +40,11 @@ TOPICS = {
     "加密货币": ("bitcoin", "ethereum", "比特币", "以太坊", "crypto", "funding rate"),
     "财报与公告": ("10-k", "10-q", "8-k", "财报", "earnings", "guidance"),
 }
-MACRO_NAMES = {"CPIAUCSL": "美国 CPI（季调）", "UNRATE": "美国失业率", "DGS10": "美国 10 年期国债收益率", "DTWEXBGS": "广义美元指数"}
+MACRO_NAMES = {
+    "CPIAUCSL": "美国 CPI（季调）", "UNRATE": "美国失业率", "DGS10": "美国 10 年期国债收益率",
+    "DTWEXBGS": "广义美元指数", "DGS2": "美国 2 年期国债收益率", "T10Y2Y": "美国 10 年期与 2 年期国债利差",
+}
+_MACRO_UNITS = {"Percent": "%", "Percentage Points": "个百分点"}
 COMPANY_ALIASES = {"XNAS:MU": ("美光科技", "美光", "Micron"), "XNAS:WDC": ("西部数据",)}
 
 
@@ -373,7 +377,7 @@ def macro_evidence(series: MacroSeries, point: MacroPoint, observed_at: datetime
     return EvidenceItem(
         id=key(*identity, source) if gdelt else key(*identity), kind="macro",
         title=MACRO_NAMES.get(series.id, series.title), source=source, eventDate=point.date,
-        observedAt=observed_at, url=str(series.url), value=point.value, unit="%" if series.unit == "Percent" else "指数点",
+        observedAt=observed_at, url=str(series.url), value=point.value, unit=_MACRO_UNITS.get(series.unit, "指数点"),
         detail=f"GDELT Cloud 版本 {point.vintageDate.isoformat()}。" if gdelt else f"ALFRED 查询版本 {point.vintageDate.isoformat()}。",
     )
 
@@ -389,7 +393,7 @@ def macro_marks(batch: SourceBatch, now: datetime) -> tuple[list[MarketMark], li
         item = macro_evidence(series, newest, state.fetchedAt if state else now, state.source if state else f"fred:{series.id}")
         evidence.append(item)
         marks.append(MarketMark(id=series.id, name=item.title, category="macro", value=newest.value, unit=item.unit,
-                                move=movement, moveUnit="pp" if item.unit == "%" else "points", date=newest.date,
+                                move=movement, moveUnit="pp" if series.unit in _MACRO_UNITS else "points", date=newest.date,
                                 asOf=None, source=item.source, status=state.status if state else "fresh", evidenceId=item.id))
     return marks, evidence
 

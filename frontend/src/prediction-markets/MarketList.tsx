@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLoaderData, useLocation, useNavigate, useNavigation, useNavigationType, useSearchParams } from 'react-router';
-import { PageArt, PageHero } from '../shared/page-art';
+import { PageHeading } from '../shared/page-heading';
 import { SearchField } from '../shared/search-field';
 import { StatePanel } from '../shared/states';
 import { marketDetailPath } from './contract';
@@ -103,9 +103,9 @@ export function MarketListPage() {
 
   return (
     <div className="market-list">
-      <PageHero theme="polymarket" title="Polymarket 预测市场" description="查阅二元市场的交易状态、报价和判定规则。">
+      <PageHeading title="Polymarket 预测市场">
         {isFixture && <FixtureBadge />}
-      </PageHero>
+      </PageHeading>
 
       <div className="research-panel list-toolbar">
         <div className="market-filter-row">
@@ -114,7 +114,7 @@ export function MarketListPage() {
             <SearchField
               id={searchInputId}
               ref={searchInput}
-              placeholder="输入关键词或完整条件 ID"
+              placeholder="关键词或完整条件 ID"
               aria-describedby="market-search-scope"
               autoCapitalize="off"
               spellCheck={false}
@@ -151,7 +151,7 @@ export function MarketListPage() {
         </div>
         <div className="market-filter-note">
           <p id="market-search-scope" className="market-search-scope">
-            {isFixture ? '输入完整条件 ID 可直达详情。' : '列表收录部分交易中的二元市场。输入完整条件 ID 可打开其他市场。'}
+            {isFixture ? '输入完整条件 ID 可直达详情' : '列表收录部分交易中的二元市场，可用完整条件 ID 查找其他市场'}
           </p>
           {conditionPath && (
             <Link id={conditionLinkId} className="research-ghost-link market-id-link" to={conditionPath}
@@ -198,7 +198,7 @@ export function MarketListPage() {
                       <Link id={linkId} className="market-link" to={marketDetailPath(market.conditionId)} state={detailState(linkId)}>
                         <span>{market.question}</span><span className="market-arrow" aria-hidden="true">→</span>
                       </Link>
-                      {market.eventTitle && <div className="market-context">{market.eventTitle}</div>}
+                      {market.eventTitle && market.eventTitle !== market.question && <div className="market-context">{market.eventTitle}</div>}
                     </td>
                     <td role="cell" className="market-cell-outcomes">
                       <span className="market-field-label" aria-hidden="true">结果选项</span>
@@ -222,7 +222,6 @@ export function MarketListPage() {
         </div>
       ) : (
         <StatePanel layout="compact"
-          illustration={<PageArt theme="polymarket" kind="empty" />}
           title={hasFilters ? '当前列表没有匹配项' : '暂无二元市场'}
           description={hasFilters ? '试试其他关键词，或输入完整条件 ID。' : '当前数据源没有返回可展示的二元市场。'}
           actions={hasFilters && (

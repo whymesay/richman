@@ -13,14 +13,17 @@ from uuid import uuid4
 from pydantic import BaseModel, TypeAdapter
 
 from .models import Instrument, Overview
+from .research_alerts import ALERT_SCHEMA, evaluate_alerts
 from .research_analysis import (
     EVENT_WINDOW, ROLLING_PROBABILITY_SAMPLE_INTERVAL, assets_for, event_evidence_versions, filing_archive,
     key, macro_evidence, news_available_at, news_matches, with_event_analysis,
 )
 from .research_earnings_archive import EARNINGS_SCHEMA
+from . import research_positions as positions_db
+from .research_positions import POSITIONS_SCHEMA
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
-    EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
+    AnswerPage, AnswerSummary, EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
     ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis, StoredFinancialEvent,
     StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
@@ -40,7 +43,11 @@ CREATE TABLE IF NOT EXISTS research_report (
 );
 CREATE INDEX IF NOT EXISTS report_created ON research_report(created DESC);
 CREATE INDEX IF NOT EXISTS report_period_created ON research_report(period, created);
+CREATE TABLE IF NOT EXISTS research_quality (
+    report_id TEXT PRIMARY KEY REFERENCES research_report(id), data TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS workspace_answer (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace_favorite (answer_id TEXT PRIMARY KEY REFERENCES workspace_answer(id));
 CREATE TABLE IF NOT EXISTS research_delivery (
     signal_id TEXT NOT NULL, channel_id TEXT NOT NULL, report_id TEXT NOT NULL REFERENCES research_report(id),
     channel TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
@@ -363,7 +370,7 @@ class ResearchStore:
             try:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
-                db.executescript(SCHEMA + EARNINGS_SCHEMA)
+                db.executescript(SCHEMA + EARNINGS_SCHEMA + POSITIONS_SCHEMA + ALERT_SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     macro_columns = {row[1] for row in db.execute("PRAGMA table_info(macro_vintage)")}
@@ -404,6 +411,25 @@ class ResearchStore:
     def follow_instrument(self, instrument_id: str) -> None:
         with self.connect() as db:
             db.execute("INSERT INTO research_watchlist VALUES (?) ON CONFLICT(instrument_id) DO NOTHING", (instrument_id,))
+
+    def unfollow_instrument(self, instrument_id: str) -> bool:
+        with self.connect() as db:
+            return db.execute("DELETE FROM research_watchlist WHERE instrument_id = ?", (instrument_id,)).rowcount == 1
+
+    def latest_watch_events(self, instruments: list[str]) -> dict[str, FinancialEvent]:
+        with self.connect() as db:
+            rows = db.execute("""
+                WITH ranked AS (
+                    SELECT e.rowid AS event_row, asset.value AS instrument, row_number() OVER (
+                        PARTITION BY asset.value ORDER BY e.published DESC, e.rowid DESC
+                    ) AS position
+                    FROM financial_event e, json_each(e.data, '$.instruments') asset
+                    WHERE asset.value IN (SELECT value FROM json_each(?))
+                )
+                SELECT r.instrument, e.data FROM ranked r JOIN financial_event e ON e.rowid = r.event_row
+                WHERE r.position = 1
+            """, (dumps(instruments),))
+            return {asset: FinancialEvent.model_validate_json(data) for asset, data in rows}
 
     def calendar_subscriptions(self) -> list[CalendarSubscription]:
         with self.connect() as db:
@@ -457,6 +483,7 @@ class ResearchStore:
         evaluations: list[PredictionEvaluation] | None = None,
         observation: ProbabilityObservation | None = None,
         notifications: list[tuple[str, str, str, str]] | None = None,
+        quality: list[dict] | None = None,
         status: str = "completed", reason: str | None = None,
     ) -> None:
         with self.connect() as db:
@@ -479,6 +506,8 @@ class ResearchStore:
             if report is not None and batch is not None:
                 db.execute("INSERT INTO research_report VALUES (?, ?, ?, ?, ?)",
                            (report.id, report.period, _iso(report.createdAt), report.model_dump_json(), batch.model_dump_json()))
+                if quality is not None:
+                    db.execute("INSERT INTO research_quality VALUES (?, ?)", (report.id, dumps(quality)))
                 if notifications:
                     available = _iso(now)
                     db.executemany("""
@@ -494,6 +523,7 @@ class ResearchStore:
                     db.execute("INSERT INTO report_snapshot VALUES (?, ?, ?, ?)", (report.id, instrument, archive_id, _iso(now)))
                 _archive_evidence(db, report.evidence)
                 _archive_macro(db, batch, report.createdAt)
+                evaluate_alerts(db, report, snapshots or {}, checked_at=now)
                 db.executemany("""
                     INSERT INTO financial_event VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                     published = excluded.published, data = excluded.data
@@ -517,6 +547,41 @@ class ResearchStore:
     def workspace_answer(self, answer_id: str) -> WorkspaceResult | None:
         with self.connect() as db:
             return _row(db.execute("SELECT data FROM workspace_answer WHERE id = ?", (answer_id,)).fetchone(), WorkspaceResult)
+
+    def workspace_history(self, query: str, favorites: bool, offset: int, limit: int) -> AnswerPage:
+        # Project summaries only. A favorite must never rewrite an answer or its archived citations.
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT a.id, json_extract(a.data, '$.question'), json_extract(a.data, '$.reading.headline'),
+                       json_extract(a.data, '$.createdAt'), json_extract(a.data, '$.method'),
+                       json_array_length(a.data, '$.evidence'), f.answer_id IS NOT NULL
+                FROM workspace_answer a LEFT JOIN workspace_favorite f ON a.id = f.answer_id
+                WHERE (NOT ? OR f.answer_id IS NOT NULL) AND (? = '' OR
+                    instr(lower(json_extract(a.data, '$.question')), lower(?)) OR
+                    EXISTS (SELECT 1 FROM json_tree(a.data, '$.reading') AS r
+                            WHERE r.key IN ('headline', 'text') AND instr(lower(r.atom), lower(?))) OR
+                    EXISTS (SELECT 1 FROM json_tree(a.data, '$.tools') AS t
+                            WHERE t.key IN ('title', 'text', 'summary') AND instr(lower(t.atom), lower(?))) OR
+                    EXISTS (SELECT 1 FROM json_each(a.data, '$.plan.instruments') AS i
+                            WHERE instr(lower(i.value), lower(?))))
+                ORDER BY julianday(json_extract(a.data, '$.createdAt')) DESC, a.rowid DESC LIMIT ? OFFSET ?
+            """, (favorites, query, query, query, query, query, limit + 1, offset)).fetchall()
+        return AnswerPage(items=[
+            AnswerSummary(id=id_, question=question, headline=headline, createdAt=created, method=method,
+                          evidenceCount=count, favorite=favorite)
+            for id_, question, headline, created, method, count, favorite in rows[:limit]
+        ], hasMore=len(rows) > limit)
+
+    def favorite_answer(self, answer_id: str, favorite: bool) -> bool:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM workspace_answer WHERE id = ?", (answer_id,)).fetchone():
+                return False
+            if favorite:
+                db.execute("INSERT OR IGNORE INTO workspace_favorite VALUES (?)", (answer_id,))
+            else:
+                db.execute("DELETE FROM workspace_favorite WHERE answer_id = ?", (answer_id,))
+            return True
 
     def latest(
         self, period: ResearchPeriod | None = None, task_id: str | None = None, *, before: datetime | None = None,
@@ -667,7 +732,10 @@ class ResearchStore:
             return latest
         return previous.model_copy(update={"marketMeta": previous.marketMeta.model_copy(update={"status": "stale"})})
 
-    def price_replay(self, snapshot: Overview, horizon: int, lookback: int, *, before: datetime | None = None) -> BacktestResult:
+    def price_replay(
+        self, snapshot: Overview, horizon: int, lookback: int, *, before: datetime | None = None, fee_bps_per_side: float = 0,
+        split_date: date | None = None, point_in_time_only: bool = False,
+    ) -> BacktestResult:
         cutoff = _iso(before) if before else None
         with self.connect() as db:
             rows = db.execute("""
@@ -677,7 +745,8 @@ class ResearchStore:
                 GROUP BY r.snapshot_id ORDER BY MIN(r.observed), r.snapshot_id
             """, (snapshot.instrument.id, snapshot.marketMeta.source, cutoff, cutoff))
             archives = ((datetime.fromisoformat(observed), Overview.model_validate_json(data)) for observed, data in rows)
-            return backtest_direction(snapshot, horizon, lookback, archives=archives)
+            return backtest_direction(snapshot, horizon, lookback, archives=archives, fee_bps_per_side=fee_bps_per_side,
+                                      split_date=split_date, point_in_time_only=point_in_time_only)
 
     def save_evidence(self, items: list[EvidenceItem]) -> None:
         with self.connect() as db:
@@ -777,8 +846,15 @@ class ResearchStore:
     def search_events(
         self, limit: int, filters: ArchiveFilters = ArchiveFilters(), *, q: str = "", nature: Nature | None = None,
         instruments: Collection[str] = (), thesis_ids: Collection[str] = (),
+        published_after: datetime | None = None, published_through: datetime | None = None,
     ) -> ArchivePage[FinancialEvent]:
         conditions, params = [], []
+        if published_after is not None:
+            conditions.append("entry.published > ?")
+            params.append(_iso(published_after))
+        if published_through is not None:
+            conditions.append("entry.published <= ?")
+            params.append(_iso(published_through))
         if filters.instrument:
             conditions.append("EXISTS (SELECT 1 FROM json_each(entry.data, '$.instruments') WHERE value = ?)")
             params.append(filters.instrument)
@@ -995,22 +1071,26 @@ class ResearchStore:
         with self.connect() as db:
             return _rows(db.execute("SELECT data FROM portfolio_position ORDER BY instrument_id"), PortfolioPosition)
 
-    def save_positions(self, positions: list[PortfolioPosition], *, preserve_missing: bool = False) -> list[PortfolioPosition]:
+    def position_ledger(self) -> positions_db.PositionLedger:
         with self.connect() as db:
-            if preserve_missing:
-                db.execute("BEGIN IMMEDIATE")
-                placeholders = ",".join("?" for _ in positions)
-                existing = {position.instrumentId: position for position in _rows(db.execute(
-                    f"SELECT data FROM portfolio_position WHERE instrument_id IN ({placeholders})",
-                    tuple(position.instrumentId for position in positions),
-                ), PortfolioPosition)}
-                positions = [old.model_copy(update=position.model_dump(exclude_unset=True))
-                             if (old := existing.get(position.instrumentId)) is not None else position for position in positions]
-            db.executemany("""
-                INSERT INTO portfolio_position VALUES (?, ?) ON CONFLICT(instrument_id) DO UPDATE SET data = excluded.data
-            """, [(position.instrumentId, position.model_dump_json()) for position in positions])
-        return positions
+            return positions_db.ledger(db)
 
-    def remove_position(self, instrument_id: str) -> bool:
+    def position_operations(self, before: int | None) -> positions_db.OperationPage:
         with self.connect() as db:
-            return db.execute("DELETE FROM portfolio_position WHERE instrument_id = ?", (instrument_id,)).rowcount == 1
+            return positions_db.operations(db, before)
+
+    def save_positions(
+        self, positions: list[PortfolioPosition], currencies: dict[str, str], now: datetime, *,
+        revision: int | None, importing: bool = False, create_only: bool = False,
+    ) -> list[PortfolioPosition]:
+        with self.connect() as db:
+            return positions_db.save_positions(db, positions, currencies, now, revision=revision,
+                                               importing=importing, create_only=create_only)
+
+    def remove_position(self, instrument_id: str, currency: str | None, now: datetime, revision: int | None) -> bool:
+        with self.connect() as db:
+            return positions_db.remove_position(db, instrument_id, currency, now, revision)
+
+    def record_trade(self, trade: positions_db.PositionTrade, currency: str, now: datetime) -> positions_db.PositionOperation:
+        with self.connect() as db:
+            return positions_db.record_trade(db, trade, currency, now)

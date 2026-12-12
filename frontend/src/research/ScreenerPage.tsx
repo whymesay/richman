@@ -1,5 +1,7 @@
 import { Link, useLoaderData, useRevalidator, useSearchParams } from 'react-router';
+import { BrandIcon } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
+import { PageHeading } from '../shared/page-heading';
 import { SearchField } from '../shared/search-field';
 import { StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
@@ -7,9 +9,10 @@ import { stockPath } from '../stocks/contract';
 import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { loadScreener } from './api';
 import { comparisonIds, comparisonLimit, comparisonPath, comparisonProblem } from './comparison';
-import type { ScreenerRow, Unit } from './contract';
+import type { ScreenerRow } from './contract';
 import { reportPath } from './researchActions';
-import { EvidenceLinks, PageHeading, Panel, formatNumber, labelSymbol, signed, sourceLabel } from './ui';
+import { EvidenceLinks, Panel, formatNumber, labelSymbol, sourceLabel } from './ui';
+import { CloseTrend, Movement } from './PriceTrend';
 import './screener.css';
 
 const columns = [
@@ -42,23 +45,6 @@ function compareRows(left: ScreenerRow, right: ScreenerRow, metric: SortMetric, 
   if (a !== null && b === null) return -1;
   if (a !== null && b !== null && a !== b) return ascending ? a - b : b - a;
   return left.symbol.localeCompare(right.symbol) || left.instrumentId.localeCompare(right.instrumentId);
-}
-
-function Movement({ value, unit }: { value: number | null; unit?: Unit }) {
-  const direction = value === null || value === 0 ? undefined : value > 0 ? 'up' : 'down';
-  return <span className="research-delta" data-direction={direction}>{signed(value, unit)}</span>;
-}
-
-function CloseTrend({ row }: { row: ScreenerRow }) {
-  if (row.return20Pct === null) return null;
-  const closes = row.closeHistory.slice(-21).map(({ close }) => close);
-  const bottom = Math.min(...closes);
-  const span = Math.max(...closes) - bottom;
-  const points = closes.map((price, i) => `${1 + i * 3.4},${span ? 18 - 16 * (price - bottom) / span : 10}`);
-  return <svg className="screener-trend" viewBox="0 0 70 20" aria-hidden="true"
-    data-direction={row.return20Pct === 0 ? undefined : row.return20Pct > 0 ? 'up' : 'down'}>
-    <polyline points={points.join(' ')} stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" fill="none" />
-  </svg>;
 }
 
 function ScreenerSummary({ rows, total }: { rows: ScreenerRow[]; total: number }) {
@@ -222,7 +208,7 @@ export function ScreenerPage() {
             <span role="status">{problem ?? (selected.length === 1 ? '再选 1 个' : `已选 ${selected.length} / ${comparisonLimit}`)}</span>
             {chosen.map((row) => <button type="button" className="button-quiet" key={row.instrumentId}
               aria-label={`移除 ${row.symbol}`} onClick={() => toggle(row.instrumentId)}>
-              {row.symbol}<span aria-hidden="true">×</span>
+              {row.symbol}<BrandIcon name="close" />
             </button>)}
           </div>
           <div className="screener-selection-actions">

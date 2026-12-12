@@ -1,10 +1,10 @@
 import { useId, useState } from 'react';
-import type { PointerEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Link, useLoaderData, useLocation, useSearchParams } from 'react-router';
 import { BrandIcon } from '../shared/brand-icon';
 import type { BrandIconName } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
-import { PageArt, PageHero } from '../shared/page-art';
+import { PageHeading } from '../shared/page-heading';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
@@ -15,14 +15,11 @@ import type { Evidence, Mark, Period, Report, Signal } from './contract';
 import { reportPath } from './researchActions';
 import {
   ArchiveForm, ArchivePager, CalendarList, Claims, DataTable, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
-  NewResearchNotice, PageHeading, Panel, SourcesTable, ThesisReviewDetails, archiveClearPath, formatNumber, labelSymbol,
+  NewResearchNotice, Panel, SourcesTable, ThesisReviewDetails, archiveClearPath, formatNumber, labelSymbol,
   modelDiagnosticLabel, periodLabel, signed, sourceLabel, useResearchAction,
 } from './ui';
 import { useVisibleResearch } from './useVisibleResearch';
-import './dashboard-brand.css';
 import './dashboard.css';
-
-const brandAssetPath = `${import.meta.env.BASE_URL}brand/`;
 
 const kinds: Record<string, string> = {
   price: '量价异动', volume: '成交量', relative: '相对强弱', divergence: '跨市场背离', probability: '隐含概率',
@@ -39,7 +36,7 @@ const categoryIcons: Record<Mark['category'], BrandIconName> = {
 
 function MarketCategoryIcon({ category }: { category: Mark['category'] }) {
   return <span className="dash-tile-symbol" aria-hidden="true">
-    <BrandIcon name={categoryIcons[category]} size={24} />
+    <BrandIcon name={categoryIcons[category]} />
   </span>;
 }
 
@@ -71,55 +68,39 @@ function MarkTime({ mark }: { mark: Mark }) {
 
 function Tile({ mark, report }: { mark: Mark; report: Report }) {
   const contextId = useId();
-  const [pressedPointer, setPressedPointer] = useState<number | null>(null);
   const change = report.changes.find((item) => item.id === mark.id);
   const move = mark.category === 'probability' ? change?.delta ?? null : mark.move;
   const unit = mark.category === 'probability' ? 'pp' : mark.moveUnit;
   const direction = move && move < 0 ? 'down' : move && move > 0 ? 'up' : undefined;
   const to = markDestination(mark);
   const identity = <>
-    <MarketCategoryIcon category={mark.category} />
-    <span className="dash-tile-identity-text">
-      <strong className="dash-tile-label">{mark.name}</strong>
-      <span className="dash-tile-context" id={contextId}>
-        <span className="dash-tile-category">{categoryLabels[mark.category]}</span>
-        {mark.source === 'demo' ? <FixtureBadge /> : <span className="dash-tile-source">{sourceLabel[mark.source] ?? mark.source}</span>}
-      </span>
+    <strong>{mark.name}</strong>
+    <span className="dash-tile-context" id={contextId}>
+      {categoryLabels[mark.category]}
+      <span>{mark.source === 'demo' ? '本地样例' : sourceLabel[mark.source] ?? mark.source}</span>
     </span>
   </>;
-  function releasePress(event: PointerEvent<HTMLLIElement>) {
-    if (event.pointerId === pressedPointer) setPressedPointer(null);
-  }
-  return (
-    <li className="research-tile" data-category={mark.category} data-pressed={pressedPointer !== null ? '' : undefined}
-      onPointerDown={(event) => {
-        if (event.isPrimary && event.pointerType !== 'mouse') setPressedPointer(event.pointerId);
-      }}
-      onPointerUp={releasePress} onPointerCancel={releasePress} onLostPointerCapture={releasePress}>
-      <span className="dash-tile-light" aria-hidden="true" />
-      <div className="research-tile-top">
-        {to ? <Link className="dash-tile-identity dash-tile-link" to={to} aria-label={mark.name}
-          aria-describedby={contextId}>{identity}</Link>
-          : <div className="dash-tile-identity">{identity}</div>}
+
+  return <li className="research-tile">
+    <div className="research-tile-top">
+      {to ? <Link className="dash-tile-identity dash-tile-link" to={to} aria-label={mark.name}
+        aria-describedby={contextId}>{identity}</Link> : <div className="dash-tile-identity">{identity}</div>}
+    </div>
+    <div className="research-tile-value">
+      <div className="research-tile-price">
+        <strong>{formatNumber(mark.value)}</strong>{' '}
+        <span>{mark.unit}</span>
       </div>
-      <div className="research-tile-value">
-        <div className="research-tile-price">
-          <strong>{formatNumber(mark.value)}</strong>{' '}
-          <span>{mark.unit}</span>
-        </div>
-        {move !== null && <span className="research-delta-pill" data-direction={direction}>
-          <span className="sr-only">本期变动 </span>
-          {direction && <span aria-hidden="true">{direction === 'up' ? '↗' : '↘'}</span>}{signed(move, unit)}
-        </span>}
-      </div>
-      <div className="research-tile-bottom">
-        <MarkFreshness mark={mark} />
-        <div className="research-tile-meta"><MarkTime mark={mark} />
-          <EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} />
-        </div>
-      </div>
-    </li>
-  );
+      {move !== null && <span className="research-delta" data-direction={direction}>
+        <span className="sr-only">本期变动 </span>{signed(move, unit)}
+      </span>}
+    </div>
+    <div className="research-tile-bottom">
+      <MarkFreshness mark={mark} />
+      <span className="research-tile-time"><MarkTime mark={mark} /></span>
+    </div>
+    <EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} />
+  </li>;
 }
 
 function MarketMatrix({ report }: { report: Report }) {
@@ -172,7 +153,7 @@ function MarketMatrix({ report }: { report: Report }) {
                 return (
                   <tr key={mark.id}>
                     <th scope="row">
-                      <div className="dash-asset-cell" data-category={mark.category}>
+                      <div className="dash-asset-cell">
                         <MarketCategoryIcon category={mark.category} />
                         <div className="dash-tile-identity-text">
                           {to ? <Link className="dash-asset-link" to={to}>{mark.name}</Link> : <span>{mark.name}</span>}
@@ -183,11 +164,7 @@ function MarketMatrix({ report }: { report: Report }) {
                     <td className="table-number">
                       <strong>{formatNumber(mark.value)}</strong> <span className="research-muted">{mark.unit}</span>
                     </td>
-                    <td className="table-number">
-                      <div className="dash-delta-cell">
-                        <span className="research-delta-pill" data-direction={dir}>{signed(move, unit)}</span>
-                      </div>
-                    </td>
+                    <td className="table-number"><span className="research-delta" data-direction={dir}>{signed(move, unit)}</span></td>
                     <td>
                       <span className="research-tile-name">
                         <span className={`dash-dot is-${status}`} aria-hidden="true" />
@@ -300,7 +277,7 @@ function CrossMarket({ report, action }: { report: Report; action?: ReactNode })
         <p className="research-muted">同日收益相关性 · −1 至 +1</p>
         {report.relationships.map((relation) => {
           const corr = relation.correlation;
-          const direction = corr === null || corr === 0 ? undefined : corr > 0 ? 'up' : 'down';
+          const polarity = corr === null ? '—' : corr > 0 ? '正相关' : corr < 0 ? '负相关' : '零相关';
           return (
             <div className="dash-corr-row" key={`${relation.left}-${relation.right}`}>
               <div className="dash-corr-pair">
@@ -317,9 +294,10 @@ function CrossMarket({ report, action }: { report: Report; action?: ReactNode })
                 {corr !== null && <span className={`dash-corr-fill ${corr < 0 ? 'is-neg' : 'is-pos'}`}
                   style={{ width: `${Math.abs(corr) * 50}%` }} />}
               </div>
-              <span className="dash-corr-val research-delta" data-direction={direction}>
-                {direction === 'up' ? '+' : ''}{formatNumber(corr)}
-              </span>
+              <div className="dash-corr-reading">
+                <strong>{corr !== null && corr > 0 ? '+' : ''}{formatNumber(corr)}</strong>
+                {corr !== null && <small>{polarity}</small>}
+              </div>
             </div>
           );
         })}
@@ -345,26 +323,22 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
   const events = archived ? report.events : report.events.slice(0, 4);
   const theses = archived ? report.theses : report.theses.slice(0, 5);
   const radarPath = `/radar?${new URLSearchParams({ reportId: report.id })}`;
-  const probabilitySignals = report.signals.filter((signal) => signal.kind === 'probability');
-  const prioritySignals = probabilitySignals.length > 0 ? probabilitySignals : report.signals.slice(0, 3);
+  const probabilitySignal = report.signals.find((signal) => signal.kind === 'probability');
+  const prioritySignals = probabilitySignal
+    ? [probabilitySignal, ...report.signals.filter((signal) => signal.kind !== 'probability').slice(0, 2)]
+    : report.signals.slice(0, 3);
 
   return <div className="research-stack research-report">
     {highlights.length > 0 && <ul className="research-tiles" aria-label="主要市场观察">{highlights.map((mark) => <Tile key={mark.id} mark={mark} report={report} />)}</ul>}
     <section className="research-lead" aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
-        <div className={archived ? undefined : 'dashboard-report-heading'}>
-          {!archived && <img className="dashboard-report-icon" src={`${brandAssetPath}dashboard-research-v2.webp`} width={48} height={48}
-            alt="" loading="lazy" decoding="async" />}
-          <div>
-            <div className="research-meta">
-              <span className="research-tag">{periodLabel[report.period]}研判</span>
-              <MethodLabel method={report.method} />
-              {report.model && <span>{report.model}</span>}
-              {report.marks.some((mark) => mark.source === 'demo') && <FixtureBadge />}
-            </div>
-            <h2 id="research-lead-title">{report.reading.headline}</h2>
-          </div>
+        <div className="research-meta">
+          <span className="research-lead-period">{periodLabel[report.period]}研判</span>
+          <MethodLabel method={report.method} />
+          {report.model && <span>{report.model}</span>}
+          {report.marks.some((mark) => mark.source === 'demo') && <FixtureBadge />}
         </div>
+        <h2 id="research-lead-title">{report.reading.headline}</h2>
         {report.method === 'rules' && report.modelDiagnostic && <p className="research-note">
           {report.modelDiagnostic.model && <>{report.modelDiagnostic.model} · </>}{modelDiagnosticLabel(report.modelDiagnostic)}
         </p>}
@@ -373,7 +347,7 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
           <h3>待验证判断</h3><Claims items={report.reading.pendingJudgments} evidence={report.evidence} reportId={report.id} />
         </section>}
       </div>
-      <aside className="research-lead-aside" aria-label="研究遥测">
+      <aside className="research-lead-aside" aria-label="报告概况">
         <dl className="dash-kpis">
           <div className="dash-kpi"><dt>观测标的</dt><dd>{report.marks.length}</dd></div>
           <div className="dash-kpi"><dt>规则信号</dt><dd>{report.signals.length}</dd></div>
@@ -391,11 +365,7 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
           <div className="dash-telemetry-item">
             <dt>研究焦点</dt>
             <dd>
-              {report.focus.length ? (
-                <div className="dash-focus-chips">
-                  {report.focus.map((item) => <span className="dash-focus-chip" key={item}>{item}</span>)}
-                </div>
-              ) : '等待有效线索'}
+              {report.focus.length ? report.focus.join('、') : '暂无'}
             </dd>
           </div>
           <div className="dash-telemetry-item"><dt>报告生成</dt><dd><UtcTime value={report.createdAt} /></dd></div>
@@ -423,7 +393,7 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
         <CrossMarket report={report} action={<Link className="text-link" to={radarPath}>机会雷达 ↗</Link>} />
         {prioritySignals.length > 0 && (
           <Panel
-            title={probabilitySignals.length > 0 ? '盘口信号' : '重点规则信号'}
+            title="重点规则信号"
             action={<Link className="text-link" to={radarPath}>全部 {report.signals.length} 条 ↗</Link>}
           >
             <SignalList signals={prioritySignals} evidence={report.evidence} reportId={report.id} />
@@ -515,6 +485,8 @@ export function OverviewPage() {
         <span>数据源 {report.sources.length}</span>
       </div>}
       <nav className="dash-tools" aria-label="常用研究工具">
+        <Link className="text-link" to="/watchlist">自选看板</Link>
+        <Link className="text-link" to="/daily">每日摘要</Link>
         <Link className="text-link" to="/screener">标的筛选</Link>
         <Link className="text-link" to="/workspace">AI 研究工作台</Link>
         <Link className="text-link" to="/history">研究历史</Link>
@@ -561,13 +533,11 @@ export function RadarPage() {
         <div className="research-feed">
           {signals.length ? <SignalList signals={signals} evidence={report.evidence} reportId={report.id} /> :
             <StatePanel layout="compact" title={kind ? '该类别暂无匹配信号' : '本轮暂无规则信号'}
-              illustration={<PageArt theme="radar" kind="empty" />}
               actions={kind && <button type="button" className="button-quiet" onClick={() => selectKind('')}>查看全部信号</button>} />}
         </div>
       </Panel>
       <CrossMarket report={report} />
     </div> : <StatePanel title="暂无研究信号" description="生成一份市场报告后，可在这里查看已触发的规则信号。"
-      illustration={<PageArt theme="radar" kind="empty" />}
       actions={<Link to="/" className="research-ghost-link">前往市场总览</Link>} />}
   </>;
 }
@@ -577,7 +547,9 @@ export function HistoryPage() {
   const [query] = useSearchParams();
   const filtered = ['start', 'end', 'instrument', 'thesis', 'task', 'cursor'].some((key) => Boolean(query.get(key)));
   const countLabel = `本页 ${reports.length} 份`;
-  return <><PageHero theme="history" title="研究历史" description="按日期、标的、主题或任务查找归档，并重新打开报告当时的证据。" />
+  return <><PageHeading title="研究历史" description="按日期、标的、主题或任务查找归档，并重新打开报告当时的证据。">
+    <Link className="research-ghost-link" to="/workspace/history">AI 研究历史</Link>
+  </PageHeading>
     <div className="research-stack">
       <Panel title="筛选报告"><ArchiveForm instruments={instruments} theses={theses} monitors={monitors} /></Panel>
       <Panel title="已保存的报告" headingId="archive-reports-heading" action={!(previousCursor || nextCursor) &&
@@ -587,7 +559,7 @@ export function HistoryPage() {
             <h3><Link className="text-link" to={reportPath(report.id)} state={{ historySearch: query.toString() }}>{report.headline}</Link></h3><MethodLabel method={report.method} />
           </div>
           <p className="research-meta"><span>{periodLabel[report.period]} · <UtcTime value={report.createdAt} /></span></p>
-        </li>)}</ol></div> : <StatePanel layout="compact" illustration={<PageArt theme="history" kind="empty" />}
+        </li>)}</ol></div> : <StatePanel layout="compact"
           title={filtered ? '暂无匹配报告' : '暂无研究归档'}
           description={filtered ? '调整日期、标的或其他筛选条件，再查看已保存的报告。' : '在市场总览生成研究后，可在此打开报告及原始证据。'}
           actions={filtered ? <Link className="secondary-button" to={archiveClearPath(query)}>清除筛选</Link> :

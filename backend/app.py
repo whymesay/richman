@@ -29,6 +29,9 @@ from .notifications import brief_notifier_from_env, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
 from .research import ResearchEngine, research_database_path
 from .research_api import router as research_router
+from .research_alerts_api import router as alerts_router
+from .research_boards import router as boards_router
+from .research_quality import router as quality_router
 from .research_store import ResearchStore
 from .vendor_config import demo_data_enabled
 
@@ -220,6 +223,9 @@ def create_app(
     )
     app.include_router(prediction_router)
     app.include_router(research_router)
+    app.include_router(alerts_router)
+    app.include_router(boards_router)
+    app.include_router(quality_router)
     return app
 
 

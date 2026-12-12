@@ -91,14 +91,6 @@
 .screener-table tbody tr[data-selected='true']:is(:hover, :focus-within) {
   --table-row-background: color-mix(in srgb, var(--accent) 15%, var(--surface));
 }
-.screener-trend {
-  display: block;
-  inline-size: 68px;
-  margin: 2px 0 0 auto;
-  color: var(--secondary);
-}
-.screener-trend[data-direction='up'] { color: var(--up); }
-.screener-trend[data-direction='down'] { color: var(--down); }
 .screener-benchmark { color: var(--accent); text-decoration: none; }
 .screener-benchmark:hover { text-decoration: underline; text-underline-offset: 3px; }
 .screener-selection, .screener-chips, .screener-selection-actions {

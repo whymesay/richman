@@ -140,31 +140,72 @@ class PredictionStats(PredictionMetrics):
 
 
 class BacktestSample(_PriceOutcome):
+    signalStartDate: date
     signalDate: date
     retrospective: bool
     maxAdverseExcursionRatio: float
+    directionalReturnRatio: float
+    feeRatio: float
+    netDirectionalReturnRatio: float
+    netLongReturnRatio: float
+    excessReturnRatio: float
 
 
 class ReplayMetrics(_MetricsModel):
     sampleCount: int
     hitRate: float | None
     meanDirectionalReturnRatio: float | None
+    meanNetDirectionalReturnRatio: float | None
+    meanNetLongReturnRatio: float | None
+    meanExcessReturnRatio: float | None
 
 
-class BacktestResult(_MetricsModel):
+class EquityPoint(_MetricsModel):
+    sessionDate: date
+    strategy: float
+    benchmark: float
+    drawdownRatio: float
+    entrySignalDate: date | None
+
+
+class StrategyWindow(_MetricsModel):
+    startDate: date | None
+    endDate: date | None
+    tradeCount: int
+    retrospectiveCount: int
+    overlapCount: int
+    depletedOn: date | None
+    netReturnRatio: float | None
+    maxDrawdownRatio: float | None
+    benchmarkReturnRatio: float | None
+    benchmarkMaxDrawdownRatio: float | None
+    excessReturnRatio: float | None
+    equityCurve: list[EquityPoint]
+
+
+class StrategyReplay(_MetricsModel):
+    splitDate: date | None
+    crossingCount: int
+    pointInTimeOnly: bool
+    full: StrategyWindow
+    inSample: StrategyWindow
+    outOfSample: StrategyWindow
+
+
+class BacktestResult(ReplayMetrics):
     instrumentId: str
     source: str
+    lastSessionDate: date | None
     horizon: int
     lookback: int
+    feeBpsPerSide: _FeeBpsPerSide
     rule: str
     limitations: list[str]
-    sampleCount: int
-    hitRate: float | None
-    meanDirectionalReturnRatio: float | None
     meanMaxAdverseExcursionRatio: float | None
     samples: list[BacktestSample]
     pointInTime: ReplayMetrics
     retrospective: ReplayMetrics
+    strategy: StrategyReplay
 
 
 class EventStudySample(_MetricsModel):
@@ -632,9 +673,13 @@ def _signal_direction(window: list[_Observation]) -> _Direction | None:
 
 
 def _replay_metrics(samples: list[BacktestSample]) -> ReplayMetrics:
-    return ReplayMetrics(sampleCount=len(samples), hitRate=_mean(row.hit for row in samples),
-                         meanDirectionalReturnRatio=_mean(row.returnRatio if row.direction == "bullish" else -row.returnRatio
-                                                          for row in samples))
+    return ReplayMetrics(
+        sampleCount=len(samples), hitRate=_mean(row.hit for row in samples),
+        meanDirectionalReturnRatio=_mean(row.directionalReturnRatio for row in samples),
+        meanNetDirectionalReturnRatio=_mean(row.netDirectionalReturnRatio for row in samples),
+        meanNetLongReturnRatio=_mean(row.netLongReturnRatio for row in samples),
+        meanExcessReturnRatio=_mean(row.excessReturnRatio for row in samples),
+    )
 
 
 def _stale_replay_note(overview: Overview) -> str:
@@ -643,13 +688,93 @@ def _stale_replay_note(overview: Overview) -> str:
     return ""
 
 
+def _strategy_window(
+    history: list[_Observation], samples: list[BacktestSample], fee_bps_per_side: float,
+) -> StrategyWindow:
+    """Mark one position at each close. An exit releases its capital before a same-close entry."""
+    first = history[0].bar if history else None
+    last = history[-1].bar if history else None
+    result = StrategyWindow(
+        startDate=first.sessionDate if first else None, endDate=last.sessionDate if last else None,
+        tradeCount=0, retrospectiveCount=0, overlapCount=0, depletedOn=None,
+        netReturnRatio=None, maxDrawdownRatio=None, benchmarkReturnRatio=None,
+        benchmarkMaxDrawdownRatio=None, excessReturnRatio=None, equityCurve=[],
+    )
+    if first is None or last is None or first is last or not samples:
+        return result
+
+    entries = {sample.entryDate: sample for sample in samples}
+    fee = fee_bps_per_side / 10_000
+    equity = basis = peak = benchmark = benchmark_peak = 1.0
+    worst = benchmark_worst = 0.0
+    active = None
+    for observation in history:
+        day, close = observation.bar.sessionDate, observation.bar.close
+        if active is not None:
+            if day == active.endDate:
+                equity = max(0.0, basis * (1 + active.netDirectionalReturnRatio))
+                active = None
+            else:
+                sign = 1 if active.direction == "bullish" else -1
+                equity = max(0.0, basis * (1 + sign * _return_ratio(active.entryClose, close) - fee))
+        entry_signal = None
+        if equity > 0 and (entry := entries.get(day)) is not None:
+            if active is None:
+                active, basis = entry, equity
+                equity = basis * (1 - fee)
+                entry_signal = entry.signalDate
+                result.tradeCount += 1
+                result.retrospectiveCount += int(entry.retrospective)
+            else:
+                result.overlapCount += 1
+        if equity == 0 and result.depletedOn is None:
+            result.depletedOn = day
+            active = None
+        if benchmark > 0:
+            value = close / first.close
+            benchmark = max(0.0, value - fee - (value * fee if day == last.sessionDate else 0))
+        peak, benchmark_peak = max(peak, equity), max(benchmark_peak, benchmark)
+        drawdown = equity / peak - 1
+        worst = min(worst, drawdown)
+        benchmark_worst = min(benchmark_worst, benchmark / benchmark_peak - 1)
+        result.equityCurve.append(EquityPoint(
+            sessionDate=day, strategy=equity, benchmark=benchmark, drawdownRatio=drawdown, entrySignalDate=entry_signal,
+        ))
+    result.netReturnRatio = equity - 1
+    result.benchmarkReturnRatio = benchmark - 1
+    result.excessReturnRatio = equity - benchmark
+    result.maxDrawdownRatio = worst
+    result.benchmarkMaxDrawdownRatio = benchmark_worst
+    return result
+
+
+def _strategy_replay(
+    history: list[_Observation], samples: list[BacktestSample], fee_bps_per_side: float,
+    split_date: date | None, point_in_time_only: bool,
+) -> StrategyReplay:
+    if split_date is None and len(history) >= 2:
+        split_date = history[max(1, len(history) * 7 // 10) - 1].bar.sessionDate
+    eligible = [sample for sample in samples if not (point_in_time_only and sample.retrospective)]
+    # Neither a lookback nor a holding window may straddle the split.
+    boundary = bisect_right(history, split_date, key=lambda row: row.bar.sessionDate) if split_date is not None else len(history)
+    early = [sample for sample in eligible if split_date is None or sample.endDate <= split_date]
+    later = [sample for sample in eligible if split_date is not None and sample.signalStartDate > split_date]
+    return StrategyReplay(
+        splitDate=split_date, crossingCount=len(eligible) - len(early) - len(later), pointInTimeOnly=point_in_time_only,
+        full=_strategy_window(history, eligible, fee_bps_per_side),
+        inSample=_strategy_window(history[:boundary], early, fee_bps_per_side),
+        outOfSample=_strategy_window(history[boundary:], later, fee_bps_per_side),
+    )
+
+
 @validate_call
 def backtest_direction(
     overview: Overview, horizon: _Horizon, lookback: _Lookback, *, archives: Iterable[tuple[datetime, Overview]] = (),
+    fee_bps_per_side: _FeeBpsPerSide = 0, split_date: date | None = None, point_in_time_only: bool = False,
 ) -> BacktestResult:
     history = _observations(overview)
     entries = {row.previous_date: index for index, row in enumerate(history[:-horizon]) if row.previous_date is not None}
-    decisions: dict[date, tuple[_Direction | None, bool]] = {}
+    decisions: dict[date, tuple[_Direction | None, bool, date]] = {}
     if entries:
         versions = ((max(at, snapshot.marketMeta.fetchedAt or at), _observations(snapshot)) for at, snapshot in archives)
         has_archive = False
@@ -672,7 +797,7 @@ def backtest_direction(
                     continue
                 window = observed[signal - lookback:signal + 1]
                 if _contiguous(window):
-                    decisions[day] = (_signal_direction(window), retrospective)
+                    decisions[day] = (_signal_direction(window), retrospective, window[0].bar.sessionDate)
             has_archive = True
             if len(decisions) == len(entries):
                 break
@@ -680,29 +805,40 @@ def backtest_direction(
     samples = []
     point_in_time, reconstructed = [], []
     for day, entry in entries.items():
-        direction, retrospective = decisions.get(day, (None, False))
+        direction, retrospective, signal_start = decisions.get(day, (None, False, day))
         if direction is None:
             continue
         window = history[entry:entry + horizon + 1]
         if _contiguous(window):
             outcome = _outcome(direction, window[0], window[-1], window[1:])
-            sample = BacktestSample(**outcome.model_dump(), signalDate=day, retrospective=retrospective)
+            gross = outcome.returnRatio if direction == "bullish" else -outcome.returnRatio
+            fee = _round_trip_fee_ratio(outcome.entryClose, outcome.endClose, fee_bps_per_side)
+            net, long_net = gross - fee, outcome.returnRatio - fee
+            sample = BacktestSample(
+                **outcome.model_dump(), signalStartDate=signal_start, signalDate=day, retrospective=retrospective,
+                directionalReturnRatio=gross, feeRatio=fee, netDirectionalReturnRatio=net,
+                netLongReturnRatio=long_net, excessReturnRatio=net - long_net,
+            )
             samples.append(sample)
             (reconstructed if retrospective else point_in_time).append(sample)
     signal_basis = "信号使用下一交易日收盘前首次归档的完整日线。"
     if reconstructed:
         signal_basis += f" 有 {len(reconstructed)} 个回溯样本缺少时点归档，使用首次归档或当前可用日线。"
     return BacktestResult(
-        instrumentId=overview.instrument.id, source=overview.marketMeta.source, horizon=horizon, lookback=lookback,
+        instrumentId=overview.instrument.id, source=overview.marketMeta.source,
+        lastSessionDate=history[-1].bar.sessionDate if history else None,
+        horizon=horizon, lookback=lookback, feeBpsPerSide=fee_bps_per_side,
         rule=f"连续 {lookback} 个收盘涨幅为正则看涨，为负则看跌。下一交易日收盘入场，第 {horizon} 个后续交易日收盘离场。",
         limitations=[
             signal_basis + _stale_replay_note(overview),
             "日线缺口使窗口失效。收益使用当前可用的日线，可能经过复权或修订。",
-            "持有窗口可能重叠。方向收益为看涨的标的收益或看跌的标的收益取反，未计费用、股息和实际成交约束。",
+            "同窗口做多以相同入场和离场收盘价计算，两者均按双边成交金额扣费。净超额为扣费后方向收益减去做多净收益。",
+            "持有窗口可能重叠，均值为单次信号的平均结果。回放假设按收盘价成交，未另计滑点、借券成本或股息。",
             "这些样本是历史规则信号，独立于已发布预测的统计。",
         ],
         **_replay_metrics(samples).model_dump(), pointInTime=_replay_metrics(point_in_time), retrospective=_replay_metrics(reconstructed),
         meanMaxAdverseExcursionRatio=_mean(row.maxAdverseExcursionRatio for row in samples), samples=samples,
+        strategy=_strategy_replay(history, samples, fee_bps_per_side, split_date, point_in_time_only),
     )
 
 

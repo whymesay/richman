@@ -10,7 +10,7 @@ type SearchFieldProps = Omit<ComponentPropsWithRef<'input'>, 'defaultValue' | 'o
 };
 
 export function SearchIcon() {
-  return <BrandIcon name="search" className="ui-search-icon" size={18} />;
+  return <BrandIcon name="search" className="ui-search-icon" />;
 }
 
 export function SearchField({ className, clearLabel = '清除搜索', type = 'search', value, onValueChange, ...input }: SearchFieldProps) {
@@ -23,9 +23,7 @@ export function SearchField({ className, clearLabel = '清除搜索', type = 'se
         event.currentTarget.parentElement?.querySelector('input')?.focus({ preventScroll: true });
         onValueChange('');
       }}>
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-        <path d="m5 5 6 6m0-6-6 6" />
-      </svg>
+      <BrandIcon name="close" />
     </button>}
   </div>;
 }

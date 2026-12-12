@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FocusEvent, ReactNode, RefObject } from 'react';
+import { BrandIcon } from './brand-icon';
 
 type ScrollEdges = 'none' | 'start' | 'middle' | 'end';
 
@@ -65,6 +66,7 @@ export function TableFrame({ label, children, className, viewportRef, scrollHint
 }
 
 type NoticeTone = 'info' | 'success' | 'warning' | 'error';
+const noticeIcon = { info: 'info', success: 'check', warning: 'alert', error: 'alert' } as const;
 
 export function Notice({ children, tone = 'info', announce, className }: {
   children: ReactNode;
@@ -74,7 +76,7 @@ export function Notice({ children, tone = 'info', announce, className }: {
 }) {
   return <div className={className ? `ui-notice ${className}` : 'ui-notice'} data-tone={tone}
     role={announce === 'assertive' ? 'alert' : announce === 'polite' ? 'status' : undefined}>
-    <span className="ui-notice-icon" aria-hidden="true" />
+    <BrandIcon className="ui-notice-icon" name={noticeIcon[tone]} />
     <div className="ui-notice-copy">{children}</div>
   </div>;
 }

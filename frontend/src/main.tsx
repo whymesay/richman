@@ -3,7 +3,7 @@ import type { KeyboardEvent, MouseEvent, PropsWithChildren } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Link, NavLink, Outlet, ScrollRestoration, createBrowserRouter, isRouteErrorResponse, matchPath,
-  useLocation, useNavigate, useNavigation, useNavigationType, useRevalidator, useRouteError,
+  useLocation, useMatches, useNavigate, useNavigation, useNavigationType, useRevalidator, useRouteError,
 } from 'react-router';
 import type { Location, ShouldRevalidateFunctionArgs } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
@@ -12,11 +12,14 @@ import { marketListPath } from './prediction-markets/contract';
 import { MarketDetailPage } from './prediction-markets/MarketDetail';
 import { MarketListPage } from './prediction-markets/MarketList';
 import { MarketBackLink, restoreMarketListFocus } from './prediction-markets/navigation';
-import { loadInstruments, loadOverview } from './stocks/api';
-import { cryptoPath, stocksPath } from './stocks/contract';
+import { loadInstruments, loadOverview, readInstruments } from './stocks/api';
+import type { InstrumentDetail } from './stocks/api';
+import { cryptoPath, stockPath, stocksPath } from './stocks/contract';
+import type { Instrument } from './stocks/contract';
+import { instrumentMatch } from './stocks/instrumentSearch';
 import {
-  loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
-  loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadSettings, loadTheses,
+  loadEarnings, loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
+  loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadScreener, loadSettings, loadTheses,
   loadWorkspace, submitWorkspace, workspacePath,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
@@ -49,11 +52,22 @@ function shouldRevalidateReport({ currentUrl, nextUrl, defaultShouldRevalidate, 
   return defaultShouldRevalidate;
 }
 
-type NavigationItem = [label: string, path: string, icon: BrandIconName];
+// A client-side filter does not change the data fetched by the route loader.
+function revalidateFor(...keys: string[]) {
+  return ({ currentUrl, nextUrl, formMethod, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) => {
+    if (!formMethod && currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search
+      && keys.every((key) => currentUrl.searchParams.get(key) === nextUrl.searchParams.get(key))) return false;
+    return defaultShouldRevalidate;
+  };
+}
+
+type NavigationItem = [label: string, path: string, icon: BrandIconName, detail?: string];
 
 const navigationGroups: { title: string; items: NavigationItem[] }[] = [
   { title: '研究中心', items: [
     ['市场总览', '/', 'overview'],
+    ['标的筛选', '/screener', 'search'],
+    ['财报与预期', '/earnings', 'calendar'],
     ['情报中心', '/intelligence', 'intelligence'],
     ['机会雷达', '/radar', 'radar'],
     ['投资主题', '/thesis', 'thesis'],
@@ -79,7 +93,8 @@ const navigationGroups: { title: string; items: NavigationItem[] }[] = [
 const navigationItems = navigationGroups.flatMap(({ items }) => items);
 const compactNavigation = '(max-width: 1040px)';
 const navigationKeywords: Record<string, string> = {
-  '/': '首页 overview dashboard', '/intelligence': '新闻 news', '/radar': '信号 signal',
+  '/': '首页 overview dashboard', '/screener': '选股 量比 相对强弱 screener', '/intelligence': '新闻 news', '/radar': '信号 signal',
+  '/earnings': '财报日历 预期差 每股收益 earnings consensus EPS',
   '/thesis': '论点 thesis', [stocksPath]: '股票 stock equity', [cryptoPath]: '币 crypto BTC',
   [marketListPath]: '预测市场 prediction polymarket', '/macro': 'CPI 利率 macro',
   '/portfolio': '资产 组合 portfolio holdings', '/lab': '实验 lab backtest', [workspacePath]: '提问 workspace',
@@ -155,6 +170,9 @@ function TerminalJump() {
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [catalog, setCatalog] = useState<Instrument[]>();
+  const [failed, setFailed] = useState(false);
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const shortcut = navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K';
@@ -163,10 +181,36 @@ function TerminalJump() {
     title,
     items: items.filter(([label, path]) => terms.every((term) => `${label} ${path} ${navigationKeywords[path]}`.toLowerCase().includes(term))),
   })).filter(({ items }) => items.length > 0);
+  if (terms.length && catalog) {
+    const exact: NavigationItem[] = [];
+    const partial: NavigationItem[] = [];
+    for (const item of catalog) {
+      const match = instrumentMatch(item, query);
+      if (!match) continue;
+      const result: NavigationItem = [item.symbol, stockPath(item.id), item.assetClass === 'crypto' ? 'crypto' : 'stocks',
+        [item.name !== item.symbol && item.name, item.assetClass === 'crypto' ? '加密货币' : item.mic ?? '美股'].filter(Boolean).join(' · ')];
+      (match === 'exact' ? exact : partial).push(result);
+    }
+    if (exact.length) groups.unshift({ title: '匹配标的', items: exact });
+    if (partial.length) groups.push({ title: '相关标的', items: partial });
+  }
+
+  useEffect(() => {
+    if (!open || catalog) return;
+    const request = new AbortController();
+    readInstruments(request.signal).then((items) => {
+      if (!request.signal.aborted) setCatalog(items);
+    }).catch(() => {
+      if (!request.signal.aborted) setFailed(true);
+    });
+    return () => request.abort();
+  }, [open, catalog]);
 
   const openJump = useCallback(() => {
     const command = dialog.current;
     if (!command || command.open) return;
+    setFailed(false);
+    setOpen(true);
     command.showModal();
     results.current?.scrollTo(0, 0);
   }, []);
@@ -202,6 +246,8 @@ function TerminalJump() {
       return;
     }
     if (event.key === 'Enter' && event.target === search.current) {
+      // Closing the dialog restores trigger focus before the browser's default Enter action.
+      event.preventDefault();
       const firstPath = groups[0]?.items[0]?.[1];
       if (firstPath) jump(firstPath);
       return;
@@ -229,20 +275,25 @@ function TerminalJump() {
       aria-keyshortcuts="Meta+K Control+K" onClick={openJump}>
       <SearchIcon /><span className="terminal-jump-label">快速跳转</span><kbd aria-hidden="true">{shortcut}</kbd>
     </button>
-    <dialog className="ui-dialog terminal-jump" data-placement="top" aria-label="快速跳转" ref={dialog} onClose={() => setQuery('')} onKeyDown={moveFocus}
+    <dialog className="ui-dialog terminal-jump" data-placement="top" aria-label="快速跳转" ref={dialog}
+      onClose={() => { setOpen(false); setQuery(''); }} onKeyDown={moveFocus}
       onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
       <div className="ui-dialog-head terminal-jump-input">
-        <SearchField autoFocus ref={search} aria-label="搜索页面" placeholder="例如持仓、宏观或行情"
+        <SearchField autoFocus ref={search} aria-label="搜索页面或标的" placeholder="搜索页面、股票代码或交易对" spellCheck={false}
           value={query} onValueChange={updateQuery} />
         <button type="button" className="secondary-button terminal-jump-close" aria-label="关闭快速跳转" onClick={() => dialog.current?.close()}>×</button>
       </div>
       <div className="ui-dialog-body terminal-jump-results" ref={results}>
         {groups.map(({ title, items }) => <section className="terminal-jump-group" key={title}>
           <h2>{title}</h2>
-          {items.map(([label, path, icon]) => <button key={path} type="button" data-current={pathname === path || pathname.startsWith(`${path}/`)}
-            onClick={() => jump(path)}><BrandIcon name={icon} className="terminal-nav-icon" size={20} /><span>{label}</span><span className="terminal-jump-arrow" aria-hidden="true">↗</span></button>)}
+          {items.map(([label, path, icon, detail]) => <button key={path} type="button" data-current={pathname === path || pathname.startsWith(`${path}/`)}
+            onClick={() => jump(path)}><BrandIcon name={icon} className="terminal-nav-icon" /><span>{label}</span>
+            {detail && <small className="terminal-jump-detail">{detail}</small>}
+            <span className="terminal-jump-arrow" aria-hidden="true">↗</span></button>)}
         </section>)}
-        {!groups.length && <StatePanel layout="compact" title="没有匹配的页面" announce="polite" />}
+        {!groups.length && !failed && <StatePanel layout="compact" announce="polite"
+          title={catalog ? '没有匹配的页面或标的' : '正在读取标的目录…'} />}
+        {failed && terms.length > 0 && <p className="terminal-jump-warning" role="status">标的目录暂不可用，仍可搜索页面。重新打开可重试。</p>}
       </div>
       <div className="ui-dialog-actions terminal-jump-hint" aria-hidden="true"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
     </dialog>
@@ -258,23 +309,49 @@ function RouteLoading({ pathname }: { pathname: string }) {
 
 function TerminalFallback() {
   const { pathname } = useLocation();
-  return <TerminalLayout><RouteLoading pathname={pathname} /></TerminalLayout>;
+  return <RouteLoading pathname={pathname} />;
+}
+
+type ReturnLink = { href: string; index: number; scrollLeft: number };
+
+function matchingLinks(container: HTMLElement, href: string) {
+  return Array.from(container.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) => link.href === href);
 }
 
 function TerminalLayout({ children }: PropsWithChildren) {
   const location = useLocation();
   const { pathname } = location;
+  const current = useMatches().at(-1);
+  const symbol = current?.params.instrumentId ? (current.loaderData as InstrumentDetail | undefined)?.overview.instrument.symbol : null;
   const navigation = useNavigation();
   const revalidation = useRevalidator().state;
   const navigationType = useNavigationType();
   const main = useRef<HTMLElement>(null);
   const previousLocation = useRef<Location | null>(null);
+  const returnLinks = useRef(new Map<string, ReturnLink>());
   const shouldFocusAfterRetry = useRef(false);
   const [skeletonKey, setSkeletonKey] = useState<string>();
   const pendingLocation = navigation.state === 'loading' && !navigation.formMethod && navigation.location.pathname !== pathname
     ? navigation.location : null;
   const pendingKey = pendingLocation?.key;
   const skeletonPath = pendingLocation && skeletonKey === pendingKey ? pendingLocation.pathname : null;
+
+  useEffect(() => {
+    if (children) return;
+    const heading = main.current?.querySelector('h1')?.textContent || '金融研究终端';
+    document.title = [symbol, heading, 'richman'].filter(Boolean).join(' · ');
+  }, [children, pathname, symbol, revalidation]);
+
+  function rememberLink(event: MouseEvent<HTMLElement>) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[href]');
+    if (!link || link.target || link.origin !== window.location.origin || link.pathname === pathname) return;
+    const index = matchingLinks(event.currentTarget, link.href).indexOf(link);
+    const scrollLeft = link.closest('.ui-table-viewport')?.scrollLeft ?? 0;
+    const links = returnLinks.current;
+    links.set(location.key, { href: link.href, index, scrollLeft });
+    if (links.size > 40) links.delete(links.keys().next().value!);
+  }
 
   useEffect(() => {
     if (!pendingKey) return;
@@ -305,10 +382,18 @@ function TerminalLayout({ children }: PropsWithChildren) {
       }
     }
     if (from?.pathname === pathname) return;
-    if (matchPath(marketListPath, pathname)) {
-      if (from && navigationType === 'POP' && restoreMarketListFocus(from, location)) return;
-    } else {
-      window.scrollTo(0, 0);
+    if (from && navigationType === 'POP' && main.current) {
+      if (matchPath(marketListPath, pathname) && restoreMarketListFocus(from, location)) return;
+      // ScrollRestoration handles the document. Restore the exact link and its table independently.
+      const saved = returnLinks.current.get(location.key);
+      const link = saved && matchingLinks(main.current, saved.href)[saved.index];
+      if (saved && link?.getClientRects().length) {
+        const viewport = link.closest('.ui-table-viewport');
+        if (viewport) viewport.scrollLeft = saved.scrollLeft;
+        link.focus({ preventScroll: true });
+        link.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        return;
+      }
     }
     main.current?.querySelector('h1')?.focus({ preventScroll: true });
   }, [children, location, navigationType, pathname]);
@@ -334,7 +419,7 @@ function TerminalLayout({ children }: PropsWithChildren) {
       </header>
       <div className="terminal-shell">
         <aside className="terminal-index"><NavigationLinks /></aside>
-        <main className="workspace" id="main-content" ref={main} tabIndex={-1}>
+        <main className="workspace" id="main-content" ref={main} tabIndex={-1} onClickCapture={rememberLink}>
           <div className="terminal-route">
             <div className="terminal-route-content" inert={skeletonPath !== null}>{children ?? <Outlet />}</div>
             {skeletonPath && <div className="terminal-route-loading"><RouteLoading pathname={skeletonPath} /></div>}
@@ -364,12 +449,19 @@ const router = createBrowserRouter([
   {
     path: '/',
     element: <TerminalLayout />,
-    hydrateFallbackElement: <TerminalFallback />,
+    hydrateFallbackElement: <TerminalLayout><TerminalFallback /></TerminalLayout>,
     children: [
       { index: true, loader: loadResearchOverview, shouldRevalidate: shouldRevalidateReport, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await reportPages()).OverviewPage }) },
+      { path: '/screener', loader: loadScreener, errorElement: <ResearchRouteError />,
+        shouldRevalidate: revalidateFor(),
+        lazy: async () => ({ Component: (await import('./research/ScreenerPage')).ScreenerPage }) },
+      { path: '/earnings', loader: loadEarnings, errorElement: <ResearchRouteError />,
+        shouldRevalidate: revalidateFor('instrument', 'start', 'end'),
+        lazy: async () => ({ Component: (await import('./research/EarningsPage')).EarningsPage }) },
       { path: '/intelligence', loader: loadEvents, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).IntelligencePage }) },
-      { path: '/radar', loader: loadRadar, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).RadarPage }) },
+      { path: '/radar', loader: loadRadar, errorElement: <ResearchRouteError />, shouldRevalidate: revalidateFor('reportId'),
+        lazy: async () => ({ Component: (await reportPages()).RadarPage }) },
       { path: '/thesis', loader: loadTheses, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).ThesisPage }) },
       { path: '/macro', loader: loadMacro, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).MacroPage }) },
       { path: '/portfolio', loader: loadPortfolio, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).PortfolioPage }) },
@@ -410,9 +502,7 @@ const router = createBrowserRouter([
         loader: loadMarketList,
         element: <MarketListPage />,
         errorElement: <MarketRouteError />,
-        shouldRevalidate: ({ currentUrl, nextUrl, defaultShouldRevalidate }) => (
-          currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search ? false : defaultShouldRevalidate
-        ),
+        shouldRevalidate: revalidateFor(),
       },
       {
         path: `${marketListPath}/:conditionId`,

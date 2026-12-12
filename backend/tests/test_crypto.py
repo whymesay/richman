@@ -13,6 +13,7 @@ from backend.app import create_app
 from backend.cloud import OpenAIBrief
 from backend.crypto import CryptoMarketProvider, CryptoSource
 from backend.demo import demo_brief
+from backend.market import daily_indicators
 
 
 TODAY = date(2026, 12, 1)
@@ -66,6 +67,56 @@ class CryptoTest(TestCase):
                 snapshot = CryptoMarketProvider.from_env().snapshot(USD)
         self.assertEqual(snapshot.market_meta.source, "demo")
         massive.assert_not_called()
+
+    def test_crypto_indicators_use_completed_utc_days_and_previous_volume(self):
+        def load(_instrument, _start, end):
+            rows = list(week_rows(end, count=301))
+            rows[-1][-1] = 250
+            return rows
+
+        provider = CryptoMarketProvider([CryptoSource("coinbase", "Coinbase Exchange", load)], clock=lambda: self.now)
+        with TestClient(create_app(interpret=demo_brief, crypto_provider=provider)) as client:
+            overview = get_overview(client)
+            self.assertEqual(get_overview(client)["snapshotId"], overview["snapshotId"])
+            brief = client.post(f"/api/v1/instruments/{USD}/brief", json={"snapshotId": overview["snapshotId"]})
+            self.assertEqual(brief.status_code, 200, brief.text)
+        indicators = overview["indicators"]
+        self.assertEqual([row["sessionDate"] for row in indicators], [bar["sessionDate"] for bar in overview["bars"]])
+        self.assertEqual(len(indicators), 252)
+        self.assertTrue(all(row["rsi14"] == 100 and row["atr14"] == 4 for row in indicators))
+        self.assertEqual(indicators[0]["sma50"], 124.5)
+        self.assertEqual(indicators[-1]["sma20"], 390.5)
+        self.assertAlmostEqual(indicators[-1]["dayChangePct"], 100 / 399, places=6)
+        self.assertEqual(indicators[-1]["volumeAvg20"], 100)
+        self.assertEqual(indicators[-1]["relativeVolume20"], 2.5)
+        evidence = {item["id"]: item for item in overview["evidence"]}
+        cited = [evidence[ref] for item in brief.json()["observations"] for ref in item["evidenceIds"]]
+        self.assertTrue({"relativeVolume20", "rsi14", "atr14"} <= {item.get("metric") for item in cited})
+        self.assertTrue(all(item["sessionDate"] == indicators[-1]["sessionDate"] for item in cited))
+
+    def test_crypto_date_gap_restarts_all_indicator_windows(self):
+        bars = CryptoMarketProvider().snapshot(USD).bars
+        history = [*bars[-102:-51], *bars[-50:]]
+        indicators = daily_indicators(history, equity=False, provider_indicators=None)
+        self.assertIsNotNone(indicators[50].sma50)
+        after_gap = indicators[51:]
+        self.assertTrue(all(value is None for key, value in after_gap[0].model_dump().items() if key != "sessionDate"))
+        for field, first in (("dayChangePct", 1), ("rsi14", 14), ("atr14", 14), ("sma20", 19),
+                             ("volumeAvg20", 20), ("relativeVolume20", 20), ("sma50", 49)):
+            with self.subTest(field=field):
+                self.assertIsNone(getattr(after_gap[first - 1], field))
+                self.assertIsNotNone(getattr(after_gap[first], field))
+
+    def test_crypto_missing_volume_only_resets_volume_history(self):
+        bars = list(CryptoMarketProvider().snapshot(USD).bars[-71:])
+        bars[49] = bars[49].model_copy(update={"volume": None})
+        indicators = daily_indicators(bars, equity=False, provider_indicators=None)
+        self.assertEqual(indicators[49].volumeAvg20, 700)
+        self.assertIsNone(indicators[49].relativeVolume20)
+        self.assertTrue(all(row.volumeAvg20 is None and row.relativeVolume20 is None for row in indicators[50:70]))
+        self.assertEqual(indicators[70].relativeVolume20, 1)
+        self.assertTrue(all(row.rsi14 is not None and row.atr14 is not None and row.sma50 is not None
+                            for row in indicators[49:]))
 
     def test_short_history_and_utc_gaps_do_not_make_up_indicator_values(self):
         def short(_instrument, _start, end):

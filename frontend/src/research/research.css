@@ -656,3 +656,22 @@
   .dash-tile-symbol { border-color: CanvasText; }
   .research-index-link[aria-current='page'] { outline: 1px solid Highlight; }
 }
+
+.earnings-page .ui-table { --table-padding-x: 8px; }
+.earnings-page :is(time, .table-number) { font-variant-numeric: tabular-nums; }
+.earnings-calendar-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: end;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.earnings-calendar-fields legend { margin-block-end: 8px; padding: 0; color: var(--secondary); font-size: .8125rem; font-weight: 600; }
+.earnings-table-note { margin-block: 12px 8px; }
+.earnings-page .research-details summary { font-family: var(--heading-font); }
+@container (max-width: 38rem) {
+  .earnings-calendar-fields { grid-template-columns: minmax(0, 1fr); }
+}

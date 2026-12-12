@@ -15,8 +15,12 @@ async function fetchJson<T>(path: string, options: RequestInit): Promise<T> {
   return response.json();
 }
 
+export function readInstruments(signal: AbortSignal) {
+  return fetchJson<Instrument[]>(instrumentsApiPath, { signal });
+}
+
 export function loadInstruments({ request }: LoaderFunctionArgs) {
-  return fetchJson<Instrument[]>(instrumentsApiPath, { signal: request.signal });
+  return readInstruments(request.signal);
 }
 
 export function instrumentLivePath(instrumentId: string) {

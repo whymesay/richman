@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
@@ -9,6 +9,7 @@ import { PageArt, PageHero } from '../shared/page-art';
 import { RetryButton, StatePanel } from '../shared/states';
 import { TabList } from '../shared/tabs';
 import { useLiveFeed } from '../shared/useLiveFeed';
+import type { LiveStatus } from '../shared/useLiveFeed';
 import { instrumentLivePath } from './api';
 import type { InstrumentDetail, loadInstruments } from './api';
 import { barsInRange } from './chartRange';
@@ -112,7 +113,10 @@ function focusAndScroll(target: HTMLElement | null, block: ScrollLogicalPosition
   target.scrollIntoView({ block });
 }
 
-function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed, setRefreshed }: InstrumentDetail & {
+function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refreshed, setRefreshed }: {
+  overview: Overview;
+  quote: LatestQuote | null;
+  liveStatus: LiveStatus | null;
   panel: ResearchPanel;
   onSelectPanel: (panel: ResearchPanel) => void;
   refreshed: boolean;
@@ -122,8 +126,6 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   const revalidator = useRevalidator();
   const { instrument, bars, indicators, marketMeta, news, newsMeta } = overview;
   const quoteCurrency = instrument.quote ?? instrument.currency;
-  const livePath = marketMeta.source === 'demo' ? null : instrumentLivePath(instrument.id);
-  const { data: liveQuote, status: liveStatus } = useLiveFeed<LatestQuote>(livePath);
   const [view, setView] = useState<DailyView>({ range: '3m' });
   const [hoverDate, setHoverDate] = useState<string | null>(null);
   const [citation, setCitation] = useState<{ targetId: string; source: HTMLButtonElement } | null>(null);
@@ -207,9 +209,8 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
         instrument={instrument}
         marketMeta={marketMeta}
         quoteCurrency={quoteCurrency}
-        latestQuote={latestQuote}
-        liveQuote={liveQuote}
-        liveStatus={livePath ? liveStatus : null}
+        quote={quote}
+        liveStatus={liveStatus}
         reading={reading}
         values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
         citationReturn={citationReturn}
@@ -230,7 +231,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
         <StockDaily
           bars={rangeBars}
           chartBars={bars}
-          liveQuote={liveQuote}
+          quote={quote}
           indicators={indicatorsByDate}
           instrument={instrument}
           marketMeta={marketMeta}
@@ -260,17 +261,44 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   );
 }
 
+function quoteTime(asOf: string) {
+  // Date.parse truncates the microseconds present in some crypto trades.
+  const micros = asOf.match(/\.\d{3}(\d{1,3})/)?.[1];
+  return Date.parse(asOf) * 1000 + Number(micros?.padEnd(3, '0') ?? 0);
+}
+
+function newerQuote(previous: LatestQuote | null, next: LatestQuote | null) {
+  if (!next || typeof next.asOf !== 'string' || !Number.isFinite(next.price) || next.price <= 0) return previous;
+  const time = quoteTime(next.asOf);
+  return Number.isFinite(time) && (!previous || time >= quoteTime(previous.asOf)) ? next : previous;
+}
+
 function InstrumentResearch({ overview, latestQuote }: InstrumentDetail) {
+  // Quotes belong to the instrument and can outlive a refresh of its daily snapshot.
+  const path = overview.marketMeta.source === 'demo' ? null : instrumentLivePath(overview.instrument.id);
+  const { data: liveQuote, status } = useLiveFeed<LatestQuote>(path, newerQuote);
+  const [initialQuote, setInitialQuote] = useState<LatestQuote | null>(null);
+  useEffect(() => {
+    if (!latestQuote) return;
+    let active = true;
+    void latestQuote.then((result) => {
+      if (active) setInitialQuote((previous) => newerQuote(previous, result));
+    });
+    return () => { active = false; };
+  }, [latestQuote]);
+  const quote = newerQuote(initialQuote, liveQuote);
   const [panel, setPanel] = useState<ResearchPanel>('news');
   // 数据刷新会重新挂载 StockOverview，刷新反馈跟随当前标的。
   const [refreshed, setRefreshed] = useState(false);
   return (
-    <StockOverview key={overview.snapshotId} overview={overview} latestQuote={latestQuote} panel={panel} onSelectPanel={setPanel}
+    <StockOverview key={overview.snapshotId} overview={overview} quote={quote} liveStatus={path ? status : null}
+      panel={panel} onSelectPanel={setPanel}
       refreshed={refreshed} setRefreshed={setRefreshed} />
   );
 }
 
 export function StockDetailPage() {
   const detail = useLoaderData<InstrumentDetail>();
-  return <InstrumentResearch key={detail.overview.instrument.id} {...detail} />;
+  const { instrument, marketMeta } = detail.overview;
+  return <InstrumentResearch key={`${instrument.id}:${marketMeta.source === 'demo'}`} {...detail} />;
 }

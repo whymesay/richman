@@ -24,6 +24,8 @@ from .polymarket_source import UpstreamUnavailable
 from .research import ResearchEngine, next_run
 from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, current_mark_status
 from .research_cpi import CpiStudyResult
+from .research_earnings_archive import EarningsCalendar
+from .research_earnings_study import EarningsSurpriseResult, earnings_surprise_study
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
     PredictionStats, PredictionStatus, analyze_portfolio, event_study, pending_prediction_status, prediction_baseline,
@@ -36,6 +38,7 @@ from .research_models import (
     WatchlistEntry, WorkspaceResult,
 )
 from .research_query import InvalidWorkspaceDateRange
+from .research_screener import ResearchScreener, build_screener
 from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ArchiveFilters, ArchivePage, ResearchConflict
 
@@ -137,6 +140,58 @@ def overview(engine: Engine, period: ResearchPeriod | None = None) -> ResearchRe
     now = engine.now().astimezone(UTC)
     marks = [mark.model_copy(update={"currentStatus": current_mark_status(mark, now)}) for mark in report.marks]
     return report.model_copy(update={"marks": marks, "freshnessCheckedAt": now})
+
+
+@router.get("/screener")
+def screener(engine: Engine) -> ResearchScreener:
+    report = engine.store.latest()
+    snapshots = engine.store.snapshots(report.id) if report else {}
+    return build_screener(report, snapshots, engine.instruments, engine._watched_assets(), engine.now())
+
+
+def _earnings_dates(start: date | None, end: date | None) -> None:
+    if start is not None and end is not None and start > end:
+        raise HTTPException(422, "invalid_archive_date_range")
+
+
+def _equity_instrument(engine: ResearchEngine, instrument: str) -> None:
+    _instrument(engine, instrument)
+    if engine.instruments[instrument].assetClass != "equity":
+        raise HTTPException(422, "earnings_equity_required")
+
+
+@router.get("/earnings")
+def earnings_calendar(engine: Engine, start: date | None = None, end: date | None = None, instrument: str | None = None) -> EarningsCalendar:
+    _earnings_dates(start, end)
+    if instrument is not None:
+        _equity_instrument(engine, instrument)
+    return engine.earnings.calendar(start, end, instrument)
+
+
+@router.post("/earnings/refresh")
+def refresh_earnings_calendar(engine: Engine) -> EarningsCalendar:
+    engine.earnings.refresh()
+    return engine.earnings.calendar()
+
+
+@router.get("/earnings/study")
+def earnings_study(
+    engine: Engine, instrument: str, split_date: Annotated[date, Query(alias="splitDate")],
+    start: date | None = None, end: date | None = None,
+    horizon: Annotated[int, Query(ge=1, le=60)] = 5,
+    fee_bps_per_side: Annotated[float, Query(alias="feeBpsPerSide", ge=0, le=10_000)] = 0,
+) -> EarningsSurpriseResult:
+    _equity_instrument(engine, instrument)
+    _earnings_dates(start, end)
+    now = engine.now()
+    if split_date >= now.astimezone(NEW_YORK).date():
+        raise HTTPException(422, "earnings_split_not_in_past")
+    events = engine.earnings.study_events(instrument)
+    snapshot = engine.store.snapshot(instrument)
+    if snapshot is None and events:
+        snapshot = engine._snapshot(instrument)
+    return earnings_surprise_study(instrument, snapshot, events, horizon=horizon, split_date=split_date, now=now,
+                                   fee_bps_per_side=fee_bps_per_side, demo=engine.earnings.demo, start=start, end=end)
 
 
 @router.post("/run", status_code=201)

@@ -151,40 +151,39 @@ def daily_indicators(
     for index, bar in enumerate(history):
         visible = index >= display_start
         average_volume = relative_volume = rsi = atr = None
-        if equity:
-            position = positions.get(bar.sessionDate)
-            if previous_position is None or position != previous_position + 1:
-                segment_start = index
-                volumes.clear()
-                gain = loss = true_range = 0.0
-            previous_position = position
+        position = positions.get(bar.sessionDate) if equity else bar.sessionDate.toordinal()
+        if previous_position is None or position != previous_position + 1:
+            segment_start = index
+            volumes.clear()
+            gain = loss = true_range = 0.0
+        previous_position = position
 
-            changes = index - segment_start
-            if changes:
-                previous_close = closes[index - 1]
-                # Seed with an arithmetic mean, then apply Wilder's smoothing.
-                divisor = min(changes, WILDER_PERIOD)
-                if provider_rsi is None:
-                    change = bar.close - previous_close
-                    gain += (max(change, 0.0) - gain) / divisor
-                    loss += (max(-change, 0.0) - loss) / divisor
-                distance = max(bar.high - bar.low, abs(bar.high - previous_close), abs(bar.low - previous_close))
-                true_range += (distance - true_range) / divisor
-                if visible and changes >= WILDER_PERIOD:
-                    atr = round(true_range, 6)
-                    if provider_rsi is not None:
-                        rsi = provider_rsi.get(bar.sessionDate)
-                    else:
-                        rsi = round(100 * gain / (gain + loss), 6) if gain or loss else 50.0
+        changes = index - segment_start
+        if changes:
+            previous_close = closes[index - 1]
+            # Seed with an arithmetic mean, then apply Wilder's smoothing.
+            divisor = min(changes, WILDER_PERIOD)
+            if provider_rsi is None:
+                change = bar.close - previous_close
+                gain += (max(change, 0.0) - gain) / divisor
+                loss += (max(-change, 0.0) - loss) / divisor
+            distance = max(bar.high - bar.low, abs(bar.high - previous_close), abs(bar.low - previous_close))
+            true_range += (distance - true_range) / divisor
+            if visible and changes >= WILDER_PERIOD:
+                atr = round(true_range, 6)
+                if provider_rsi is not None:
+                    rsi = provider_rsi.get(bar.sessionDate)
+                else:
+                    rsi = round(100 * gain / (gain + loss), 6) if gain or loss else 50.0
 
-            if visible and len(volumes) == VOLUME_PERIOD:
-                average_volume = fmean(volumes)
-                if bar.volume is not None and average_volume > 0:
-                    relative_volume = round(bar.volume / average_volume, 6)
-            if bar.volume is None:
-                volumes.clear()
-            else:
-                volumes.append(bar.volume)
+        if visible and len(volumes) == VOLUME_PERIOD:
+            average_volume = fmean(volumes)
+            if bar.volume is not None and average_volume > 0:
+                relative_volume = round(bar.volume / average_volume, 6)
+        if bar.volume is None:
+            volumes.clear()
+        else:
+            volumes.append(bar.volume)
 
         if not visible:
             continue

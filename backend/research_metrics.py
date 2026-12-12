@@ -30,6 +30,7 @@ _Text = Annotated[str, Field(min_length=1, max_length=240)]
 _Price = Annotated[float, Field(strict=True, ge=_MIN_PRICE, le=_MAX_PRICE)]
 _Horizon = Annotated[int, Field(strict=True, ge=1, le=60)]
 _Lookback = Annotated[int, Field(strict=True, ge=1, le=251)]
+_FeeBpsPerSide = Annotated[float, Field(strict=True, ge=0, le=10_000)]
 _Direction = Literal["bullish", "bearish"]
 _AssetClass = Literal["equity", "crypto"]
 _Interval = tuple[datetime, datetime]
@@ -58,7 +59,7 @@ class PredictionDraft(_MetricsModel):
     sourceClaim: ReportClaimRef | None = None
     judgment: Annotated[str, Field(min_length=1, max_length=450)] | None = None
     invalidationConditions: list[_Text] = Field(default_factory=list, max_length=10)
-    feeBpsPerSide: Annotated[float, Field(strict=True, ge=0, le=10_000)] = 0
+    feeBpsPerSide: _FeeBpsPerSide = 0
     executionRule: ExecutionRule = "next_open"
     executionCloseDate: date | None = None
 
@@ -360,12 +361,29 @@ def session_returns(overview: Overview) -> dict[date, float]:
             if current.previous_date == previous.bar.sessionDate}
 
 
+def trailing_completed_closes(overview: Overview, as_of: datetime, limit: int) -> list[DailyBar]:
+    window: list[_Observation] = []
+    for observation in reversed(_observations(overview, close_only=True)):
+        if observation.close_at > as_of:
+            continue
+        if window and window[-1].previous_date != observation.bar.sessionDate:
+            break
+        window.append(observation)
+        if len(window) == limit:
+            break
+    return [observation.bar for observation in reversed(window)]
+
+
 def _contiguous(window: list[_Observation]) -> bool:
     return all(current.previous_date == previous.bar.sessionDate for previous, current in pairwise(window))
 
 
 def _return_ratio(start: float, end: float) -> float:
     return (end - start) / start
+
+
+def _round_trip_fee_ratio(entry: float, exit_price: float, fee_bps_per_side: float) -> float:
+    return (1 + exit_price / entry) * fee_bps_per_side / 10_000
 
 
 def _mean(values: Iterable[float]) -> float | None:
@@ -521,7 +539,7 @@ def _simulate(
 
     exit_price = inputs.end.bar.close
     gross = _return_ratio(entry, exit_price) * (1 if prediction.direction == "bullish" else -1)
-    fee = (1 + exit_price / entry) * prediction.feeBpsPerSide / 10_000
+    fee = _round_trip_fee_ratio(entry, exit_price, prediction.feeBpsPerSide)
     return PredictionSimulation(entryPrice=entry, entryAt=at, entryEvidenceId=evidence_id,
                                 grossReturnRatio=gross, feeRatio=fee, netReturnRatio=gross - fee), None
 

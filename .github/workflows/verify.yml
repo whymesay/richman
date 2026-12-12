@@ -31,10 +31,20 @@ jobs:
         run: |
           python -m unittest -v \
             backend.tests.test_polymarket.PredictionMarketTest.test_offline_entry_points_and_openapi \
+            backend.tests.test_api \
+            backend.tests.test_crypto \
+            backend.tests.test_cloud_acceptance \
             backend.tests.test_market_live \
             backend.tests.test_research_backup \
+            backend.tests.test_research_earnings_archive \
+            backend.tests.test_research_earnings_free \
+            backend.tests.test_research_earnings_issuer \
+            backend.tests.test_research_earnings_source \
+            backend.tests.test_research_earnings_study \
             backend.tests.test_research_recovery \
             backend.tests.test_research_replay \
+            backend.tests.test_research_screener \
+            backend.tests.test_research_sources \
             backend.tests.test_research_terminal
       - name: Build frontend
         run: npm --prefix frontend run build

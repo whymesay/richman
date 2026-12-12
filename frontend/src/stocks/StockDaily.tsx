@@ -1,8 +1,7 @@
-import { memo, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart, createSeriesMarkers } from 'lightweight-charts';
 import type { IChartApi, IPriceLine, ISeriesApi, ISeriesMarkersPluginApi, Time } from 'lightweight-charts';
-import { Await } from 'react-router';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
@@ -18,7 +17,7 @@ type MovingAverage = typeof movingAverages[number];
 const chartEdgePadding = 2;
 const priceFields = [['open', '开盘'], ['high', '最高'], ['low', '最低'], ['close', '收盘']] as const;
 const dailyMetrics = [['dayChangePct', formatChange], ['sma20', formatPrice], ['sma50', formatPrice]] as const;
-const equityMetrics = [
+const extraMetrics = [
   ['volumeAvg20', formatPrice],
   ['relativeVolume20', (value: number | null | undefined) => value == null ? '—' : `${formatPrice(value)}×`],
   ['rsi14', formatPrice],
@@ -221,7 +220,8 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
         </div>
       </div>
       <div className="stock-chart-viewport">
-        <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} role="group" aria-label="日 K 交互图表" />
+        <div ref={container} className={`stock-chart${showVolume ? ' stock-chart-volume' : ''}`} role="group" aria-label="日 K 交互图表"
+          aria-description={latestPrice === undefined ? undefined : `最新价 ${formatPrice(latestPrice)} ${quoteCurrency}`} />
         <span key={view.range} className="stock-chart-scale-flash" aria-hidden="true" />
       </div>
       <section id={barTarget} className="stock-daily-reading" data-preview={isPreview} tabIndex={-1} aria-labelledby="stock-reading-title">
@@ -242,13 +242,12 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
 
 type ColumnEdge = 'start' | 'end' | null;
 
-const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open, equity, selectedDate }: {
+const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency, volumeLabel, open, selectedDate }: {
   bars: DailyBar[];
   indicators: Map<string, DailyIndicators>;
   quoteCurrency: string;
   volumeLabel: string;
   open: boolean;
-  equity: boolean;
   selectedDate: string;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -257,7 +256,7 @@ const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency,
   const columns = [
     ...priceFields.map(([field, label]) => ({ label, read: (bar: DailyBar) => formatPrice(bar[field]) })),
     { label: volumeLabel, read: (bar: DailyBar) => formatVolume(bar.volume) },
-    ...[...dailyMetrics, ...(equity ? equityMetrics : [])].map(([metric, format]) => ({
+    ...[...dailyMetrics, ...extraMetrics].map(([metric, format]) => ({
       label: metricLabels[metric], read: (_bar: DailyBar, row: DailyIndicators | undefined) => format(row?.[metric]),
     })),
   ];
@@ -298,7 +297,7 @@ const PricesTable = memo(function PricesTable({ bars, indicators, quoteCurrency,
       viewport.removeEventListener('scroll', measure);
       observer.disconnect();
     };
-  }, [open, equity]);
+  }, [open]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -397,12 +396,11 @@ function QuoteDetails({ quote, currency }: { quote: LatestQuote | null; currency
   );
 }
 
-export function StockQuote({ instrument, marketMeta, quoteCurrency, latestQuote, liveQuote, liveStatus, reading, values, citationReturn, action }: {
+export function StockQuote({ instrument, marketMeta, quoteCurrency, quote, liveStatus, reading, values, citationReturn, action }: {
   instrument: Instrument;
   marketMeta: SourceMeta;
   quoteCurrency: string;
-  latestQuote: Promise<LatestQuote | null> | null;
-  liveQuote: LatestQuote | null;
+  quote: LatestQuote | null;
   liveStatus: LiveStatus | null;
   reading: DailyBar | undefined;
   values: DailyIndicators | undefined;
@@ -436,13 +434,7 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, latestQuote,
       )}
       <div className="stock-snapshot">
         <div className="stock-quote-line">
-          <Suspense fallback={<QuoteDetails quote={liveQuote} currency={quoteCurrency} />}>
-            <Await resolve={latestQuote} errorElement={<QuoteDetails quote={liveQuote} currency={quoteCurrency} />}>
-              {(initial: LatestQuote | null) => (
-                <QuoteDetails quote={!liveQuote || (initial && Date.parse(initial.asOf) > Date.parse(liveQuote.asOf)) ? initial : liveQuote} currency={quoteCurrency} />
-              )}
-            </Await>
-          </Suspense>
+          <QuoteDetails quote={quote} currency={quoteCurrency} />
           {liveStatus && <p className="stock-quote-status" role="status" data-status={liveStatus}>{quoteStatuses[liveStatus]}</p>}
         </div>
         <div className="stock-provenance">
@@ -454,10 +446,10 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, latestQuote,
   );
 }
 
-export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument, marketMeta, quoteCurrency, view, selectedBar, reading, citationReturn, retryAction, onSelectRange, onSelectDate, onHover }: {
+export function StockDaily({ bars, chartBars, quote, indicators, instrument, marketMeta, quoteCurrency, view, selectedBar, reading, citationReturn, retryAction, onSelectRange, onSelectDate, onHover }: {
   bars: DailyBar[];
   chartBars: DailyBar[];
-  liveQuote: LatestQuote | null;
+  quote: LatestQuote | null;
   indicators: Map<string, DailyIndicators>;
   instrument: Instrument;
   marketMeta: SourceMeta;
@@ -521,7 +513,7 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
           <div className="stock-chart-frame">
             <CandlePlot
               bars={chartBars} indicators={indicators} firstDate={first.sessionDate} lastDate={latest.sessionDate}
-              selectedDate={selectedBar.sessionDate} view={view} latestPrice={liveQuote?.price}
+              selectedDate={selectedBar.sessionDate} view={view} latestPrice={quote?.price}
               quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} reading={reading} onHover={onHover} onSelectDate={onSelectDate}
             />
             <div className="stock-date-toolbar">
@@ -549,20 +541,18 @@ export function StockDaily({ bars, chartBars, liveQuote, indicators, instrument,
               </div>
             </div>
           </div>
-          {equity && (
-            <dl className="stock-extra-metrics" aria-label={`${reading.sessionDate} 补充技术指标`}>
-              {equityMetrics.map(([metric, format]) => (
-                <div key={metric} id={indicatorTarget(metric)} tabIndex={-1}><dt>{metricLabels[metric]}</dt><dd>{format(values?.[metric])}</dd></div>
-              ))}
-            </dl>
-          )}
+          <dl className="stock-extra-metrics" aria-label={`${reading.sessionDate} 补充技术指标`}>
+            {extraMetrics.map(([metric, format]) => (
+              <div key={metric} id={indicatorTarget(metric)} tabIndex={-1}><dt>{metricLabels[metric]}</dt><dd>{format(values?.[metric])}</dd></div>
+            ))}
+          </dl>
           {citationReturn && (citationReturn.targetId === barTarget ||
-            (equity && equityMetrics.some(([metric]) => indicatorTarget(metric) === citationReturn.targetId))) && citationReturn.button}
-          {equity && (reading.volume == null || values?.sma20 == null || values?.sma50 == null
-            || equityMetrics.some(([metric]) => values?.[metric] == null)) && (
-            <p className="stock-metric-note">— 表示上游数据缺失、连续交易日不足或量比基准为零。</p>
+            extraMetrics.some(([metric]) => indicatorTarget(metric) === citationReturn.targetId)) && citationReturn.button}
+          {(reading.volume == null || values?.sma20 == null || values?.sma50 == null
+            || extraMetrics.some(([metric]) => values?.[metric] == null)) && (
+            <p className="stock-metric-note">— 表示上游数据缺失、连续日线不足或量比基准为零。</p>
           )}
-          <PricesTable bars={bars} indicators={indicators} quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} open={tableOpen} equity={equity} selectedDate={selectedBar.sessionDate} />
+          <PricesTable bars={bars} indicators={indicators} quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} open={tableOpen} selectedDate={selectedBar.sessionDate} />
         </>
       ) : <StatePanel layout="compact" kind={unavailable ? 'error' : 'empty'}
         title={unavailable ? '日 K 与指标暂不可用' : '暂无可展示的日 K'} actions={unavailable ? retryAction : undefined} />}

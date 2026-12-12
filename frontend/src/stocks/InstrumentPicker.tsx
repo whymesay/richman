@@ -3,10 +3,7 @@ import type { KeyboardEvent } from 'react';
 import { SearchField, SearchIcon } from '../shared/search-field';
 import { Notice } from '../shared/surfaces';
 import type { Instrument } from './contract';
-
-function compactPair(value: string) {
-  return value.replace(/[\s/_-]/g, '');
-}
+import { instrumentMatch } from './instrumentSearch';
 
 export function InstrumentPicker({ instruments, selected, onSelect }: {
   instruments: Instrument[];
@@ -20,13 +17,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
   const results = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string>();
-  const term = query.trim().toLowerCase();
-  const pairTerm = compactPair(term);
-  const matches = instruments.filter(({ symbol, name, assetClass }) => {
-    const code = symbol.toLowerCase();
-    return code.includes(term) || name.toLowerCase().includes(term)
-      || (assetClass === 'crypto' && pairTerm.length > 0 && compactPair(code).includes(pairTerm));
-  });
+  const matches = instruments.filter((instrument) => instrumentMatch(instrument, query));
   const groups = [
     { label: '美股', items: matches.filter(({ assetClass }) => assetClass !== 'crypto') },
     { label: '加密货币', items: matches.filter(({ assetClass }) => assetClass === 'crypto') },
@@ -72,10 +63,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
         : activeIndex < 0 ? options.length - 1 : Math.max(activeIndex - 1, 0);
       setActiveId(options[next].id);
     } else if (event.key === 'Enter') {
-      const exact = options.length === 1 ? options : options.filter(({ symbol, assetClass }) => {
-        const code = symbol.toLowerCase();
-        return code === term || (assetClass === 'crypto' && compactPair(code) === pairTerm);
-      });
+      const exact = options.length === 1 ? options : options.filter((item) => instrumentMatch(item, query) === 'exact');
       const option = active ?? (exact.length === 1 ? exact[0] : undefined);
       if (option) {
         event.preventDefault();

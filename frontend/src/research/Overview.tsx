@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import type { PointerEvent, ReactNode } from 'react';
-import { Link, useLoaderData, useSearchParams } from 'react-router';
+import { Link, useLoaderData, useLocation, useSearchParams } from 'react-router';
 import { BrandIcon } from '../shared/brand-icon';
 import type { BrandIconName } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
@@ -122,6 +122,7 @@ function Tile({ mark, report }: { mark: Mark; report: Report }) {
 }
 
 function MarketMatrix({ report }: { report: Report }) {
+  const { state } = useLocation();
   const [query, setQuery] = useSearchParams();
   const requested = query.get('asset');
   const categories = [...new Set(report.marks.map((mark) => mark.category))];
@@ -132,7 +133,7 @@ function MarketMatrix({ report }: { report: Report }) {
     const next = new URLSearchParams(query);
     if (category) next.set('asset', category);
     else next.delete('asset');
-    setQuery(next, { preventScrollReset: true });
+    setQuery(next, { preventScrollReset: true, state });
   }
   const action = categories.length > 1 ? (
     <div className="segmented-control dash-filter-pills" role="group" aria-label="资产类别筛选">
@@ -337,6 +338,7 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
   if (!highlights.length) highlights.push(...report.marks.slice(0, 3));
   const events = archived ? report.events : report.events.slice(0, 4);
   const theses = archived ? report.theses : report.theses.slice(0, 5);
+  const radarPath = `/radar?${new URLSearchParams({ reportId: report.id })}`;
   const probabilitySignals = report.signals.filter((signal) => signal.kind === 'probability');
   const prioritySignals = probabilitySignals.length > 0 ? probabilitySignals : report.signals.slice(0, 3);
 
@@ -412,11 +414,11 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
       </div>
       <div className="dash-col">
         {archived && <MarketMoves report={report} archived />}
-        <CrossMarket report={report} action={<Link className="text-link" to="/radar">机会雷达 ↗</Link>} />
+        <CrossMarket report={report} action={<Link className="text-link" to={radarPath}>机会雷达 ↗</Link>} />
         {prioritySignals.length > 0 && (
           <Panel
             title={probabilitySignals.length > 0 ? '盘口信号' : '重点规则信号'}
-            action={<Link className="text-link" to="/radar">全部 {report.signals.length} 条 ↗</Link>}
+            action={<Link className="text-link" to={radarPath}>全部 {report.signals.length} 条 ↗</Link>}
           >
             <SignalList signals={prioritySignals} evidence={report.evidence} reportId={report.id} />
           </Panel>
@@ -507,6 +509,7 @@ export function OverviewPage() {
         <span>数据源 {report.sources.length}</span>
       </div>}
       <nav className="dash-tools" aria-label="常用研究工具">
+        <Link className="text-link" to="/screener">标的筛选</Link>
         <Link className="text-link" to="/workspace">AI 研究工作台</Link>
         <Link className="text-link" to="/history">研究历史</Link>
       </nav>
@@ -521,17 +524,30 @@ export function OverviewPage() {
 
 export function RadarPage() {
   const initial = useLoaderData<typeof loadRadar>();
-  const report = useLatestReport(initial, null);
+  const report = useLatestReport(initial, null, initial.archived);
   const [query, setQuery] = useSearchParams();
   const kind = query.get('kind') ?? '';
   const signals = report ? (kind ? report.signals.filter((signal) => signal.kind === kind) : report.signals) : [];
-  return <><PageHero theme="radar" title="机会雷达" description="从量价异动、跨市场背离和事件线索中筛选值得核对的变化。" />
+  function selectKind(value: string) {
+    const next = new URLSearchParams(query);
+    if (value) next.set('kind', value);
+    else next.delete('kind');
+    setQuery(next, { preventScrollReset: true });
+  }
+
+  return <><PageHeading title="机会雷达" description="从量价异动、跨市场背离和事件线索中筛选值得核对的变化。">
+    {initial.archived && <Link className="research-ghost-link" to="/radar">查看最新信号</Link>}
+    <Link className="research-ghost-link" to="/screener">标的筛选</Link>
+  </PageHeading>
     <NewResearchNotice reportId={report?.id} initialId={initial.report?.id} />
     {report ? <div className="research-grid research-grid-wide">
-      <Panel title="本轮信号" action={<span className="research-muted">报告生成 <UtcTime value={report.createdAt} /></span>}>
+      <Panel title={initial.archived ? '归档信号' : '最新信号'} action={<div className="research-meta">
+        <span>{periodLabel[report.period]} · <UtcTime value={report.createdAt} /></span>
+        <Link className="text-link" to={reportPath(report.id)}>查看原报告</Link>
+      </div>}>
         <div className="research-filter-row">
           <label className="research-field research-filter-select"><span>信号类型</span><select value={kind}
-            onChange={(event) => setQuery(event.target.value ? { kind: event.target.value } : {})}>
+            onChange={(event) => selectKind(event.target.value)}>
             <option value="">全部信号</option>{Object.entries(kinds).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
           </select></label>
           <span className="research-tag" data-tone="quiet">{signals.length} 条信号</span>
@@ -540,7 +556,7 @@ export function RadarPage() {
           {signals.length ? <SignalList signals={signals} evidence={report.evidence} reportId={report.id} /> :
             <StatePanel layout="compact" title={kind ? '该类别暂无匹配信号' : '本轮暂无规则信号'}
               illustration={<PageArt theme="radar" kind="empty" />}
-              actions={kind && <button type="button" className="button-quiet" onClick={() => setQuery({})}>查看全部信号</button>} />}
+              actions={kind && <button type="button" className="button-quiet" onClick={() => selectKind('')}>查看全部信号</button>} />}
         </div>
       </Panel>
       <CrossMarket report={report} />
@@ -562,7 +578,7 @@ export function HistoryPage() {
         <span className="research-tag" data-tone="quiet">{countLabel}</span>}>
         {reports.length ? <div className="research-feed"><ol className="research-list">{reports.map((report) => <li className="research-list-item" key={report.id}>
           <div className="research-row-title">
-            <h3><Link className="text-link" to={reportPath(report.id)}>{report.headline}</Link></h3><MethodLabel method={report.method} />
+            <h3><Link className="text-link" to={reportPath(report.id)} state={{ historySearch: query.toString() }}>{report.headline}</Link></h3><MethodLabel method={report.method} />
           </div>
           <p className="research-meta"><span>{periodLabel[report.period]} · <UtcTime value={report.createdAt} /></span></p>
         </li>)}</ol></div> : <StatePanel layout="compact" illustration={<PageArt theme="history" kind="empty" />}
@@ -578,8 +594,10 @@ export function HistoryPage() {
 
 export function ReportPage() {
   const report = useLoaderData<typeof loadReport>();
+  const { state } = useLocation();
+  const search = typeof state?.historySearch === 'string' ? state.historySearch : '';
   return <><PageHeading title={`${periodLabel[report.period]}研究记录`} description="归档保留报告生成时的判断、行情和证据版本。">
-    <Link className="research-ghost-link" to="/history">返回研究历史</Link>
+    <Link className="research-ghost-link" to={{ pathname: '/history', search }}>返回研究历史</Link>
   </PageHeading><ReportContent report={report} archived /></>;
 }
 

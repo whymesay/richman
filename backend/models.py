@@ -51,9 +51,9 @@ class DailyIndicators(BaseModel):
     dayChangePct: float | None = Field(description="Percentage points, e.g. 1.25 for 1.25%.")
     sma20: float | None
     sma50: float | None
-    volumeAvg20: float | None = Field(description="Mean volume of the previous 20 consecutive equity sessions, excluding the current session.")
+    volumeAvg20: float | None = Field(description="Mean volume of the preceding 20 consecutive equity sessions or UTC crypto days, excluding the current bar.")
     relativeVolume20: float | None = Field(description="Current volume divided by volumeAvg20. Null when either is missing or the mean is zero.")
-    rsi14: float | None = Field(description="Split-adjusted equity RSI over 14 close-to-close changes. Uses the provider value where available.")
+    rsi14: float | None = Field(description="RSI over 14 consecutive close-to-close changes. Equity closes are split-adjusted. Uses the provider value where configured.")
     atr14: float | None = Field(description="Wilder average true range over 14 sessions, in quote currency.")
 
 

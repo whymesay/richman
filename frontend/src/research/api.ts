@@ -3,8 +3,8 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { loadInstruments } from '../stocks/api';
 import type {
-  Claim, CounterEvidenceDecision, Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio,
-  PredictionRecord, Report, ReportClaimRef, ReportSummary, ResearchStatus, Run, Settings, Thesis, WorkspaceResult,
+  Claim, CounterEvidenceDecision, EarningsCalendar, EarningsSurpriseStudy, Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio,
+  PredictionRecord, Report, ReportClaimRef, ReportSummary, ResearchStatus, Run, Screener, Settings, Thesis, WorkspaceResult,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
@@ -143,8 +143,26 @@ export const readResearchStatus = (period: Period | null, options: ResearchReadO
   readResearch<ResearchStatus>(`/status${periodQuery(period)}`, options);
 
 export async function loadRadar({ request }: LoaderFunctionArgs) {
-  return { report: await readOverview(null, request) };
+  const reportId = new URL(request.url).searchParams.get('reportId');
+  if (reportId === null) return { report: await readOverview(null, request), archived: false };
+  if (!reportId.trim()) throw new Response(null, { status: 404 });
+  return { report: await readReport(reportId, request), archived: true };
 }
+
+export const loadScreener = ({ request }: LoaderFunctionArgs) => readResearch<Screener>('/screener', request);
+
+export async function loadEarnings(args: LoaderFunctionArgs) {
+  const query = new URL(args.request.url).searchParams;
+  const filters = new URLSearchParams([...query].filter(([key, value]) => value && ['start', 'end', 'instrument'].includes(key)));
+  const [calendar, instruments] = await Promise.all([
+    readResearch<EarningsCalendar>(`/earnings?${filters}`, args.request), loadInstruments(args),
+  ]);
+  return { calendar, instruments: instruments.filter((instrument) => instrument.assetClass !== 'crypto') };
+}
+
+export const refreshEarnings = () => writeResearch<EarningsCalendar>('/earnings/refresh');
+export const readEarningsStudy = (query: URLSearchParams, signal: AbortSignal) =>
+  readResearch<EarningsSurpriseStudy>(`/earnings/study?${query}`, { signal, cache: 'no-store' });
 
 export async function loadOverview(args: LoaderFunctionArgs) {
   const period = new URL(args.request.url).searchParams.get('period') as Period | null;

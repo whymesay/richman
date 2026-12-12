@@ -17,6 +17,7 @@ from .research_analysis import (
     EVENT_WINDOW, ROLLING_PROBABILITY_SAMPLE_INTERVAL, assets_for, event_evidence_versions, filing_archive,
     key, macro_evidence, news_available_at, news_matches, with_event_analysis,
 )
+from .research_earnings_archive import EARNINGS_SCHEMA
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
@@ -362,7 +363,7 @@ class ResearchStore:
             try:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
-                db.executescript(SCHEMA)
+                db.executescript(SCHEMA + EARNINGS_SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     macro_columns = {row[1] for row in db.execute("PRAGMA table_info(macro_vintage)")}

@@ -251,3 +251,132 @@ export interface Portfolio {
     correlations: { instrumentId: string; otherInstrumentId: string; otherIsBenchmark: boolean; sampleCount: number; correlation: number | null }[];
     scenarioDefinitions: { id: string; label: string; rateShockBps: number | null }[] };
 }
+
+export interface ScreenerRow {
+  instrumentId: string;
+  symbol: string;
+  name: string;
+  assetClass: 'equity' | 'crypto';
+  sessionDate: string | null;
+  source: string | null;
+  status: 'fresh' | 'stale' | 'unavailable';
+  return1Pct: number | null;
+  return5Pct: number | null;
+  return20Pct: number | null;
+  relative20Pp: number | null;
+  benchmarkId: string | null;
+  relativeVolume20: number | null;
+  rsi14: number | null;
+  aboveSma50: boolean | null;
+  evidenceId: string | null;
+}
+
+export interface Screener {
+  reportId: string | null;
+  reportCreatedAt: string | null;
+  freshnessCheckedAt: string;
+  rows: ScreenerRow[];
+}
+
+export type EarningsProvider = 'issuer' | 'alpha_vantage:earnings' | 'finnhub:earnings' | 'massive:benzinga';
+
+export interface EarningsCalendarRow {
+  id: string;
+  instrumentId: string;
+  symbol: string;
+  date: string;
+  scheduledTime: string | null;
+  confirmed: boolean;
+  fiscalYear: number | null;
+  fiscalPeriod: string | null;
+  fiscalDateEnding?: string | null;
+  currency: string | null;
+  epsMethod: string | null;
+  estimatedEps: number | null;
+  estimatedRevenue: number | null;
+  actualEps: number | null;
+  actualRevenue: number | null;
+  vendorUpdatedAt: string | null;
+  source: EarningsProvider | 'demo';
+  sourceUrl: string | null;
+  confirmationUrl?: string | null;
+  actualAvailableAt: string | null;
+  estimate: EarningsEstimate | null;
+  estimateHistory: EarningsEstimate[];
+}
+
+interface EarningsEstimate { capturedAt: string; eps: number | null; revenue: number | null }
+
+export interface EarningsCalendar {
+  status: 'not_configured' | 'ok' | 'access_denied' | 'rate_limited' | 'unavailable' | 'demo';
+  checkedAt: string | null;
+  rows: EarningsCalendarRow[];
+  sources?: { source: EarningsProvider; checkedAt: string | null; status: EarningsCalendar['status'] }[];
+}
+
+interface EarningsStudyEvent {
+  id: string;
+  instrumentId: string;
+  reportDate: string;
+  actualAvailableAt: string;
+  fiscalYear: number | null;
+  fiscalPeriod: string | null;
+  epsMethod: string | null;
+  currency: string | null;
+  actualEps: number;
+  estimateEps: number | null;
+  estimateCapturedAt: string | null;
+  actualSourceUrl: string | null;
+  estimateSourceUrl: string | null;
+  demo: boolean;
+}
+
+interface EarningsStudyGroup {
+  sampleCount: number;
+  hitRate: number | null;
+  meanDirectionalReturnRatio: number | null;
+  meanReturnRatio: number | null;
+  meanNetDirectionalReturnRatio: number | null;
+  meanNetLongReturnRatio: number | null;
+  meanExcessReturnRatio: number | null;
+}
+
+export interface EarningsSurpriseStudy {
+  instrumentId: string;
+  source: string | null;
+  lastSessionDate: string | null;
+  horizon: number;
+  splitDate: string;
+  feeBpsPerSide: number;
+  candidateCount: number;
+  training: EarningsStudyGroup;
+  holdout: EarningsStudyGroup;
+  samples: {
+    event: EarningsStudyEvent;
+    partition: 'training' | 'holdout';
+    surpriseRatio: number;
+    direction: 'bullish' | 'bearish';
+    entryDate: string;
+    endDate: string;
+    entryAt: string;
+    endAt: string;
+    entryOpen: number;
+    endClose: number;
+    returnRatio: number;
+    directionalReturnRatio: number;
+    feeRatio: number;
+    netDirectionalReturnRatio: number;
+    netLongReturnRatio: number;
+    excessReturnRatio: number;
+    hit: boolean;
+  }[];
+  exclusions: {
+    eventId: string;
+    reportDate: string;
+    fiscalYear: number | null;
+    fiscalPeriod: string | null;
+    reason: string;
+    missingSessions: string[];
+  }[];
+  limitations: string[];
+}

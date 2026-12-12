@@ -31,6 +31,7 @@ from .research_analysis import (
     probability_signal, relationships, review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
 )
 from .research_cpi import CpiReplay
+from .research_earnings_archive import EarningsArchive
 from .research_market_inputs import btc_window_evidence, complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction, pending_prediction_status
 from .research_model import LocalResearchModel, ModelReadError, ModelReading
@@ -135,6 +136,10 @@ class ResearchEngine:
         self.sources = sources if sources is not None else self._configured_sources()
         self.cpi_replay = CpiReplay()
         self.now = clock or (lambda: datetime.now(UTC))
+        self.earnings = EarningsArchive(
+            store, lambda provider: self.credentials.get(provider).key, self._earnings_instruments,
+            lambda: self.now(), demo=demo_data_enabled(),
+        )
         self.local_model, self.model_config_error = LocalResearchModel.from_env(api_key=self.credentials.get("local_model").key)
         self.notification_channels = research_notifiers_from_env()
         self.report_base_url = research_report_base_url()
@@ -170,6 +175,10 @@ class ResearchEngine:
 
     def _watched_assets(self) -> list[str]:
         return list(dict.fromkeys((*self.assets, *self.store.watched_instruments())))
+
+    def _earnings_instruments(self) -> list[Instrument]:
+        assets = dict.fromkeys((*self._watched_assets(), *(item.instrumentId for item in self.store.positions())))
+        return [item for asset in assets if (item := self.instruments.get(asset)) is not None and item.assetClass == "equity"]
 
     def settings(self) -> SourceSettings:
         equity = vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
@@ -252,6 +261,8 @@ class ResearchEngine:
         tasks = []
         if self.automatic:
             tasks.append(asyncio.create_task(self._loop(markets)))
+            if not self.earnings.demo:
+                tasks.append(asyncio.create_task(self._earnings_loop()))
         if self.notification_channels:
             tasks.append(asyncio.create_task(self._notification_loop()))
         try:
@@ -260,6 +271,14 @@ class ResearchEngine:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _earnings_loop(self) -> None:
+        while True:
+            try:
+                await run_in_threadpool(self.earnings.refresh)
+            except Exception:
+                LOGGER.warning("Earnings calendar refresh failed")
+            await asyncio.sleep(15 * 60)
 
     async def _loop(self, markets: PredictionMarkets):
         first = True

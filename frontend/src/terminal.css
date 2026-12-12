@@ -154,6 +154,17 @@
 .terminal-jump-group h2 { padding-top: 3px; }
 .terminal-jump-group button { width: 100%; background-color: transparent; text-align: start; }
 .terminal-jump-group button:focus-visible { outline-offset: -2px; }
+.terminal-jump-detail {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 400;
+}
+.terminal-jump-group button > span:first-of-type { white-space: nowrap; }
+.terminal-jump-warning { padding: 8px; font-size: .8125rem; color: var(--warn); }
 .terminal-jump-arrow { margin-inline-start: auto; color: var(--accent-ink); opacity: 0; transition: opacity var(--motion-fast); }
 .terminal-jump-group button:is(:hover, :focus-visible) .terminal-jump-arrow { opacity: 1; }
 .terminal-jump-hint { justify-content: flex-start; gap: 12px; padding: 10px 15px; color: var(--muted); font-size: .75rem; }

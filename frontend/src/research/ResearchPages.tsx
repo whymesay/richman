@@ -11,6 +11,7 @@ import { SearchField } from '../shared/search-field';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
 import type { Instrument, SourceMeta } from '../stocks/contract';
+import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
 import { readResearch, readTasks, writeResearch } from './api';
 import type {
@@ -755,8 +756,8 @@ function WatchlistPanel({ settings, instruments }: { settings: Settings; instrum
   const searchId = useId();
   const [checked, setChecked] = useState<{ id: string; source?: string } | null>(null);
   const task = useResearchAction();
-  const search = query.trim().toLowerCase();
-  const matches = search ? instruments.filter(({ id, name }) => `${id} ${name}`.toLowerCase().includes(search)) : [];
+  const search = query.trim();
+  const matches = search ? instruments.filter((item) => instrumentMatch(item, search)) : [];
   return <Panel title="关注标的" action={<span className="research-tag" data-tone="quiet">{settings.instruments.length} 项</span>}>
     {settings.instruments.length > 0 ? <ul className="research-list research-chip-list" aria-label="当前关注">
       {settings.instruments.map((id) => <li key={id}><span className="research-tag" data-tone="quiet">{id}</span></li>)}

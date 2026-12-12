@@ -1,15 +1,15 @@
 :root {
   --control-height: 40px;
-  --segment-height: 36px;
-  --radius-control: 8px;
-  --field-surface: var(--surface-elevated);
-  --field-hover: var(--surface-soft);
+  --segment-height: 32px;
+  --radius-control: 9px;
+  --field-surface: color-mix(in srgb, var(--paper) 50%, var(--surface));
+  --field-hover: var(--surface);
   --control-focus: 0 0 0 3px var(--accent-soft);
 }
 
 :is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet) {
   --button-fill: var(--surface-elevated);
-  --button-line: var(--control-border);
+  --button-line: var(--rule);
   --button-text: var(--ink);
   --button-hover-fill: var(--surface-soft);
   --button-hover-line: var(--control-border);
@@ -30,16 +30,18 @@
   line-height: 1.35;
   text-align: center;
   text-decoration: none;
-  transition: background-color var(--motion-fast), border-color var(--motion-fast);
+  transition: background-color var(--motion-fast), border-color var(--motion-fast), color var(--motion-fast), scale var(--motion-fast);
 }
 
 :is(.research-primary, .stock-primary-button) {
-  --button-fill: var(--accent);
-  --button-line: var(--accent);
-  --button-text: var(--accent-on);
-  --button-hover-fill: var(--accent-ink);
-  --button-hover-line: var(--accent-ink);
+  --button-fill: var(--primary);
+  --button-line: var(--primary);
+  --button-text: var(--primary-on);
+  --button-hover-fill: var(--primary-hover);
+  --button-hover-line: var(--primary-hover);
   --button-pad: 16px;
+  font-weight: 650;
+  box-shadow: inset 0 1px rgb(255 255 255 / 14%), 0 2px 4px rgb(0 0 0 / 8%);
 }
 
 :is(.research-ghost-link, .button-quiet) {
@@ -54,7 +56,7 @@
 }
 
 :is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet):active:not(:disabled, [aria-disabled='true']) {
-  border-color: currentColor;
+  scale: .975;
 }
 
 :is(.research-primary, .stock-primary-button, .secondary-button, .button-quiet):disabled {
@@ -88,9 +90,9 @@
   max-inline-size: 100%;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--rule);
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
   border-radius: calc(var(--radius-control) + 2px);
   background: var(--paper);
 }
@@ -101,7 +103,7 @@
   align-items: center;
   gap: 4px;
   min-block-size: var(--segment-height);
-  padding: 4px 8px;
+  padding: 4px 10px;
   border: 1px solid transparent;
   border-radius: calc(var(--radius-control) - 2px);
   background: transparent;
@@ -119,9 +121,11 @@
 }
 
 :is(.segmented-control > .segmented-option, .research-periods > button):is([aria-pressed='true'], [aria-selected='true']) {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent-ink);
+  background: light-dark(white, var(--surface-soft));
+  color: var(--ink);
+  border-color: var(--rule);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+  font-weight: 600;
 }
 
 :is(.segmented-control > .segmented-option, .research-periods > button):focus-visible { outline-offset: -2px; }
@@ -136,7 +140,7 @@
   max-inline-size: 100%;
   min-block-size: var(--control-height);
   padding: 8px 12px;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--field-border);
   border-radius: var(--radius-control);
   background-color: var(--field-surface);
   color: var(--ink);
@@ -250,7 +254,7 @@ input:is([type='checkbox'], [type='radio']) { accent-color: var(--accent); }
       border-radius: calc(var(--radius-control) + 2px);
       background: var(--surface-elevated);
       color: var(--ink);
-      box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
+      box-shadow: var(--shadow-float);
     }
     @media (prefers-reduced-motion: no-preference) {
       :is(.research-field select, select.field-control):not([multiple], [size]):open::picker(select) {
@@ -293,6 +297,7 @@ input:is([type='checkbox'], [type='radio']) { accent-color: var(--accent); }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet):active:not(:disabled, [aria-disabled='true']) { scale: none; }
   :is(.research-primary, .stock-primary-button, .secondary-button, .button-quiet)[aria-busy='true']::before { animation: none; }
 }
 

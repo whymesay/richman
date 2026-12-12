@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
+import { FileSearch } from 'lucide-react';
 import { Form, Link, isRouteErrorResponse, useLocation, useNavigation, useNavigationType, useRevalidator, useRouteError, useSearchParams } from 'react-router';
 import type { LinkProps } from 'react-router';
 import { DateInput } from '../shared/date-field';
@@ -116,15 +117,18 @@ export function DataTable({ labels, children, caption, stickyFirst, numericColum
 
 export type EvidenceLinkFor = (id: string) => Pick<LinkProps, 'to' | 'state' | 'replace' | 'preventScrollReset'>;
 
-export function EvidenceLinks({ ids, evidence = [], reportId, evidenceLink }: {
-  ids: string[]; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
+export function EvidenceLinks({ ids, evidence = [], reportId, evidenceLink, iconOnly }: {
+  ids: string[]; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor; iconOnly?: boolean;
 }) {
   if (!ids.length) return null;
   const titles = new Map(evidence.map((item) => [item.id, item.title]));
   const query = reportId ? `?reportId=${encodeURIComponent(reportId)}` : '';
   return <span className="research-citations">{[...new Set(ids)].map((id, index) => (
     <Link {...(evidenceLink?.(id) ?? { to: `/history/evidence/${encodeURIComponent(id)}${query}` })}
-      title={titles.get(id)} key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>{index + 1}</Link>
+      title={iconOnly ? `查看证据 · ${titles.get(id) ?? id}` : titles.get(id)}
+      key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>
+      {iconOnly ? <FileSearch aria-hidden="true" size={16} /> : index + 1}
+    </Link>
   ))}</span>;
 }
 

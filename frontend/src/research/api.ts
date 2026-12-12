@@ -171,10 +171,13 @@ export async function loadRadar({ request }: LoaderFunctionArgs) {
   return { report: await readReport(reportId, request), archived: true };
 }
 
-export function loadScreener({ request }: LoaderFunctionArgs) {
-  const reportId = new URL(request.url).searchParams.get('reportId');
+export function readScreener(reportId: string | null, options: ResearchReadOptions) {
   const search = reportId === null ? '' : `?${new URLSearchParams({ reportId })}`;
-  return readResearch<Screener>(`/screener${search}`, request);
+  return readResearch<Screener>(`/screener${search}`, options);
+}
+
+export function loadScreener({ request }: LoaderFunctionArgs) {
+  return readScreener(new URL(request.url).searchParams.get('reportId'), request);
 }
 
 export async function loadEarnings(args: LoaderFunctionArgs) {

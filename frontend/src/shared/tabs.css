@@ -44,8 +44,6 @@
 .ui-tab:hover { background: var(--surface-soft); color: var(--ink); }
 .ui-tab:active { background: var(--accent-soft); }
 .ui-tab[aria-selected='true'] {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
   color: var(--accent-ink);
 }
 .ui-tab[aria-selected='true']::after { opacity: 1; transform: scaleX(1); }

@@ -1,6 +1,7 @@
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, PropsWithChildren } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Bell, Clock3, CornerDownLeft, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun } from 'lucide-react';
 import {
   Link, NavLink, Outlet, ScrollRestoration, createBrowserRouter, isRouteErrorResponse, matchPath,
   useLocation, useMatches, useNavigate, useNavigation, useNavigationType, useRevalidator, useRouteError,
@@ -71,11 +72,7 @@ const navigationGroups: { title: string; items: NavigationItem[] }[] = [
     ['市场总览', '/', 'overview'],
     ['自选看板', '/watchlist', 'watchlist'],
     ['每日摘要', '/daily', 'daily'],
-    ['标的筛选', '/screener', 'search'],
-    ['财报与预期', '/earnings', 'calendar'],
-    ['情报中心', '/intelligence', 'intelligence'],
-    ['机会雷达', '/radar', 'radar'],
-    ['投资主题', '/thesis', 'thesis'],
+    ['AI 研究工作台', workspacePath, 'workspace'],
   ] },
   { title: '市场数据', items: [
     ['美股行情', stocksPath, 'stocks'],
@@ -83,10 +80,16 @@ const navigationGroups: { title: string; items: NavigationItem[] }[] = [
     ['Polymarket', marketListPath, 'polymarket'],
     ['宏观经济', '/macro', 'macro'],
   ] },
+  { title: '研究工具', items: [
+    ['标的筛选', '/screener', 'search'],
+    ['财报与预期', '/earnings', 'calendar'],
+    ['情报中心', '/intelligence', 'intelligence'],
+    ['机会雷达', '/radar', 'radar'],
+    ['投资主题', '/thesis', 'thesis'],
+  ] },
   { title: '个人研究', items: [
     ['个人持仓', '/portfolio', 'portfolio'],
     ['预测与回测', '/lab', 'lab'],
-    ['AI 研究工作台', workspacePath, 'workspace'],
     ['提醒中心', '/alerts', 'alerts'],
     ['自动研究任务', '/agents', 'agents'],
     ['研究历史', '/history', 'history'],
@@ -118,8 +121,25 @@ function TerminalClock() {
     return () => window.clearInterval(id);
   }, []);
   return <time className="terminal-clock" dateTime={now} title={`${now.slice(0, 16).replace('T', ' ')} UTC`}>
+    <Clock3 aria-hidden="true" size={15} />
     {now.slice(11, 16)} <span>UTC</span>
   </time>;
+}
+
+function ThemeToggle() {
+  const [light, setLight] = useState(() => document.documentElement.dataset.theme === 'light');
+  const label = light ? '切换至深色模式' : '切换至浅色模式';
+  function toggle() {
+    const theme = light ? 'dark' : 'light';
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
+    setLight(!light);
+    try { localStorage.setItem('richman.theme', theme); } catch { /* Keep the choice for this tab. */ }
+  }
+  return <button type="button" className="terminal-action" aria-label={label} title={label} onClick={toggle}>
+    {light ? <Moon size={18} aria-hidden="true" /> : <Sun size={19} aria-hidden="true" />}
+  </button>;
 }
 
 function NavigationLinks({ onSelect }: { onSelect?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
@@ -167,7 +187,7 @@ function TerminalMobileNavigation() {
       <header className="ui-dialog-head">
         <h2 id="terminal-navigation-title">终端导航</h2>
         <button className="secondary-button terminal-jump-close" type="button" aria-label="关闭终端导航"
-          onClick={() => drawer.current?.close()}>×</button>
+          onClick={() => drawer.current?.close()}><BrandIcon name="close" /></button>
       </header>
       <div className="ui-dialog-body"><NavigationLinks onSelect={selectPage} /></div>
     </dialog>
@@ -282,7 +302,7 @@ function TerminalJump() {
   return <>
     <button className="button-quiet terminal-jump-trigger" type="button" aria-label="快速跳转" aria-haspopup="dialog"
       aria-keyshortcuts="Meta+K Control+K" onClick={openJump}>
-      <SearchIcon /><span className="terminal-jump-label">快速跳转</span><kbd aria-hidden="true">{shortcut}</kbd>
+      <SearchIcon /><span className="terminal-jump-label">搜索标的、交易对或页面</span><kbd aria-hidden="true">{shortcut}</kbd>
     </button>
     <dialog className="ui-dialog terminal-jump" data-placement="top" aria-label="快速跳转" ref={dialog}
       onClose={() => { setOpen(false); setQuery(''); }} onKeyDown={moveFocus}
@@ -290,7 +310,7 @@ function TerminalJump() {
       <div className="ui-dialog-head terminal-jump-input">
         <SearchField autoFocus ref={search} aria-label="搜索页面或标的" placeholder="搜索页面、股票代码或交易对" spellCheck={false}
           value={query} onValueChange={updateQuery} />
-        <button type="button" className="secondary-button terminal-jump-close" aria-label="关闭快速跳转" onClick={() => dialog.current?.close()}>×</button>
+        <button type="button" className="secondary-button terminal-jump-close" aria-label="关闭快速跳转" onClick={() => dialog.current?.close()}>Esc</button>
       </div>
       <div className="ui-dialog-body terminal-jump-results" ref={results}>
         {groups.map(({ title, items }) => <section className="terminal-jump-group" key={title}>
@@ -298,7 +318,7 @@ function TerminalJump() {
           {items.map(([label, path, icon, detail]) => <button key={path} type="button" data-current={pathname === path || pathname.startsWith(`${path}/`)}
             onClick={() => jump(path)}><BrandIcon name={icon} className="terminal-nav-icon" /><span>{label}</span>
             {detail && <small className="terminal-jump-detail">{detail}</small>}
-            <span className="terminal-jump-arrow" aria-hidden="true">↗</span></button>)}
+            <CornerDownLeft className="terminal-jump-arrow" size={14} aria-hidden="true" /></button>)}
         </section>)}
         {!groups.length && !failed && <StatePanel layout="compact" announce="polite"
           title={catalog ? '没有匹配的页面或标的' : '正在读取标的目录…'} />}
@@ -336,6 +356,24 @@ function TerminalLayout({ children }: PropsWithChildren) {
   const revalidation = useRevalidator().state;
   const navigationType = useNavigationType();
   const main = useRef<HTMLElement>(null);
+  const index = useRef<HTMLElement>(null);
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('richman.sidebar') === 'collapsed'; } catch { return false; }
+  });
+  function toggleSidebar() {
+    setCollapsed(!collapsed);
+    try { localStorage.setItem('richman.sidebar', collapsed ? 'expanded' : 'collapsed'); } catch { /* Session only. */ }
+  }
+  const toggleLabel = collapsed ? '展开侧栏' : '收起侧栏';
+  useEffect(() => {
+    const sidebar = index.current;
+    const link = sidebar?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!sidebar || !link) return;
+    const top = link.offsetTop;
+    if (top < sidebar.scrollTop || top + link.offsetHeight > sidebar.scrollTop + sidebar.clientHeight) {
+      sidebar.scrollTop = top - sidebar.clientHeight / 2;
+    }
+  }, [pathname, collapsed]);
   const previousLocation = useRef<Location | null>(null);
   const returnLinks = useRef(new Map<string, ReturnLink>());
   const shouldFocusAfterRetry = useRef(false);
@@ -410,24 +448,34 @@ function TerminalLayout({ children }: PropsWithChildren) {
   return (
     <>
       <a className="skip-link" href="#main-content">跳到主要内容</a>
-      <header className="terminal-bar">
+      <header className="terminal-bar" data-collapsed={collapsed}>
         <div className="terminal-bar-inner">
           <div className="terminal-brand">
             <TerminalMobileNavigation />
             <Link className="wordmark" to="/" aria-label="richman 首页">
-              <img className="wordmark-mark" src={`${import.meta.env.BASE_URL}brand/richman-mark.png`} alt="" width={24} height={24} />
-              <span>richman</span>
+              <span className="wordmark-mark">
+                <img src={`${import.meta.env.BASE_URL}brand/richman-mark.png`} alt="" width={25} height={25} />
+              </span>
+              <span className="wordmark-name">richman</span>
             </Link>
-            <span className="terminal-subtitle">金融研究终端</span>
           </div>
-          <div className="terminal-bar-right">
+          <div className="terminal-bar-tools">
+            <button className="terminal-action terminal-collapse" type="button" title={toggleLabel} aria-label={toggleLabel}
+              aria-expanded={!collapsed} aria-controls="terminal-sidebar" onClick={toggleSidebar}>
+              {collapsed ? <PanelLeftOpen size={19} aria-hidden="true" /> : <PanelLeftClose size={19} aria-hidden="true" />}
+            </button>
             <TerminalJump />
-            <TerminalClock />
+            <div className="terminal-utilities">
+              <TerminalClock />
+              <Link className="terminal-action" to="/alerts" aria-label="查看提醒" title="提醒中心"><Bell size={18} aria-hidden="true" /></Link>
+              <ThemeToggle />
+              <Link className="terminal-action terminal-settings" to="/settings" aria-label="打开系统设置" title="系统设置"><Settings size={18} aria-hidden="true" /></Link>
+            </div>
           </div>
         </div>
       </header>
-      <div className="terminal-shell">
-        <aside className="terminal-index"><NavigationLinks /></aside>
+      <div className="terminal-shell" data-collapsed={collapsed}>
+        <aside className="terminal-index" id="terminal-sidebar" ref={index}><NavigationLinks /></aside>
         <main className="workspace" id="main-content" ref={main} tabIndex={-1} onClickCapture={rememberLink}>
           <div className="terminal-route">
             <div className="terminal-route-content" inert={skeletonPath !== null}>{children ?? <Outlet />}</div>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight } from 'lucide-react';
 import { useRevalidator } from 'react-router';
 import { LoadingSkeleton, RetryButton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
@@ -32,7 +33,7 @@ function Citation({ evidence, article, onSelect }: {
   const href = article ? newsHref(article) : null;
   return href && article ? (
     <a className="stock-citation" href={href} target="_blank" rel="noreferrer" aria-label={`新闻原文 · ${article.publisher} · ${article.title}`}>
-      <span>新闻原文 · {article.publisher}</span> <span aria-hidden="true">↗</span>
+      <span>新闻原文 · {article.publisher}</span> <ArrowUpRight size={14} aria-hidden="true" />
     </a>
   ) : <span className="stock-citation citation-missing">引用暂不可用</span>;
 }
@@ -98,7 +99,7 @@ export function StockBrief({ overview, state, switching, refreshing, refreshed, 
 
   return (
     <section className="stock-brief" aria-labelledby="stock-agent-title">
-      <h3 id="stock-agent-title">Agent 解读</h3>
+      <h3 id="stock-agent-title" className="sr-only">Agent 解读</h3>
       {state.kind === 'idle' && (
         <StatePanel layout="compact" title={refreshed && !switching ? '数据已刷新' : '尚未生成解读'}
           description={switching ? '所选标的行情加载后可生成解读。' : '基于当前快照生成观察、风险和下一步核查建议。'}

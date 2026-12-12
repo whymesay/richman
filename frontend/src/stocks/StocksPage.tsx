@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { ArrowDown, ArrowLeft, ArrowUpRight, Sparkles } from 'lucide-react';
 import {
   Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
   useRevalidator, useRouteError,
@@ -90,10 +91,10 @@ function StockNewsPanel({ instrument, news, newsMeta, retryAction }: Pick<Overvi
             return (
               <li key={article.id}>
                 <h3>
-                  {href ? <a className="text-link" href={href} target="_blank" rel="noreferrer">{article.title} <span aria-hidden="true">↗</span></a> : article.title}
+                  {href ? <a className="text-link" href={href} target="_blank" rel="noreferrer">{article.title} <ArrowUpRight size={14} aria-hidden="true" /></a> : article.title}
                 </h3>
                 <p className="stock-news-byline">{article.publisher} · <UtcTime value={article.publishedAt} /></p>
-                {article.providerSentiment && <p className="stock-news-byline">来源情绪 {sentiments[article.providerSentiment]}</p>}
+                {article.providerSentiment && <p className="stock-news-sentiment" data-sentiment={article.providerSentiment}>来源情绪 {sentiments[article.providerSentiment]}</p>}
               </li>
             );
           })}
@@ -196,7 +197,7 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
     targetId: citation.targetId,
     button: (
       <button className="stock-citation stock-citation-return" type="button" onClick={returnToCitation}>
-        <span aria-hidden="true">←</span> 返回引用
+        <ArrowLeft size={15} aria-hidden="true" /> 返回引用
       </button>
     ),
   } : null;
@@ -217,11 +218,12 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
           <div className="stock-quote-actions">
             <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief}
               aria-busy={brief.state.kind === 'loading'} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
+              {brief.state.kind !== 'loading' && <Sparkles size={16} aria-hidden="true" />}
               {brief.state.kind === 'loading' ? '正在生成…' : brief.state.kind === 'ready' ? '重新生成解读' : brief.state.kind === 'stale' ? '查看解读状态' : '生成解读'}
             </button>
             <button className="secondary-button stock-research-jump" type="button" aria-controls="stock-research-panel"
               onClick={() => focusAndScroll(researchPanel.current, 'start')}>
-              研究面板 <span aria-hidden="true">↓</span>
+              研究面板 <ArrowDown size={15} aria-hidden="true" />
             </button>
           </div>
         )}
@@ -245,7 +247,7 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
           onHover={setHoverDate}
         />
         <aside className="stock-sidebar" id="stock-research-panel" ref={researchPanel} tabIndex={-1} aria-labelledby="stock-research-title">
-          <h2 id="stock-research-title">研究面板</h2>
+          <h2 id="stock-research-title" className="sr-only">研究面板</h2>
           <TabList label="研究面板" tabs={researchTabs} selected={panel} onSelect={selectPanel} />
           <div id={researchTabs[0].target} role="tabpanel" aria-labelledby={researchTabs[0].id} hidden={panel !== 'news'} tabIndex={0}>
             <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} retryAction={retryAction} />

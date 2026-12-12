@@ -2,7 +2,7 @@
 .ui-table-frame {
   min-inline-size: 0;
   max-inline-size: 100%;
-  border: 1px solid var(--rule);
+  border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--surface);
 }
@@ -33,10 +33,11 @@
 }
 .ui-table {
   --table-padding-x: 12px;
-  --table-padding-y: 8px;
+  --table-padding-y: 10px;
   inline-size: 100%;
   border-spacing: 0;
   font-size: .84rem;
+  font-variant-numeric: tabular-nums;
 }
 :where(.ui-table) :is(th, td) {
   padding: var(--table-padding-y) var(--table-padding-x);
@@ -47,9 +48,9 @@
   overflow-wrap: anywhere;
 }
 :where(.ui-table) thead th {
-  background: var(--surface-soft);
+  background: var(--surface-elevated);
   color: var(--secondary);
-  font-size: .74rem;
+  font-size: .75rem;
   font-weight: 600;
   line-height: 1.4;
 }
@@ -70,10 +71,10 @@
   z-index: 1;
   inset-inline-start: 0;
   min-inline-size: 6rem;
-  box-shadow: 1px 0 var(--rule);
+  box-shadow: 1px 0 var(--border);
   overflow-wrap: break-word;
 }
-:where(.ui-table) .table-number { text-align: end; font-family: var(--mono-font); white-space: nowrap; }
+:where(.ui-table) .table-number { text-align: end; white-space: nowrap; }
 
 html:has(.ui-dialog:modal) { overflow: hidden; }
 .ui-dialog {
@@ -88,8 +89,9 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   margin: auto;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--rule);
   border-radius: 16px;
+  box-shadow: var(--shadow-float);
   background: var(--surface);
   color: var(--ink);
 }
@@ -99,7 +101,8 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   animation: ui-dialog-in var(--motion-surface) backwards;
 }
 .ui-dialog::backdrop {
-  background: rgb(0 0 0 / 65%);
+  background: rgb(7 8 11 / 58%);
+  backdrop-filter: blur(6px);
 }
 .ui-dialog[open]::backdrop { animation: ui-backdrop-in var(--motion-enter) backwards; }
 .ui-dialog[data-placement='top'] {
@@ -169,8 +172,8 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-inline-start: 2px solid var(--notice-accent);
-  border-radius: 6px;
-  background: var(--surface);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--notice-accent) 6%, var(--surface));
   color: var(--secondary);
   font-size: .875rem;
   line-height: 1.55;
@@ -195,7 +198,7 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
     max-block-size: 88dvh;
     margin: 0;
     padding-block-end: env(safe-area-inset-bottom, 0px);
-    border: 1px solid var(--control-border);
+    border: 1px solid var(--rule);
     border-block-end: 0;
     border-radius: 16px 16px 0 0;
   }

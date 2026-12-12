@@ -1,3 +1,4 @@
+import { Circle, CircleAlert, CircleCheck, CircleHelp, CircleMinus, Clock3 } from 'lucide-react';
 import type { QuoteMethod, QuoteReason, ResolutionStatus, TradingStatus } from './contract';
 
 export const tradingLabels: Record<TradingStatus, string> = {
@@ -29,18 +30,18 @@ export const quoteReasonLabels: Record<QuoteReason, string> = {
 };
 
 const statusDetails = {
-  open: { label: tradingLabels.open, icon: '●' },
-  closed: { label: tradingLabels.closed, icon: '○' },
-  pending: { label: resolutionLabels.pending, icon: '◷' },
-  disputed: { label: resolutionLabels.disputed, icon: '!' },
-  settled: { label: resolutionLabels.settled, icon: '✓' },
-  unknown: { label: tradingLabels.unknown, icon: '—' },
-  unavailable: { label: resolutionLabels.unavailable, icon: '—' },
+  open: { label: tradingLabels.open, Icon: Circle },
+  closed: { label: tradingLabels.closed, Icon: CircleMinus },
+  pending: { label: resolutionLabels.pending, Icon: Clock3 },
+  disputed: { label: resolutionLabels.disputed, Icon: CircleAlert },
+  settled: { label: resolutionLabels.settled, Icon: CircleCheck },
+  unknown: { label: tradingLabels.unknown, Icon: CircleHelp },
+  unavailable: { label: resolutionLabels.unavailable, Icon: CircleHelp },
 };
 
 export function StatusBadge({ status }: { status: keyof typeof statusDetails }) {
-  const { label, icon } = statusDetails[status];
-  return <span className={`status-badge status-${status}`}><span aria-hidden="true">{icon}</span>{label}</span>;
+  const { label, Icon } = statusDetails[status];
+  return <span className={`status-badge status-${status}`}><Icon size={12} aria-hidden="true" />{label}</span>;
 }
 
 export { FixtureBadge, UtcTime as MarketTime, safeSourceUrl } from '../shared/display';

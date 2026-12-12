@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { Check, ChevronDown, CornerDownLeft, X } from 'lucide-react';
 import { SearchField, SearchIcon } from '../shared/search-field';
 import { Notice } from '../shared/surfaces';
 import type { Instrument } from './contract';
@@ -78,7 +79,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
         <SearchIcon />
         <span className="stock-picker-label">选择标的</span>
         {selected && <strong>{selected.symbol}</strong>}
-        <span className="stock-picker-chevron" aria-hidden="true" />
+        <ChevronDown size={15} aria-hidden="true" />
       </button>
       <dialog ref={dialog} id={id} className="ui-dialog stock-picker-dialog" data-placement="top" aria-labelledby={`${id}-title`}
         onCancel={(event) => { event.preventDefault(); closePicker(); }}
@@ -91,7 +92,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
         <div className="ui-dialog-head">
           <h2 id={`${id}-title`}>选择标的</h2>
           <button className="secondary-button stock-picker-close" type="button" aria-label="关闭" onClick={closePicker}>
-            <span aria-hidden="true">×</span>
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
         <div className="ui-dialog-body stock-picker-body">
@@ -112,12 +113,12 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
                 {items.map((instrument) => (
                   <div key={instrument.id} id={`${id}-option-${instrument.id}`} className="stock-picker-option" role="option"
                     aria-selected={instrument.id === active?.id} onClick={() => select(instrument)}>
-                    <span className="stock-avatar" aria-hidden="true">{instrument.symbol.slice(0, 1)}</span>
                     <span className="stock-picker-identity">
                       <strong>{instrument.symbol}</strong>
                       {instrument.name !== instrument.symbol && <span className="stock-picker-name">{instrument.name}</span>}
                     </span>
-                    {instrument.id === selected?.id && <span className="stock-picker-current">当前标的</span>}
+                    {instrument.id === selected?.id && <span className="stock-picker-current"><Check size={15} aria-hidden="true" />当前标的</span>}
+                    <CornerDownLeft className="stock-picker-enter" size={15} aria-hidden="true" />
                   </div>
                 ))}
               </div>

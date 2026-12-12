@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
+import { ArrowDown, ArrowUpRight, Bell, ChartPie, ChevronDown, ScrollText, Trophy } from 'lucide-react';
 import { Link, useLoaderData } from 'react-router';
 import { marketMonitorDraftPath } from '../research/researchActions';
 import { Notice } from '../shared/surfaces';
@@ -35,7 +36,7 @@ function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
   const probability = formatPercent(ratio);
 
   return (
-    <div className="outcome-card" data-quote={probability === null ? 'unavailable' : method}>
+    <div className="outcome-card" data-outcome={outcome.label} data-quote={probability === null ? 'unavailable' : method}>
       <div className="outcome-heading">
         <h3>{outcome.label}</h3>
         {probability !== null && <span className="outcome-method">{quoteMethodLabels[method]}</span>}
@@ -63,20 +64,20 @@ function ProbabilityPanel({ outcomes, liveStatus }: { outcomes: (OutcomeQuote | 
   return (
     <section className="research-panel market-quote-panel" aria-labelledby="probability-title">
       <div className="research-panel-heading">
-        <h2 id="probability-title">市场隐含概率</h2>
+        <h2 id="probability-title"><ChartPie size={18} aria-hidden="true" />市场隐含概率</h2>
         {notice && <p className="market-quote-status" data-tone={notice.tone} role="status">{notice.label}</p>}
       </div>
       <div className="outcome-grid">
         {outcomes.map((outcome) => <OutcomeCard key={outcome.label} outcome={outcome} />)}
       </div>
       <details className="quote-details">
-        <summary className="research-ghost-link">报价明细<span className="market-disclosure-icon" aria-hidden="true" /></summary>
+        <summary>报价明细<ChevronDown className="market-disclosure-icon" size={16} aria-hidden="true" /></summary>
         <div className="quote-detail-grid">
           {outcomes.map((outcome) => {
             const { label, method, price, spread, tradeAt } = outcome;
             const live = 'bestBid' in outcome ? outcome : null;
             return (
-              <div key={label}>
+              <div key={label} data-outcome={label}>
                 <h3>{label}</h3>
                 <dl className="quote-fields">
                   <div><dt>价格</dt><dd>{method && method !== 'unavailable' ? formatPrice(price) : '—'}</dd></div>
@@ -103,7 +104,7 @@ function SettlementPanel({ result }: { result: MarketDetail['settlementResult'] 
   return (
     <section className="research-panel market-quote-panel" aria-labelledby="settlement-title">
       <div className="research-panel-heading">
-        <h2 id="settlement-title">结算结果</h2>
+        <h2 id="settlement-title"><Trophy size={18} aria-hidden="true" />结算结果</h2>
         {winningOutcome && <p className="market-winner">获胜结果 <strong>{winningOutcome}</strong></p>}
       </div>
       {payouts ? <>
@@ -111,7 +112,7 @@ function SettlementPanel({ result }: { result: MarketDetail['settlementResult'] 
         <dl className="outcome-grid" aria-labelledby="payouts-label">
           {payouts.map(({ label, fraction }) => {
             const payout = formatPercent(fraction);
-            return <div className="outcome-card" key={label}>
+            return <div className="outcome-card" key={label} data-outcome={label}>
               <dt className="outcome-heading">{label}</dt>
               <dd>
                 <span className="outcome-value">{payout ?? '—'}</span>
@@ -133,7 +134,7 @@ function RulesPanel({ market, headingRef }: { market: MarketDetail; headingRef: 
   return (
     <section className="research-panel rules-panel" aria-labelledby="rules-title">
       <div className="research-panel-heading">
-        <h2 id="rules-title" ref={headingRef} tabIndex={-1}>结算规则</h2>
+        <h2 id="rules-title" ref={headingRef} tabIndex={-1}><ScrollText size={18} aria-hidden="true" />结算规则</h2>
       </div>
       {market.rulesText ? <p className="source-text">{market.rulesText}</p> : <Notice tone="warning">规则原文暂不可用。</Notice>}
       <div className="sources-section">
@@ -141,7 +142,7 @@ function RulesPanel({ market, headingRef }: { market: MarketDetail; headingRef: 
         {market.resolutionSourceName && <p className="source-name">{market.resolutionSourceName}</p>}
         {urls.length > 0 ? (
           <ul className="source-links">
-            {urls.map((url) => <li key={url}><a className="text-link" href={url} target="_blank" rel="noreferrer">{url} <span aria-hidden="true">↗</span></a></li>)}
+            {urls.map((url) => <li key={url}><a className="text-link" href={url} target="_blank" rel="noreferrer">{url} <ArrowUpRight size={14} aria-hidden="true" /></a></li>)}
           </ul>
         ) : <p className="market-panel-note">暂无直接链接。</p>}
       </div>
@@ -281,7 +282,10 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
   return (
     <article className="market-detail" aria-labelledby="market-question">
       <header className="market-detail-heading">
-        <MarketBackLink />
+        <div className="market-detail-nav">
+          <MarketBackLink />
+          {officialUrl && <a className="back-link" href={officialUrl} target="_blank" rel="noreferrer">打开官方子市场 <ArrowUpRight size={15} aria-hidden="true" /></a>}
+        </div>
         <div className="market-question">
           <h1 id="market-question" tabIndex={-1}>{market.question}</h1>
           {(eventTitle || market.source === 'demo') && (
@@ -299,11 +303,10 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
           </dl>
           <div className="detail-actions">
             {resolved === null && canTrackMarket(market) && <Link className="research-primary" to={marketMonitorDraftPath(market.conditionId)}
-              state={{ marketMonitorReturn: market.conditionId }}>跟踪这个问题</Link>}
+              state={{ marketMonitorReturn: market.conditionId }}><Bell size={15} aria-hidden="true" />跟踪这个问题</Link>}
             <button className="research-ghost-link" type="button" onClick={jumpToRules}>
-              查看结算规则 <span aria-hidden="true">↓</span>
+              查看结算规则 <ArrowDown size={15} aria-hidden="true" />
             </button>
-            {officialUrl && <a className="research-ghost-link" href={officialUrl} target="_blank" rel="noreferrer">打开官方子市场 <span aria-hidden="true">↗</span></a>}
           </div>
         </div>
       </header>

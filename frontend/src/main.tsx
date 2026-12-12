@@ -93,7 +93,7 @@ const navigationGroups: { title: string; items: NavigationItem[] }[] = [
 const navigationItems = navigationGroups.flatMap(({ items }) => items);
 const compactNavigation = '(max-width: 1040px)';
 const navigationKeywords: Record<string, string> = {
-  '/': '首页 overview dashboard', '/screener': '选股 量比 相对强弱 screener', '/intelligence': '新闻 news', '/radar': '信号 signal',
+  '/': '首页 overview dashboard', '/screener': '选股 量比 相对强弱 走势对比 compare screener', '/intelligence': '新闻 news', '/radar': '信号 signal',
   '/earnings': '财报日历 预期差 每股收益 earnings consensus EPS',
   '/thesis': '论点 thesis', [stocksPath]: '股票 stock equity', [cryptoPath]: '币 crypto BTC',
   [marketListPath]: '预测市场 prediction polymarket', '/macro': 'CPI 利率 macro',
@@ -454,8 +454,11 @@ const router = createBrowserRouter([
       { index: true, loader: loadResearchOverview, shouldRevalidate: shouldRevalidateReport, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await reportPages()).OverviewPage }) },
       { path: '/screener', loader: loadScreener, errorElement: <ResearchRouteError />,
-        shouldRevalidate: revalidateFor(),
+        shouldRevalidate: revalidateFor('reportId'),
         lazy: async () => ({ Component: (await import('./research/ScreenerPage')).ScreenerPage }) },
+      { path: '/screener/compare', loader: loadScreener, errorElement: <ResearchRouteError />,
+        shouldRevalidate: revalidateFor('reportId'),
+        lazy: async () => ({ Component: (await import('./research/ComparisonPage')).ComparisonPage }) },
       { path: '/earnings', loader: loadEarnings, errorElement: <ResearchRouteError />,
         shouldRevalidate: revalidateFor('instrument', 'start', 'end'),
         lazy: async () => ({ Component: (await import('./research/EarningsPage')).EarningsPage }) },

@@ -510,6 +510,24 @@
         ],
         "summary": "Screener",
         "operationId": "screener_api_v1_research_screener_get",
+        "parameters": [
+          {
+            "name": "reportId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reportid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -517,6 +535,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResearchScreener"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -9909,6 +9937,26 @@
         ],
         "title": "SavedCounterEvidenceDecision"
       },
+      "ScreenerClose": {
+        "properties": {
+          "sessionDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Sessiondate"
+          },
+          "close": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Close"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sessionDate",
+          "close"
+        ],
+        "title": "ScreenerClose"
+      },
       "ScreenerRow": {
         "properties": {
           "instrumentId": {
@@ -9930,6 +9978,19 @@
               "crypto"
             ],
             "title": "Assetclass"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "closeHistory": {
+            "items": {
+              "$ref": "#/components/schemas/ScreenerClose"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Closehistory",
+            "description": "Consecutive completed closes in the archived snapshot, oldest first."
           },
           "sessionDate": {
             "anyOf": [
@@ -10069,7 +10130,9 @@
           "instrumentId",
           "symbol",
           "name",
-          "assetClass"
+          "assetClass",
+          "currency",
+          "closeHistory"
         ],
         "title": "ScreenerRow"
       },

@@ -149,7 +149,11 @@ export async function loadRadar({ request }: LoaderFunctionArgs) {
   return { report: await readReport(reportId, request), archived: true };
 }
 
-export const loadScreener = ({ request }: LoaderFunctionArgs) => readResearch<Screener>('/screener', request);
+export function loadScreener({ request }: LoaderFunctionArgs) {
+  const reportId = new URL(request.url).searchParams.get('reportId');
+  const search = reportId === null ? '' : `?${new URLSearchParams({ reportId })}`;
+  return readResearch<Screener>(`/screener${search}`, request);
+}
 
 export async function loadEarnings(args: LoaderFunctionArgs) {
   const query = new URL(args.request.url).searchParams;

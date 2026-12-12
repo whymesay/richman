@@ -26,6 +26,7 @@ _OCCURRENCES = re.compile(rf"(?:最近|近|过去|前)\s*{_COUNT}\s*次")
 _WINDOW_DAYS = re.compile(rf"{_COUNT}\s*(?:个\s*)?(?:自然日|天|日|(?:calendar\s+)?days?\b)", re.I)
 _MONTH_WINDOW = re.compile(rf"(?:{_COUNT}|半)\s*(?:个\s*)?(?:月|(?:calendar\s+)?months?\b)", re.I)
 _CORRELATION = re.compile(r"相关性|相关(?:系数|程度)|联动性|\bcorrelation\b", re.I)
+_CRYPTO_PAIR = re.compile(r"(?<![a-z0-9])(?:crypto:)?([a-z0-9]+)\s*[/_-]?\s*(usd[a-z]*)(?![a-z0-9])", re.I)
 _AFTER_TRIGGER = re.compile(rf"([^，。；？！,;?]+?)后(?=\s*(?:[，,]\s*)?(?:接下来\s*)?{_HORIZON.pattern})")
 _MA_TRIGGER = re.compile(rf"(?:跌破|下穿|突破|上穿|站上|低于|高于)\s*{_COUNT}\s*(?:日|天)\s*(?:均线|移动平均线)")
 _DEFAULT_REPLAY = re.compile(rf"回测\s*(?:{_HORIZON.pattern})?\s*[。？！.!?]*$")
@@ -121,9 +122,26 @@ def _workspace_dates(question: str) -> tuple[date | None, date | None, date | No
         raise InvalidWorkspaceDateRange from exc
 
 
+def _workspace_assets(question: str, instruments: dict[str, Instrument]) -> list[str]:
+    # Resolve explicit pairs first so the BTC and ETH aliases cannot also add their USD markets.
+    bases = {item.base for item in instruments.values() if item.assetClass == "crypto"}
+    matches: set[str] = set()
+
+    def take_pair(match: re.Match[str]) -> str:
+        base, quote = match[1].upper(), match[2].upper()
+        if base not in bases:
+            return match[0]
+        matches.add(f"CRYPTO:{base}-{quote}")
+        return " "
+
+    remaining = _CRYPTO_PAIR.sub(take_pair, question)
+    matches.update(assets_for(remaining, {asset: item.name for asset, item in instruments.items()}))
+    return [asset for asset in instruments if asset in matches]
+
+
 def plan_workspace(question: str, instruments: dict[str, Instrument]) -> WorkspacePlan:
     question = normalize("NFKC", question)
-    assets = assets_for(question, {asset: instrument.name for asset, instrument in instruments.items()})
+    assets = _workspace_assets(question, instruments)
     as_of, period_start, period_end = _workspace_dates(question)
     horizon = _count(_HORIZON.search(question), 5)
     unsupported_horizon = None if 1 <= horizon <= 60 else "尚未支持此观察窗口，交易日窗口须在 1 至 60 日内。"

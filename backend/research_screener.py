@@ -2,7 +2,7 @@ from datetime import date, datetime
 from math import isfinite
 from typing import Literal
 
-from pydantic import BaseModel, FiniteFloat
+from pydantic import BaseModel, Field, FiniteFloat
 
 from .demo import DEMO_SOURCE
 from .market import NEW_YORK, current_price_session, equity_calendar, last_completed_equity_session
@@ -12,11 +12,23 @@ from .research_metrics import trailing_completed_closes
 from .research_models import ResearchReport
 
 
+CLOSE_HISTORY_LIMIT = 100
+
+
+class ScreenerClose(BaseModel):
+    sessionDate: date
+    close: FiniteFloat = Field(gt=0)
+
+
 class ScreenerRow(BaseModel):
     instrumentId: str
     symbol: str
     name: str
     assetClass: Literal["equity", "crypto"]
+    currency: str
+    closeHistory: list[ScreenerClose] = Field(
+        max_length=CLOSE_HISTORY_LIMIT, description="Consecutive completed closes in the archived snapshot, oldest first.",
+    )
     sessionDate: date | None = None
     source: str | None = None
     status: Literal["fresh", "stale", "unavailable"] = "unavailable"
@@ -63,7 +75,7 @@ def build_screener(
     evidence_ids = {item.id for item in report.evidence} if report else set()
     marks = {mark.id: mark for mark in report.marks if mark.category in ("equity", "crypto") and mark.quality != "delayed"} if report else {}
     instruments = {**catalog, **{key: snapshot.instrument for key, snapshot in snapshots.items()}}
-    completed = {key: trailing_completed_closes(snapshot, cutoff, 21) for key, snapshot in snapshots.items()}
+    completed = {key: trailing_completed_closes(snapshot, cutoff, CLOSE_HISTORY_LIMIT) for key, snapshot in snapshots.items()}
     calendar = equity_calendar(now.astimezone(NEW_YORK).year)
     expected = {"equity": last_completed_equity_session(calendar, now), "crypto": current_price_session("crypto", now)}
     rows = []
@@ -76,6 +88,8 @@ def build_screener(
         benchmark_id = _benchmark(instrument)
         row = ScreenerRow(instrumentId=asset, symbol=instrument.symbol, name=instrument.name,
                           assetClass=instrument.assetClass, benchmarkId=benchmark_id,
+                          currency=instrument.quote or instrument.currency,
+                          closeHistory=[ScreenerClose(sessionDate=item.sessionDate, close=item.close) for item in bars],
                           source=snapshot.marketMeta.source if snapshot else None)
         rows.append(row)
         if snapshot is None or not bars:
@@ -94,11 +108,11 @@ def build_screener(
         row.return20Pct = _return_pct(bars, 20)
         benchmark = snapshots.get(benchmark_id) if benchmark_id else None
         reference = completed.get(benchmark_id, []) if benchmark_id else []
-        if (benchmark is not None and row.return20Pct is not None and len(reference) == 21
+        if (benchmark is not None and row.return20Pct is not None and len(reference) >= 21
                 and (benchmark.marketMeta.source == DEMO_SOURCE) == (meta.source == DEMO_SOURCE)
                 and benchmark.instrument.assetClass == instrument.assetClass
                 and benchmark.instrument.currency == instrument.currency
-                and reference[0].sessionDate == bars[0].sessionDate and reference[-1].sessionDate == bar.sessionDate):
+                and reference[-21].sessionDate == bars[-21].sessionDate and reference[-1].sessionDate == bar.sessionDate):
             reference_return = _return_pct(reference, 20)
             if reference_return is not None:
                 row.relative20Pp = row.return20Pct - reference_return

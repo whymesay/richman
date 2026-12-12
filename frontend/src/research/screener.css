@@ -29,10 +29,10 @@
   border-block-end-color: var(--accent-border);
   background: color-mix(in srgb, var(--accent) 10%, var(--surface-soft));
 }
-.screener-table tbody th { min-inline-size: 7.5rem; max-inline-size: 11rem; }
+.screener-table tbody th { min-inline-size: 9rem; max-inline-size: 11rem; }
 .screener-table tbody th a { display: inline-block; }
 .screener-cell-note { display: block; margin-block-start: 2px; font-size: .75rem; }
-.screener-name { overflow-wrap: anywhere; font-weight: 400; line-height: 1.4; }
+.screener-name { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-weight: 400; line-height: 1.4; }
 .screener-table tbody th .research-tag { margin-inline-start: 4px; }
 .screener-table tbody td:nth-last-child(2) .screener-cell-note { white-space: nowrap; }
 .screener-table tbody td:last-child { text-align: center; }
@@ -53,6 +53,10 @@
 .screener-table [aria-sort] .screener-sort { color: var(--accent-ink); }
 .screener-table [aria-sort] .screener-sort span { color: inherit; }
 
+@container (48rem <= width < 62rem) {
+  .screener-table { --table-padding-x: 6px; }
+  .screener-table tbody th { max-inline-size: 10rem; }
+}
 @container (width < 48rem) {
   .screener-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .screener-search { grid-column: 1 / -1; }
@@ -66,5 +70,73 @@
 }
 @media (max-width: 720px), (pointer: coarse) {
   .screener-filters select, .screener-readout .button-quiet { min-block-size: 48px; }
-  .screener-table tbody th { min-inline-size: 7rem; max-inline-size: 8rem; }
+  .screener-table tbody th { min-inline-size: 8.25rem; max-inline-size: 8.25rem; }
+}
+
+.screener-instrument { display: flex; align-items: center; gap: 4px; }
+.screener-instrument label {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  min-block-size: 40px;
+  margin-inline-start: -5px;
+}
+.screener-instrument input { inline-size: 16px; block-size: 16px; margin: 0; }
+.screener-instrument :is(label:has(:enabled), input:enabled) { cursor: pointer; }
+.screener-instrument a { white-space: nowrap; }
+.screener-instrument > div { min-inline-size: 0; }
+.screener-table tbody tr[data-selected='true'] {
+  --table-row-background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+.screener-table tbody tr[data-selected='true']:is(:hover, :focus-within) {
+  --table-row-background: color-mix(in srgb, var(--accent) 15%, var(--surface));
+}
+.screener-trend {
+  display: block;
+  inline-size: 68px;
+  margin: 2px 0 0 auto;
+  color: var(--secondary);
+}
+.screener-trend[data-direction='up'] { color: var(--up); }
+.screener-trend[data-direction='down'] { color: var(--down); }
+.screener-benchmark { color: var(--accent); text-decoration: none; }
+.screener-benchmark:hover { text-decoration: underline; text-underline-offset: 3px; }
+.screener-selection, .screener-chips, .screener-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.screener-selection {
+  position: sticky;
+  z-index: 2;
+  inset-block-end: max(12px, env(safe-area-inset-bottom));
+  justify-content: space-between;
+  margin-block-start: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius);
+  background: var(--surface-elevated);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 32%);
+}
+.screener-chips { color: var(--secondary); font-size: .8125rem; }
+.screener-chips .button-quiet {
+  gap: 4px;
+  padding: 4px 8px;
+  min-block-size: 32px;
+  font: 500 .8125rem/1.4 var(--mono-font);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.screener-selection-actions { margin-inline-start: auto; }
+.screener-table :is(button, input, a) { scroll-margin-block: 80px 140px; }
+@container (width < 38rem) {
+  .screener-selection { padding: 8px; }
+  .screener-chips { gap: 6px; }
+  .screener-chips .button-quiet { min-block-size: 36px; }
+  .screener-selection-actions { display: grid; grid-template-columns: 1fr 1.3fr; inline-size: 100%; }
+}
+@media (max-height: 480px) {
+  .screener-selection { position: static; }
 }

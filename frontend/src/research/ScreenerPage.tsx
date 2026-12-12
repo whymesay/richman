@@ -6,6 +6,7 @@ import { TableFrame } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
 import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { loadScreener } from './api';
+import { comparisonIds, comparisonLimit, comparisonPath, comparisonProblem } from './comparison';
 import type { ScreenerRow, Unit } from './contract';
 import { reportPath } from './researchActions';
 import { EvidenceLinks, PageHeading, Panel, formatNumber, labelSymbol, signed, sourceLabel } from './ui';
@@ -48,6 +49,18 @@ function Movement({ value, unit }: { value: number | null; unit?: Unit }) {
   return <span className="research-delta" data-direction={direction}>{signed(value, unit)}</span>;
 }
 
+function CloseTrend({ row }: { row: ScreenerRow }) {
+  if (row.return20Pct === null) return null;
+  const closes = row.closeHistory.slice(-21).map(({ close }) => close);
+  const bottom = Math.min(...closes);
+  const span = Math.max(...closes) - bottom;
+  const points = closes.map((price, i) => `${1 + i * 3.4},${span ? 18 - 16 * (price - bottom) / span : 10}`);
+  return <svg className="screener-trend" viewBox="0 0 70 20" aria-hidden="true"
+    data-direction={row.return20Pct === 0 ? undefined : row.return20Pct > 0 ? 'up' : 'down'}>
+    <polyline points={points.join(' ')} stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" fill="none" />
+  </svg>;
+}
+
 function ScreenerSummary({ rows, total }: { rows: ScreenerRow[]; total: number }) {
   const moves = rows.flatMap(({ return1Pct }) => return1Pct === null ? [] : [return1Pct]);
   const up = moves.filter((value) => value > 0).length;
@@ -68,6 +81,11 @@ export function ScreenerPage() {
   const { rows, reportId, reportCreatedAt, freshnessCheckedAt } = useLoaderData<typeof loadScreener>();
   const revalidator = useRevalidator();
   const [query, setQuery] = useSearchParams();
+  const archived = query.has('reportId');
+  const catalog = new Map(rows.map((row) => [row.instrumentId, row]));
+  const selected = comparisonIds(query).filter((id) => catalog.has(id)).slice(0, comparisonLimit);
+  const chosen = selected.map((id) => catalog.get(id)!);
+  const problem = comparisonProblem(chosen);
   const text = query.get('q') ?? '';
   const fields = filters.map((filter) => {
     const value = query.get(filter.key) ?? '';
@@ -86,15 +104,24 @@ export function ScreenerPage() {
       if (value) next.set(key, value);
       else next.delete(key);
     }
-    if (next.toString() !== query.toString()) setQuery(next, { preventScrollReset: true, replace });
+    if (next.toString() !== query.toString()) {
+      setQuery(next, { preventScrollReset: true, replace, flushSync: 'compare' in updates });
+    }
+  }
+
+  function toggle(id: string) {
+    const next = selected.includes(id) ? selected.filter((value) => id !== value) : [...selected, id];
+    changeQuery({ compare: next.join(',') }, true);
   }
 
   return <>
-    <PageHeading title="标的筛选" description="使用最近归档的完整日线">
-      <button className="research-primary" type="button" aria-busy={revalidator.state !== 'idle'}
+    <PageHeading title="标的筛选" description={`${archived ? '已固定报告' : '使用最近归档的完整日线'}，勾选 2–4 个标的对比走势。`}>
+      {archived ? <button className="research-primary" type="button" onClick={() => changeQuery({ reportId: '' })}>
+        查看最新筛选
+      </button> : <button className="research-primary" type="button" aria-busy={revalidator.state !== 'idle'}
         disabled={revalidator.state !== 'idle'} onClick={() => void revalidator.revalidate()}>
         {revalidator.state === 'idle' ? '刷新筛选' : '正在刷新…'}
-      </button>
+      </button>}
       {reportId ? <Link className="research-ghost-link" to={reportPath(reportId)}>查看原报告</Link> :
         <Link className="research-ghost-link" to="/">前往市场总览</Link>}
     </PageHeading>
@@ -123,7 +150,7 @@ export function ScreenerPage() {
           <table className="ui-table screener-table" data-sticky="first">
             <caption className="sr-only">{tableTitle}</caption>
             <thead><tr>
-              <th scope="col">标的</th>
+              <th scope="col">对比 · 标的</th>
               {columns.map(({ key, label }) => <th key={key} scope="col" className="table-number"
                 aria-sort={key === metric ? (ascending ? 'ascending' : 'descending') : undefined}>
                 <button type="button" className="screener-sort" aria-label={`按${label}排序`}
@@ -136,32 +163,49 @@ export function ScreenerPage() {
               <th scope="col">日线与来源</th>
               <th scope="col">归档引用</th>
             </tr></thead>
-            <tbody>{filtered.map((row) => <tr key={row.instrumentId}>
-              <th scope="row"><Link className="text-link" to={stockPath(row.instrumentId)}>{row.symbol}</Link>
-                {!demoOnly && row.source === 'demo' && <> <FixtureBadge /></>}
-                {row.status !== 'fresh' && <span className="research-tag" data-state={row.status}>{sourceLabel[row.status]}</span>}
-                <small className="research-muted screener-cell-note screener-name" title={row.name}>
-                  {row.name === row.symbol ? (row.assetClass === 'crypto' ? '加密货币' : '美股') : row.name}
-                </small></th>
-              <td className="table-number"><Movement value={row.return1Pct} /></td>
-              <td className="table-number"><Movement value={row.return5Pct} /></td>
-              <td className="table-number"><Movement value={row.return20Pct} /></td>
-              <td className="table-number"><Movement value={row.relative20Pp} unit="pp" />
-                {row.benchmarkId && <small className="research-muted screener-cell-note">
-                  {row.benchmarkId === 'CRYPTO:BTC-USD' ? 'BTC/USD' : labelSymbol(row.benchmarkId)}
-                </small>}
-              </td>
-              <td className="table-number">{row.relativeVolume20 === null ? '—' : `${formatNumber(row.relativeVolume20)}×`}</td>
-              <td className="table-number">{formatNumber(row.rsi14)}</td>
-              <td>{row.aboveSma50 === null ? '—' : row.aboveSma50 ? '高于均线' : '低于或等于均线'}</td>
-              <td>{row.sessionDate ? <time dateTime={row.sessionDate}>{row.sessionDate}</time> : '—'}
-                <small className="research-muted screener-cell-note">
-                  {row.source === 'demo' ? (demoOnly && <FixtureBadge />) : row.source && (sourceLabel[row.source] ?? row.source)}
-                  {row.status === 'fresh' && ' 可用'}
-                </small>
-              </td>
-              <td>{reportId && row.evidenceId ? <EvidenceLinks ids={[row.evidenceId]} reportId={reportId} /> : '—'}</td>
-            </tr>)}</tbody>
+            <tbody>{filtered.map((row) => {
+              const checked = selected.includes(row.instrumentId);
+              const reason = row.closeHistory.length < 2 ? '至少需要两条连续收盘记录' :
+                selected.length >= comparisonLimit ? '最多可选 4 个标的' : '';
+              const benchmark = row.benchmarkId && catalog.get(row.benchmarkId);
+              return <tr key={row.instrumentId} data-selected={checked}>
+                <th scope="row"><div className="screener-instrument">
+                  <label title={checked ? '移出对比' : reason || '加入对比'}>
+                    <input type="checkbox" aria-label={`对比 ${row.symbol}`} checked={checked} disabled={!checked && !!reason}
+                      onChange={() => toggle(row.instrumentId)} />
+                  </label>
+                  <div><Link className="text-link" to={stockPath(row.instrumentId)}>{row.symbol}</Link>
+                    {!demoOnly && row.source === 'demo' && <> <FixtureBadge /></>}
+                    {row.status !== 'fresh' && <span className="research-tag" data-state={row.status}>{sourceLabel[row.status]}</span>}
+                    <small className="research-muted screener-cell-note screener-name" title={row.name}>
+                      {row.name === row.symbol ? (row.assetClass === 'crypto' ? '加密货币' : '美股') : row.name}
+                    </small>
+                  </div>
+                </div></th>
+                <td className="table-number"><Movement value={row.return1Pct} /></td>
+                <td className="table-number"><Movement value={row.return5Pct} /></td>
+                <td className="table-number"><Movement value={row.return20Pct} /><CloseTrend row={row} /></td>
+                <td className="table-number"><Movement value={row.relative20Pp} unit="pp" />
+                  {row.benchmarkId && <small className="research-muted screener-cell-note">
+                    {reportId && benchmark && row.relative20Pp !== null ?
+                      <Link className="screener-benchmark" aria-label={`与基准 ${benchmark.symbol} 对比走势`}
+                        to={comparisonPath(reportId, [row.instrumentId, benchmark.instrumentId], query)}>
+                        {benchmark.symbol} ↗
+                      </Link> : row.benchmarkId === 'CRYPTO:BTC-USD' ? 'BTC/USD' : labelSymbol(row.benchmarkId)}
+                  </small>}
+                </td>
+                <td className="table-number">{row.relativeVolume20 === null ? '—' : `${formatNumber(row.relativeVolume20)}×`}</td>
+                <td className="table-number">{formatNumber(row.rsi14)}</td>
+                <td>{row.aboveSma50 === null ? '—' : row.aboveSma50 ? '高于均线' : '低于或等于均线'}</td>
+                <td>{row.sessionDate ? <time dateTime={row.sessionDate}>{row.sessionDate}</time> : '—'}
+                  <small className="research-muted screener-cell-note">
+                    {row.source === 'demo' ? (demoOnly && <FixtureBadge />) : row.source && (sourceLabel[row.source] ?? row.source)}
+                    {row.status === 'fresh' && ' 可用'}
+                  </small>
+                </td>
+                <td>{reportId && row.evidenceId ? <EvidenceLinks ids={[row.evidenceId]} reportId={reportId} /> : '—'}</td>
+              </tr>;
+            })}</tbody>
           </table>
         </TableFrame> : <StatePanel layout="compact" announce="polite"
           title={rows.length > 0 ? '没有匹配的标的' : '暂无筛选数据'}
@@ -173,6 +217,21 @@ export function ScreenerPage() {
           </details>
           {freshnessCheckedAt && <span className="research-muted">时效核对 <UtcTime value={freshnessCheckedAt} /></span>}
         </div>
+        {selected.length > 0 && <div className="screener-selection" role="group" aria-label="已选对比标的">
+          <div className="screener-chips">
+            <span role="status">{problem ?? (selected.length === 1 ? '再选 1 个' : `已选 ${selected.length} / ${comparisonLimit}`)}</span>
+            {chosen.map((row) => <button type="button" className="button-quiet" key={row.instrumentId}
+              aria-label={`移除 ${row.symbol}`} onClick={() => toggle(row.instrumentId)}>
+              {row.symbol}<span aria-hidden="true">×</span>
+            </button>)}
+          </div>
+          <div className="screener-selection-actions">
+            <button type="button" className="button-quiet" onClick={() => changeQuery({ compare: '' }, true)}>清空对比</button>
+            {reportId && !problem && selected.length >= 2 ?
+              <Link className="research-primary" to={comparisonPath(reportId, selected, query)}>对比走势</Link> :
+              <button type="button" className="research-primary" disabled>对比走势</button>}
+          </div>
+        </div>}
       </Panel>
     </div>
   </>;

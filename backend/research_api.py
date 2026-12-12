@@ -143,10 +143,13 @@ def overview(engine: Engine, period: ResearchPeriod | None = None) -> ResearchRe
 
 
 @router.get("/screener")
-def screener(engine: Engine) -> ResearchScreener:
-    report = engine.store.latest()
+def screener(
+    engine: Engine, report_id: Annotated[str | None, Query(alias="reportId")] = None,
+) -> ResearchScreener:
+    report = engine.store.latest() if report_id is None else _archived_report(engine, report_id)
     snapshots = engine.store.snapshots(report.id) if report else {}
-    return build_screener(report, snapshots, engine.instruments, engine._watched_assets(), engine.now())
+    watched = engine._watched_assets() if report_id is None else []
+    return build_screener(report, snapshots, engine.instruments, watched, engine.now())
 
 
 def _earnings_dates(start: date | None, end: date | None) -> None:

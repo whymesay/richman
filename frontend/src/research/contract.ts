@@ -257,6 +257,8 @@ export interface ScreenerRow {
   symbol: string;
   name: string;
   assetClass: 'equity' | 'crypto';
+  currency: string;
+  closeHistory: { sessionDate: string; close: number }[];
   sessionDate: string | null;
   source: string | null;
   status: 'fresh' | 'stale' | 'unavailable';

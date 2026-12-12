@@ -10,6 +10,7 @@ import { TableFrame } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
 import type { loadEvidence, loadHistory, loadOverview, loadRadar, loadReport } from './api';
 import { readOverview, readResearchStatus, writeResearch } from './api';
+import { comparisonPath } from './comparison';
 import type { Evidence, Mark, Period, Report, Signal } from './contract';
 import { reportPath } from './researchActions';
 import {
@@ -303,7 +304,12 @@ function CrossMarket({ report, action }: { report: Report; action?: ReactNode })
           return (
             <div className="dash-corr-row" key={`${relation.left}-${relation.right}`}>
               <div className="dash-corr-pair">
-                <strong>{labelSymbol(relation.left)} / {labelSymbol(relation.right)}</strong>
+                <strong>{relation.observations > 1 ?
+                  <Link className="dash-pair-link" to={comparisonPath(report.id, [relation.left, relation.right])}
+                    aria-label={`对比 ${labelSymbol(relation.left)} 与 ${labelSymbol(relation.right)} 的走势`}>
+                    {labelSymbol(relation.left)} / {labelSymbol(relation.right)} ↗
+                  </Link> : `${labelSymbol(relation.left)} / ${labelSymbol(relation.right)}`}
+                </strong>
                 <span>{relation.observations} 样本 · {relation.asOf ?? '—'}</span>
               </div>
               <div className="dash-corr-track" aria-hidden="true">
@@ -537,7 +543,7 @@ export function RadarPage() {
 
   return <><PageHeading title="机会雷达" description="从量价异动、跨市场背离和事件线索中筛选值得核对的变化。">
     {initial.archived && <Link className="research-ghost-link" to="/radar">查看最新信号</Link>}
-    <Link className="research-ghost-link" to="/screener">标的筛选</Link>
+    <Link className="research-ghost-link" to={initial.archived && report ? `/screener?reportId=${encodeURIComponent(report.id)}` : '/screener'}>标的筛选</Link>
   </PageHeading>
     <NewResearchNotice reportId={report?.id} initialId={initial.report?.id} />
     {report ? <div className="research-grid research-grid-wide">
@@ -597,6 +603,7 @@ export function ReportPage() {
   const { state } = useLocation();
   const search = typeof state?.historySearch === 'string' ? state.historySearch : '';
   return <><PageHeading title={`${periodLabel[report.period]}研究记录`} description="归档保留报告生成时的判断、行情和证据版本。">
+    <Link className="research-ghost-link" to={`/screener?reportId=${encodeURIComponent(report.id)}`}>筛选本期标的</Link>
     <Link className="research-ghost-link" to={{ pathname: '/history', search }}>返回研究历史</Link>
   </PageHeading><ReportContent report={report} archived /></>;
 }

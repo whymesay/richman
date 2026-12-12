@@ -20,7 +20,7 @@ import type {
   Report, Settings, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel } from './macroSources';
-import { citedInstruments, claimPath, dispositionLabel, eventDraftPath, reportPath, thesisPath } from './researchActions';
+import { citedInstruments, claimPath, correlationDraft, dispositionLabel, eventDraftPath, reportPath, thesisPath } from './researchActions';
 import type { EvidenceLinkFor } from './ui';
 import {
   ArchiveForm, ArchivePager, ArchivedClaim, CalendarList, Claims, CounterEvidenceActions, DataTable, EventList, EvidenceLinks,
@@ -556,10 +556,15 @@ export function WorkspacePage() {
   const result = useLoaderData<typeof loadWorkspace>();
   const feedback = useActionData<typeof submitWorkspace>();
   const busy = useNavigation().formMethod === 'POST';
-  const [question, setQuestion] = useState('');
+  const [query] = useSearchParams();
+  const draft = result ? '' : correlationDraft(query);
+  const [question, setQuestion] = useState(draft);
+  useEffect(() => { if (!result) setQuestion(draft); }, [draft, result]);
   const input = useRef<HTMLTextAreaElement>(null);
   const canSubmit = !busy && question.trim().length > 0;
-  return <><PageHero theme="workspace" title="AI 研究工作台" description="用本地行情与归档材料回答问题，逐条打开引用核对。" />
+  return <><PageHero theme="workspace" title="AI 研究工作台" description={draft
+    ? '已带入对比标的。工作台按提交时可用的日线计算，日期可能与对比图不同。'
+    : '用本地行情与归档材料回答问题，逐条打开引用核对。'} />
     <div className="research-stack">
       <div className="research-grid research-grid-wide">
         <Panel title="向本地研究资料提问"><Form className="research-form workspace-composer" method="post">

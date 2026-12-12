@@ -128,6 +128,9 @@
 .dash-move-row:hover + .dash-move-detail,
 .dash-moves-list:not(:has(.dash-move-row:hover)) .dash-move-row:focus-visible + .dash-move-detail { visibility: visible; }
 
+.dash-pair-link { color: var(--accent-ink); text-decoration: none; }
+.dash-pair-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
 @container dashboard (width >= 42rem) {
   .dash-hero:has(.dash-moves) { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 24px; }
   .dash-hero-intro { padding: 16px 4px 16px clamp(8px, 2.2cqi, 24px); }

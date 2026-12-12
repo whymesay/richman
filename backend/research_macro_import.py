@@ -17,7 +17,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field
 
 from .market import NEW_YORK
-from .research import research_database_path
 from .research_macro_archive import basis
 from .research_macro_events import METRICS, Kind, Metric, Month, Precision, Provider, Release, Snapshot, select_snapshot
 from .research_sources import _source_url
@@ -317,6 +316,8 @@ def import_file(store: ResearchStore | None, provider: str, path: Path, *, apply
 
 
 def main(argv: list[str] | None = None) -> None:
+    from .research import research_database_path
+
     parser = argparse.ArgumentParser(
         description="离线导入已获授权的 CPI 预期快照，或只读检查已归档覆盖率。",
         epilog=("请先同步目标月份。forex_factory 读取带时区的原始 CSV。manual 读取未核验 JSONL。"

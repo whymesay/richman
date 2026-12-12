@@ -3,7 +3,8 @@ import { Link } from 'react-router';
 import { safeSourceUrl, UtcTime } from '../shared/display';
 import { cpiKindLabel, cpiMetricLabel, cpiModeLabel } from './CpiStudyFields';
 import type { CpiEvidence, CpiHorizon, CpiSample, CpiStudy, CpiSummary } from './contract';
-import { DataTable, ratio, signed, sourceLabel } from './ui';
+import { reportPath } from './researchActions';
+import { DataTable, formatNumber, ratio, signed, sourceLabel } from './ui';
 
 const horizonLabel = { 0: 'D0', 1: 'D1', 5: 'D5' };
 const windowLabel = { ready: '已收盘', pending: '待成熟', missing_quote: '缺行情' };
@@ -84,6 +85,40 @@ function SummaryTable({ rows, title, exploratory }: { rows: CpiSummary[]; title:
       <td>{row.nMissingActual}</td><td>{row.nMissingExpectation}</td>
     </tr>)}
   </DataTable>;
+}
+
+function WalkForward({ study }: { study: CpiStudy }) {
+  const groups = [{ name: '全部公告', rows: study.summaries }, ...study.groupSummaries.map((group) => ({
+    name: groupLabel[group.surpriseClass], rows: group.summaries,
+  }))];
+  const comparisons = groups.flatMap(({ name, rows }) => rows.flatMap(({ horizon, walkForward }) =>
+    walkForward ? [{ name, horizon, ...walkForward }] : []));
+  if (!comparisons.length) return null;
+  return <details className="research-details">
+    <summary>逐期对照历史收益差</summary>
+    <p className="research-muted">按公告顺序，将当期收益差与同组、同期限的历史中位数对照。仅使用公告美东日期之前已收盘的完整样本，至少需要 {comparisons[0].minHistory} 期历史记录。误差描述复权收益差的稳定性，不能用作交易策略或预测信号。</p>
+    <DataTable caption="收益差逐期对照" labels={['分组与期限', '有效对照数', '平均绝对误差']}>
+      {comparisons.map(({ name, horizon, nEvaluated, meanAbsoluteErrorRatio }) => <tr key={`${name}-${horizon}`}>
+        <th scope="row">{name} · {horizonLabel[horizon]}</th><td>{nEvaluated}</td>
+        <td>{meanAbsoluteErrorRatio === null ? '—' : `${formatNumber(meanAbsoluteErrorRatio * 100)} 个百分点`}</td>
+      </tr>)}
+    </DataTable>
+  </details>;
+}
+
+function CalendarNotes({ samples }: { samples: CpiSample[] }) {
+  const annotated = samples.filter((sample) => sample.calendarNotes?.length);
+  if (!annotated.length) return <p className="research-muted">暂无同日发布计划的归档备注，仍可能有其他事件影响市场。</p>;
+  return <details className="research-details">
+    <summary>同日其他发布计划（涉及 {annotated.length} 期 CPI）</summary>
+    <p className="research-muted">以下计划来自各期 CPI 公告前最近一份归档报告，仅提示其他事件可能影响市场，无法确认计划是否实际发布。没有备注的日期也可能受其他事件影响。</p>
+    <ul className="research-list">{annotated.flatMap((sample) => sample.calendarNotes.map((note, index) =>
+      <li className="research-list-item" key={`${sample.referenceMonth}-${index}`}>
+        <strong>{sample.referenceMonth} CPI</strong> · <SourceLink url={note.url} label={note.title} />
+        <p>{sourceLabel[note.source] ?? note.source} · {note.scheduledAt ? <>计划于 <UtcTime value={note.scheduledAt} /></> : '计划时刻未列明'}</p>
+        <p className="research-muted"><Link className="text-link" to={reportPath(note.reportId)}>查看归档报告</Link> · 归档于 <UtcTime value={note.archivedAt} seconds /></p>
+      </li>))}</ul>
+  </details>;
 }
 
 function EvidenceDetail({ item }: { item: CpiEvidence }) {
@@ -186,8 +221,10 @@ export function CpiStudyResult({ study }: { study: CpiStudy }) {
           <SummaryTable title={groupLabel[group.surpriseClass]} rows={group.summaries} exploratory={exploratory} />
         </section>)}
       </details> : <p className="research-note">没有可计算预期差的样本，暂不分组。</p>}
+      {study.mode === 'strict_archive' && <WalkForward study={study} />}
       <Releases samples={samples} />
       <WindowReturns samples={samples} />
+      <CalendarNotes samples={samples} />
     </>}
   </section>;
 }

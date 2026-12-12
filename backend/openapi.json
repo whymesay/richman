@@ -2959,6 +2959,56 @@
         ],
         "title": "CalculationWindow"
       },
+      "CalendarNote": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          },
+          "reportId": {
+            "type": "string",
+            "title": "Reportid"
+          },
+          "archivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Archivedat"
+          },
+          "scheduledAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduledat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "source",
+          "url",
+          "reportId",
+          "archivedAt",
+          "scheduledAt"
+        ],
+        "title": "CalendarNote"
+      },
       "CalendarRelease": {
         "properties": {
           "id": {
@@ -3527,6 +3577,13 @@
             "type": "array",
             "title": "Windows"
           },
+          "calendarNotes": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarNote"
+            },
+            "type": "array",
+            "title": "Calendarnotes"
+          },
           "referenceMonth": {
             "type": "string",
             "title": "Referencemonth"
@@ -3624,6 +3681,7 @@
           "sessionDates",
           "returns",
           "windows",
+          "calendarNotes",
           "referenceMonth",
           "releasedAt",
           "url",
@@ -3987,6 +4045,16 @@
       },
       "CpiSummary": {
         "properties": {
+          "walkForward": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WalkForward"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "horizon": {
             "type": "integer",
             "enum": [
@@ -4089,6 +4157,7 @@
         },
         "type": "object",
         "required": [
+          "walkForward",
           "horizon",
           "medianSoxxReturnRatio",
           "medianQqqReturnRatio",
@@ -10530,6 +10599,36 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WalkForward": {
+        "properties": {
+          "nEvaluated": {
+            "type": "integer",
+            "title": "Nevaluated"
+          },
+          "minHistory": {
+            "type": "integer",
+            "title": "Minhistory"
+          },
+          "meanAbsoluteErrorRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meanabsoluteerrorratio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "nEvaluated",
+          "minHistory",
+          "meanAbsoluteErrorRatio"
+        ],
+        "title": "WalkForward"
       },
       "WatchlistEntry": {
         "properties": {

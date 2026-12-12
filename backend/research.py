@@ -31,6 +31,7 @@ from .research_analysis import (
     probability_signal, relationships, review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
 )
 from .research_cpi import CpiReplay
+from .research_cpi_local import configured_provider
 from .research_macro_sync import CpiSync, ExpectationProvider
 from .research_market_inputs import btc_window_evidence, complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction, pending_prediction_status
@@ -135,8 +136,11 @@ class ResearchEngine:
         self._credential_lock = Lock()
         self.sources = sources if sources is not None else self._configured_sources()
         self.now = clock or (lambda: datetime.now(UTC))
+        offline = demo_data_enabled() or store.read_only
+        if not offline and expectation_provider is None:
+            expectation_provider = configured_provider(lambda: self.now())
         self.cpi_sync = CpiSync(store, lambda: self.sources, lambda: self.now(),
-                                offline=demo_data_enabled(), provider=expectation_provider)
+                                offline=offline, provider=expectation_provider)
         self.cpi_replay = CpiReplay(store, self.cpi_sync, lambda: self.now())
         self.local_model, self.model_config_error = LocalResearchModel.from_env(api_key=self.credentials.get("local_model").key)
         self.notification_channels = research_notifiers_from_env()

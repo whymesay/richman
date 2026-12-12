@@ -195,3 +195,42 @@ class CpiReplayTest(TestCase):
                 with TestClient(app) as client:
                     self.assertEqual(client.get(f"{ROOT}/settings").status_code, 200)
                     self.assertEqual(signal.wait(1 if enabled and not offline else 0.05), enabled and not offline)
+
+    def test_stability_comparison_only_uses_earlier_mature_labels(self):
+        from backend.research_cpi import CpiSample, _summaries
+
+        samples = []
+        for i in range(12):
+            at = T - timedelta(days=11-i)
+            samples.append(CpiSample(
+                referenceMonth=f"2025-{i + 1:02d}", releasedAt=at, url=NOVEMBER, calendarNotes=[],
+                actual=None, expectation=None, revisions=[], vintage=None, surprisePp=None, surpriseClass=None,
+                missingReason="missing_actual", sessionDates=[],
+                windows=[dict(horizon=0, baseDate=at.date() - timedelta(days=1),
+                              targetDate=(at + timedelta(days=1 if i == 9 else 0)).date(), status="ready",
+                              reason=None, quoteEvidence=[])],
+                returns=[dict(horizon=0, soxxReturnRatio=i / 100, qqqReturnRatio=0, excessReturnRatio=i / 100)],
+            ))
+        before = _summaries(samples[:11], "strict_archive")[0].walkForward
+        self.assertEqual((before.nEvaluated, before.meanAbsoluteErrorRatio), (0, None))
+        result = _summaries(samples, "strict_archive")[0].walkForward
+        self.assertEqual(result.nEvaluated, 1)
+        self.assertAlmostEqual(result.meanAbsoluteErrorRatio, 0.06)
+        for mode in ("as_operated", "exploratory"):
+            self.assertIsNone(_summaries(samples, mode)[0].walkForward)
+
+    def test_calendar_note_requires_an_already_archived_report_and_excludes_cpi_itself(self):
+        self.store.save_cpi_release(self.release, NOW)
+        with self.store.connect() as db:
+            for index, delta in enumerate((-10, -5, 1)):
+                completed = T + timedelta(minutes=delta)
+                created = (completed - timedelta(minutes=2)).isoformat(timespec="microseconds")
+                entries = [dict(id=str(i), date="2026-12-10", title=name, source="calendar", url=NOVEMBER)
+                           for i, name in enumerate(("Consumer Price Index", f"Other event {index}"))]
+                db.execute("INSERT INTO research_run VALUES (?,null,?,'completed',?)",
+                           (str(index), created, json.dumps({"completedAt": completed.isoformat()})))
+                db.execute("INSERT INTO research_report VALUES (?,'intraday',?,'{}',?)",
+                           (str(index), created, json.dumps({"calendar": entries})))
+        note, = self.study()["samples"][0]["calendarNotes"]
+        self.assertEqual((note["title"], note["reportId"], note["archivedAt"]),
+                         ("Other event 1", "1", "2026-12-10T13:25:00Z"))

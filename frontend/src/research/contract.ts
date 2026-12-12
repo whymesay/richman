@@ -238,11 +238,13 @@ export interface CpiSummary {
   medianExcessReturnRatio: number | null; wins: number; winRate: number | null;
   nReady: number; nPending: number; nMissingQuote: number; nMissingActual: number; nMissingExpectation: number;
   winRateLow: number | null; winRateHigh: number | null;
+  walkForward: { nEvaluated: number; minHistory: number; meanAbsoluteErrorRatio: number | null } | null;
 }
 export interface CpiSample {
   referenceMonth: string; releasedAt: string; url: string; sessionDates: string[];
   actual: CpiEvidence | null; expectation: CpiEvidence | null; revisions: CpiEvidence[]; vintage: CpiEvidence | null;
   surprisePp: number | null; surpriseClass: CpiSurprise | null; missingReason: string | null;
+  calendarNotes: { title: string; source: string; url: string; reportId: string; archivedAt: string; scheduledAt: string | null }[];
   windows: { horizon: CpiHorizon; baseDate: string; targetDate: string; status: 'pending' | 'missing_quote' | 'ready';
     reason: string | null; quoteEvidence: string[] }[];
   returns: { horizon: CpiHorizon; soxxReturnRatio: number; qqqReturnRatio: number; excessReturnRatio: number }[];

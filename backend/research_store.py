@@ -25,7 +25,7 @@ from .research_models import (
     ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis, StoredFinancialEvent,
     StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
-from .research_sources import CalendarSubscription, SourceBatch
+from .research_sources import CalendarRelease, CalendarSubscription, SourceBatch
 
 
 SCHEMA = """
@@ -416,6 +416,20 @@ class ResearchStore:
         with self.connect() as db:
             return [Snapshot.model_validate_json(data) for data, in db.execute(
                 "SELECT data FROM macro_expectation_snapshot WHERE release_id=? ORDER BY rowid", (release_id,))]
+
+    def calendar_before(self, instant: datetime) -> tuple[str, datetime, list[CalendarRelease]] | None:
+        """Use only a report actually completed before this event. Older plans may have been withdrawn."""
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT r.id, json_extract(u.data,'$.completedAt'), json_extract(r.sources,'$.calendar')
+                FROM research_report r JOIN research_run u ON u.id=r.id
+                WHERE r.created>=? AND r.created<? AND u.status='completed'
+                ORDER BY r.created DESC
+            """, (_iso(instant - timedelta(days=46)), _iso(instant)))
+            for report_id, completed, calendar in rows:
+                if completed and (archived := datetime.fromisoformat(completed)) < instant:
+                    return report_id, archived, TypeAdapter(list[CalendarRelease]).validate_json(calendar or "[]")
+        return None
 
     def cpi_providers(self) -> list[str]:
         with self.connect() as db:

@@ -1,10 +1,11 @@
 """CPI event study. Pre-release evidence and adjusted outcome labels are separate."""
+import re
 from collections import Counter
 from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from math import sqrt
-from statistics import median
+from statistics import fmean, median
 from typing import TYPE_CHECKING, Literal
 
 from fastapi.concurrency import run_in_threadpool
@@ -88,7 +89,17 @@ class CpiEvidence(BaseModel):
     missingReason: str | None
 
 
+class CalendarNote(BaseModel):
+    title: str
+    source: str
+    url: HttpUrl
+    reportId: str
+    archivedAt: UtcDatetime
+    scheduledAt: UtcDatetime | None
+
+
 class CpiSample(PriceResult):
+    calendarNotes: list[CalendarNote]
     referenceMonth: str
     releasedAt: UtcDatetime
     url: HttpUrl
@@ -101,7 +112,14 @@ class CpiSample(PriceResult):
     missingReason: str | None
 
 
+class WalkForward(BaseModel):
+    nEvaluated: int
+    minHistory: int
+    meanAbsoluteErrorRatio: FiniteFloat | None
+
+
 class CpiSummary(BaseModel):
+    walkForward: WalkForward | None
     horizon: CpiHorizon
     medianSoxxReturnRatio: FiniteFloat | None
     medianQqqReturnRatio: FiniteFloat | None
@@ -168,7 +186,24 @@ def _evidence(item: Value | Snapshot) -> CpiEvidence:
     )
 
 
-def _sample(event: Release, snapshots: list[Snapshot], request: CpiStudyRequest, prices: PriceResult) -> CpiSample:
+def _calendar_notes(store: "ResearchStore", at: datetime) -> list[CalendarNote]:
+    batch = store.calendar_before(at)
+    if batch is None:
+        return []
+    report_id, archived, calendar = batch
+    day = at.astimezone(NEW_YORK).date()
+    notes = []
+    for item in calendar:
+        scheduled_day = item.scheduledAt.astimezone(NEW_YORK).date() if item.scheduledAt else item.date
+        if scheduled_day == day and not re.search(r"\b(?:CPI|consumer price index)\b", item.title, re.I):
+            notes.append(CalendarNote(title=item.title, source=item.source, url=item.url, reportId=report_id,
+                                      archivedAt=archived, scheduledAt=item.scheduledAt))
+    return notes
+
+
+def _sample(
+    event: Release, snapshots: list[Snapshot], request: CpiStudyRequest, prices: PriceResult, notes: list[CalendarNote],
+) -> CpiSample:
     released = event.released_at
     assert released is not None
     expected, reason = select_snapshot(snapshots, released_at=released, metric=request.metric, kind=request.expectationKind,
@@ -200,14 +235,33 @@ def _sample(event: Release, snapshots: list[Snapshot], request: CpiStudyRequest,
             inline = actual.value_pp == expected.value_pp.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
         group = "inline" if inline else "hot" if surprise > 0 else "cool"
     return CpiSample(
-        referenceMonth=event.reference_month, releasedAt=released, url=event.source_url,
+        referenceMonth=event.reference_month, releasedAt=released, url=event.source_url, calendarNotes=notes,
         actual=_evidence(actual) if actual else None, expectation=_evidence(expected) if expected else None,
         revisions=revisions, vintage=vintage, surprisePp=surprise, surpriseClass=group, missingReason=reason,
         **prices.model_dump(),
     )
 
 
-def _summaries(samples: list[CpiSample], exploratory: bool) -> list[CpiSummary]:
+def _walk_forward(samples: list[CpiSample], horizon: CpiHorizon) -> WalkForward:
+    # An expanding, fixed median benchmark for adjusted labels. Never use the
+    # test event itself or a prior event whose target has not yet closed.
+    min_history = 10
+    errors, history = [], []
+    for sample in samples:  # ordered by actual release, not reference month
+        move = next((r for r in sample.returns if r.horizon == horizon), None)
+        if not move:
+            continue
+        day = sample.releasedAt.astimezone(NEW_YORK).date()
+        mature = [value for target, value in history if target < day]
+        if len(mature) >= min_history:
+            errors.append(abs(move.excessReturnRatio - median(mature)))
+        target = next(w.targetDate for w in sample.windows if w.horizon == horizon)
+        history.append((target, move.excessReturnRatio))
+    return WalkForward(minHistory=min_history, nEvaluated=len(errors),
+                       meanAbsoluteErrorRatio=fmean(errors) if errors else None)
+
+
+def _summaries(samples: list[CpiSample], mode: Mode) -> list[CpiSummary]:
     result = []
     for horizon in (0, 1, 5):
         statuses = Counter(w.status for s in samples for w in s.windows if w.horizon == horizon)
@@ -215,13 +269,14 @@ def _summaries(samples: list[CpiSample], exploratory: bool) -> list[CpiSummary]:
         n = len(moves)
         wins = sum(r.excessReturnRatio > 0 for r in moves)
         rate = low = high = None
-        if n and not exploratory:
+        if n and mode != "exploratory":
             rate = wins / n
             z = 1.959963984540054
             center = (wins + z * z / 2) / (n + z * z)
             margin = z * sqrt(wins * (1 - rate) + z * z / 4) / (n + z * z)
             low, high = max(0, center - margin), min(1, center + margin)
         result.append(CpiSummary(
+            walkForward=_walk_forward(samples, horizon) if mode == "strict_archive" else None,
             horizon=horizon, wins=wins, nReady=n, winRate=rate, winRateLow=low, winRateHigh=high,
             medianSoxxReturnRatio=median(r.soxxReturnRatio for r in moves) if n else None,
             medianQqqReturnRatio=median(r.qqqReturnRatio for r in moves) if n else None,
@@ -262,23 +317,24 @@ class CpiReplay:
             if month not in recorded:
                 missing.append(month)
             month = month_offset(month, 1)
-        return issued, plans, excluded, missing, {r.id: self.store.cpi_snapshots(r.id) for r in issued}
+        forecasts = {r.id: self.store.cpi_snapshots(r.id) for r in issued}
+        notes = {r.id: _calendar_notes(self.store, r.released_at) for r in issued}
+        return issued, plans, excluded, missing, forecasts, notes
 
     async def run(self, request: CpiStudyRequest, cutoff: datetime) -> CpiStudyResult:
         start, end = request.bounds(cutoff)
-        issued, plans, excluded, missing, forecasts = await run_in_threadpool(
+        issued, plans, excluded, missing, forecasts, notes = await run_in_threadpool(
             self._inputs, start, end, cutoff, request.mode,
         )
         prices = await study_prices(issued, cutoff, self.store, self.clock, offline=self.sync.offline)
-        samples = [_sample(event, forecasts[event.id], request, prices[event.id]) for event in issued]
-        exploratory = request.mode == "exploratory"
+        samples = [_sample(event, forecasts[event.id], request, prices[event.id], notes[event.id]) for event in issued]
         groups = [CpiGroup(surpriseClass=group, summaries=_summaries(
-            [s for s in samples if s.surpriseClass == group], exploratory,
+            [s for s in samples if s.surpriseClass == group], request.mode,
         )) for group in ("hot", "inline", "cool")]
         return CpiStudyResult(
             asOf=cutoff, startMonth=start, endMonth=end, metric=request.metric, provider=request.provider,
             expectationKind=request.expectationKind, mode=request.mode, expectedSamples=len(issued), samples=samples,
-            summaries=_summaries(samples, exploratory), groupSummaries=groups, pendingReleases=plans,
+            summaries=_summaries(samples, request.mode), groupSummaries=groups, pendingReleases=plans,
             excludedReleases=excluded, sources=await run_in_threadpool(self.sync.statuses),
             missingQuoteMonths=[s.referenceMonth for s in samples if any(w.status == "missing_quote" for w in s.windows)],
             coverage=CpiCoverage(

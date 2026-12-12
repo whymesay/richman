@@ -20,6 +20,7 @@ function summary(horizon, nReady, wins, nPending, nMissingQuote) {
   return {
     horizon, nReady, nPending, nMissingQuote, wins, winRate: nReady ? wins / nReady : null,
     nMissingActual: 0, nMissingExpectation: 3, winRateLow: null, winRateHigh: null,
+    walkForward: { minHistory: 10, nEvaluated: 0, meanAbsoluteErrorRatio: null },
     medianSoxxReturnRatio: nReady ? 0.01 : null, medianQqqReturnRatio: nReady ? 0.02 : null,
     medianExcessReturnRatio: nReady ? -0.01 : null,
   };
@@ -38,7 +39,7 @@ function sample(referenceMonth, baseDate, targets, index) {
       id: 'initial-' + referenceMonth, source: 'bls:cpi', sourceUrl: 'https://www.bls.gov/', quality: 'initial',
       valuePp: 0.4, knownAt: day + 'T12:30:00Z', capturedAt: '2026-12-12T00:00:00Z', timePrecision: 'instant', rawHash: 'hash',
     }, expectation: null, revisions: [], vintage: null, missingReason: 'missing_expectation',
-    surprisePp: null, surpriseClass: null, windows,
+    surprisePp: null, surpriseClass: null, windows, calendarNotes: [],
     returns: windows.filter(({ status }) => status === 'ready').map(({ horizon }) => ({
       horizon, soxxReturnRatio: index + horizon < 2 ? 0.03 : 0.01, qqqReturnRatio: 0.02,
       excessReturnRatio: index + horizon < 2 ? 0.01 : -0.01,
@@ -164,4 +165,41 @@ test('full evidence identifiers remain available in expandable cells', () => {
   const html = render(result);
   assert.ok(html.includes('<code>' + hash + '</code>'));
   assert.ok(html.includes('<code>kibot:SOXX:adjusted:' + hash + '</code>'));
+});
+
+test('walk-forward comparisons show percentage points, null errors and independent groups only in strict reconstruction', () => {
+  const result = structuredClone(study);
+  result.summaries[0].walkForward = { nEvaluated: 12, minHistory: 10, meanAbsoluteErrorRatio: 0.0123 };
+  const row = summary(0, 11, 4, 0, 0);
+  row.walkForward = { nEvaluated: 1, minHistory: 10, meanAbsoluteErrorRatio: 0 };
+  result.groupSummaries = [{ surpriseClass: 'cool', summaries: [row] }];
+  const html = render(result);
+  assert.match(html, /公告美东日期之前.*?至少需要 10 期/);
+  assert.match(html, /全部公告 · D0<\/th><td>12<\/td><td>1.23 个百分点/);
+  assert.match(html, /全部公告 · D1<\/th><td>0<\/td><td>—/);
+  assert.match(html, /低于预期 · D0<\/th><td>1<\/td><td>0.00 个百分点/);
+  for (const mode of ['as_operated', 'exploratory']) {
+    assert.doesNotMatch(render({ ...result, mode }), /逐期对照历史收益差/);
+  }
+});
+
+test('archived daily plans identify confounding risk, link to the precise report and never imply publication', () => {
+  const result = structuredClone(study);
+  assert.match(render(result), /暂无同日发布计划的归档备注，仍可能有其他事件影响市场/);
+  result.samples[2].calendarNotes = [{
+    title: '就业数据发布计划', source: 'official', url: 'https://example.org/calendar',
+    reportId: 'a/b', archivedAt: '2025-09-10T22:30:00Z', scheduledAt: '2025-09-11T13:30:00Z',
+  }, {
+    title: '同日公告', source: 'calendar', url: 'javascript:alert(1)',
+    reportId: 'a/b', archivedAt: '2025-09-10T22:30:00Z', scheduledAt: null,
+  }];
+  const html = render(result);
+  assert.match(html, /同日其他发布计划（涉及 1 期 CPI）/);
+  assert.match(html, /无法确认计划是否实际发布/);
+  assert.match(html, /href="https:\/\/example.org\/calendar"/);
+  assert.match(html, /href="\/history\/a%2Fb"/);
+  assert.match(html, /2025-09-10 22:30:00 UTC/);
+  assert.match(html, /2025-09-11 13:30 UTC/);
+  assert.match(html, /计划时刻未列明/);
+  assert.doesNotMatch(html, /javascript:/);
 });

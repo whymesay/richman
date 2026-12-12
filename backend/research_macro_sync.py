@@ -39,6 +39,7 @@ class ExpectationObservation(BaseModel):
     published_at: UtcDatetime | None = None
     source_url: str
     raw_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    raw_record: str = Field(default="", max_length=16384)
     source_record_id: str | None = None
     evidence_note: str = Field(min_length=1, max_length=1000)
 

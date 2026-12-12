@@ -8,8 +8,9 @@ import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
 import type { loadLab, loadPortfolio, loadPrediction } from './api';
-import { readResearch, writeResearch } from './api';
+import { readResearch, runCpiStudy, writeResearch } from './api';
 import type { Backtest, CpiStudy, CurrencyAnalysis, EventStudy, ExecutionRule, Metrics, Position, PredictionDraft, PredictionRecord, Settings, SimulationUnavailableReason } from './contract';
+import { CpiStudyFields, cpiRequest } from './CpiStudyFields';
 import { CpiStudyResult } from './CpiStudyResult';
 import { getMacroSource, hasMacroProvider, macroSeries } from './macroSources';
 import { citedInstruments, claimPath, predictionPath } from './researchActions';
@@ -83,7 +84,7 @@ function PredictionMetrics({ result }: { result: Metrics }) {
 }
 
 export function LabPage() {
-  const { lab, instruments, latest, source } = useLoaderData<typeof loadLab>();
+  const { lab, instruments, latest, source, cpiProviders } = useLoaderData<typeof loadLab>();
   const [query, setQuery] = useSearchParams();
   const navigate = useNavigate();
   const evidenceReport = source?.report ?? latest;
@@ -99,12 +100,12 @@ export function LabPage() {
   const [cpiStudy, setCpiStudy] = useState<CpiStudy | null>(null);
   const study = eventReplay?.study;
   const macroReplay = eventReplay?.macro;
-  const [replayMode, setReplayMode] = useState<ReplayMethod>('price');
+  const replayMode: ReplayMethod = replayMethods.find(({ id }) => id === query.get('replay'))?.id ?? 'price';
   const record = useResearchAction();
   const replay = useResearchAction();
   const replayResult = replayMode === 'cpi' ? cpiStudy : replayMode === 'price' ? backtest : study;
   const showReplaySkeleton = replay.busy && !replayResult;
-  const replayLoadingLabel = replayMode === 'cpi' ? '正在获取复权日线…' : '正在回测…';
+  const replayLoadingLabel = replayMode === 'cpi' ? '正在读取公告与复权日线…' : '正在回测…';
   function selectSamples(samples: 'demo' | 'live') {
     const next = new URLSearchParams(query);
     if (samples === 'demo') next.set('data', 'demo');
@@ -222,11 +223,18 @@ export function LabPage() {
       <div className="personal-anchor" id="historical-replay" tabIndex={-1} role="region" aria-label="历史回放">
         <Panel title="历史回放"><form className="research-form" onChange={replay.clearProblem} onSubmit={(event) => {
           event.preventDefault();
+          const data = new FormData(event.currentTarget);
           if (replayMode === 'cpi') {
-            void replay.execute(async () => setCpiStudy(await writeResearch<CpiStudy>('/lab/cpi-study')));
+            const request = cpiRequest(data);
+            const next = new URLSearchParams(query);
+            for (const [key, value] of Object.entries(request)) {
+              if (value) next.set(key, String(value));
+              else next.delete(key);
+            }
+            if (next.toString() !== query.toString()) setQuery(next, { replace: true, preventScrollReset: true });
+            void replay.execute(async () => setCpiStudy(await runCpiStudy(request)));
             return;
           }
-          const data = new FormData(event.currentTarget);
           const params = new URLSearchParams({ instrument: String(data.get('instrument')), horizon: String(data.get('horizon')) });
           void replay.execute(async () => {
             if (replayMode === 'macro') {
@@ -257,7 +265,9 @@ export function LabPage() {
               {replayMethods.map(({ id: method, name, detail }) => (
                 <label className="replay-method" key={method}>
                   <input type="radio" name="replayMethod" value={method} checked={replayMode === method} onChange={() => {
-                    setReplayMode(method);
+                    const next = new URLSearchParams(query);
+                    next.set('replay', method);
+                    setQuery(next, { replace: true, preventScrollReset: true });
                     setEventReplay(null);
                     replay.clearFeedback();
                   }} />
@@ -267,7 +277,9 @@ export function LabPage() {
             </div>
           </fieldset>
           {replayMode === 'cpi' ? (
-            <p className="research-note">2023 年 11 月至 2026 年 10 月 CPI 参考月 · 无需账号或 API Key</p>
+            <fieldset className="research-form personal-fields" disabled={replay.busy} aria-label="CPI 回放参数">
+              <CpiStudyFields query={query} providers={cpiProviders} key={query.toString()} />
+            </fieldset>
           ) : <fieldset className="research-form personal-fields" disabled={replay.busy} aria-label="回放参数">
             <div className="research-fields">
               <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
@@ -294,7 +306,9 @@ export function LabPage() {
           {showReplaySkeleton && <LoadingSkeleton variant="table" label={replayLoadingLabel} />}
           <div role="status" aria-atomic="true">
             {replay.busy ? !showReplaySkeleton && <span className="sr-only">{replayLoadingLabel}</span>
-              : replayMode === 'cpi' && cpiStudy ? <Notice className="personal-run-status">完整样本 {cpiStudy.samples.length}/{cpiStudy.expectedSamples} 期</Notice>
+              : replayMode === 'cpi' && cpiStudy ? <Notice className="personal-run-status">
+                已确认 {cpiStudy.expectedSamples} 期公告。<a className="text-link" href="#cpi-result">查看各期限结果</a>
+              </Notice>
               : replayMode === 'price' && backtest ? <span className="sr-only">价格回放样本 {backtest.sampleCount} 条。</span>
               : study && <span className="sr-only">候选事件 {study.candidateCount}，有效样本 {study.sampleCount}。</span>}
           </div>

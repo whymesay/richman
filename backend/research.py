@@ -31,6 +31,8 @@ from .research_analysis import (
     probability_signal, relationships, review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
 )
 from .research_cpi import CpiReplay
+from .research_cpi_local import configured_provider
+from .research_macro_sync import CpiSync, ExpectationProvider
 from .research_market_inputs import btc_window_evidence, complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction, pending_prediction_status
 from .research_model import LocalResearchModel, ModelReadError, ModelReading
@@ -121,7 +123,7 @@ class ResearchEngine:
         intraday: Callable[[str], IntradayPrice | None] | None = None,
         overview_from: Callable[[str, str], Overview | None] | None = None,
         minute_closes: Callable[[str, datetime, datetime], tuple[str, float, float] | None] | None = None,
-        credentials: CredentialStore | None = None,
+        credentials: CredentialStore | None = None, expectation_provider: ExpectationProvider | None = None,
     ):
         self.store = store
         self.instruments = instruments
@@ -133,8 +135,13 @@ class ResearchEngine:
         self.credentials = credentials if credentials is not None else CredentialStore(store.path)
         self._credential_lock = Lock()
         self.sources = sources if sources is not None else self._configured_sources()
-        self.cpi_replay = CpiReplay()
         self.now = clock or (lambda: datetime.now(UTC))
+        offline = demo_data_enabled() or store.read_only
+        if not offline and expectation_provider is None:
+            expectation_provider = configured_provider(lambda: self.now())
+        self.cpi_sync = CpiSync(store, lambda: self.sources, lambda: self.now(),
+                                offline=offline, provider=expectation_provider)
+        self.cpi_replay = CpiReplay(store, self.cpi_sync, lambda: self.now())
         self.local_model, self.model_config_error = LocalResearchModel.from_env(api_key=self.credentials.get("local_model").key)
         self.notification_channels = research_notifiers_from_env()
         self.report_base_url = research_report_base_url()
@@ -211,7 +218,7 @@ class ResearchEngine:
                               instruments=[asset for asset in watched if asset in self.instruments],
                               unknownInstruments=[asset for asset in watched if asset not in self.instruments],
                               conditionId=self.condition, statuses=latest.sources if latest else [],
-                              cpiStudySources=self.cpi_replay.sources)
+                              cpiStudySources=self.cpi_sync.statuses(), cpiProviders=self.store.cpi_providers())
 
     def plan(self, prompt: str) -> MonitorDraft:
         names = {asset: instrument.name for asset, instrument in self.instruments.items()}
@@ -252,6 +259,8 @@ class ResearchEngine:
         tasks = []
         if self.automatic:
             tasks.append(asyncio.create_task(self._loop(markets)))
+            if not self.cpi_sync.offline:
+                tasks.append(asyncio.create_task(self._cpi_loop()))
         if self.notification_channels:
             tasks.append(asyncio.create_task(self._notification_loop()))
         try:
@@ -260,6 +269,14 @@ class ResearchEngine:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _cpi_loop(self) -> None:
+        while True:
+            try:
+                await run_in_threadpool(self.cpi_sync.run)
+            except Exception:
+                LOGGER.warning("CPI archive synchronization failed")
+            await asyncio.sleep(30)
 
     async def _loop(self, markets: PredictionMarkets):
         first = True

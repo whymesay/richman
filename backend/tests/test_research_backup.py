@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.research_backup import main
-from backend.research_store import ResearchStore
+from backend.research_macro_events import CpiSourceStatus
+from backend.research_store import SCHEMA, ResearchStore
 
 
 ROOT = '/api/v1/research'
@@ -84,6 +85,36 @@ class ResearchBackupTest(TestCase):
         with TestClient(self.make_app(self.database), raise_server_exceptions=False) as client:
             self.assertEqual(client.get('/api/v1/instruments').status_code, 200)
             self.assertEqual(client.get(f'{ROOT}/status').status_code, 500)
+
+    def test_read_only_restore_before_cpi_migration_remains_usable_and_unchanged(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript(SCHEMA)
+            db.execute('PRAGMA user_version = 2')
+        main(['backup', str(self.backup)])
+        main(['restore', str(self.backup), str(self.restored)])
+        before = self.restored.read_bytes()
+        app = self.make_app(self.restored, read_only=True)
+        reader = app.state.research.store
+        with TestClient(app) as offline:
+            settings = offline.get(f'{ROOT}/settings').raise_for_status().json()
+            self.assertEqual(settings['cpiProviders'], [])
+            self.assertEqual([s['status'] for s in settings['cpiStudySources']], ['empty'] * 4)
+            self.assertEqual(offline.post(f'{ROOT}/lab/cpi-sync').raise_for_status().json()['status'], 'offline')
+            self.assertEqual(offline.post(f'{ROOT}/lab/cpi-study').raise_for_status().json()['expectedSamples'], 0)
+            self.assertEqual(reader.cpi_snapshots('US:CPI:2026-10'), [])
+        self.assertEqual(self.restored.read_bytes(), before)
+        state = CpiSourceStatus(source='bls:cpi', status='unavailable', fetchedAt=None, through=None)
+        ResearchStore(self.restored).save_cpi_state(state)
+        self.assertEqual(reader.cpi_state(state.source), state)
+
+    def test_partial_cpi_schema_is_not_treated_as_an_old_backup(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript(SCHEMA + 'CREATE TABLE macro_sync_state (source TEXT);')
+        reader = ResearchStore(self.database, read_only=True)
+        with self.assertRaises(sqlite3.OperationalError):
+            reader.cpi_state('bls:cpi')
+        with self.assertRaises(sqlite3.OperationalError):
+            reader.cpi_releases()
 
     def test_rejects_existing_destination_and_sidecar_and_configured_database(self):
         with ResearchStore(self.database).connect():

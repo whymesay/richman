@@ -2282,6 +2282,54 @@
         }
       }
     },
+    "/api/v1/research/lab/cpi-sync": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Cpi Sync",
+        "operationId": "cpi_sync_api_v1_research_lab_cpi_sync_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CpiRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CpiSyncResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid CPI request, range or observation cutoff (invalid_cpi_study).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/lab/cpi-study": {
       "post": {
         "tags": [
@@ -2289,6 +2337,23 @@
         ],
         "summary": "Cpi Study",
         "operationId": "cpi_study_api_v1_research_lab_cpi_study_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CpiStudyRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2296,6 +2361,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CpiStudyResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid CPI request, range or observation cutoff (invalid_cpi_study).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2918,6 +2993,56 @@
         ],
         "title": "CalculationWindow"
       },
+      "CalendarNote": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          },
+          "reportId": {
+            "type": "string",
+            "title": "Reportid"
+          },
+          "archivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Archivedat"
+          },
+          "scheduledAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduledat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "source",
+          "url",
+          "reportId",
+          "archivedAt",
+          "scheduledAt"
+        ],
+        "title": "CalendarNote"
+      },
       "CalendarRelease": {
         "properties": {
           "id": {
@@ -3216,6 +3341,160 @@
         ],
         "title": "CounterEvidenceRef"
       },
+      "CpiCoverage": {
+        "properties": {
+          "nActual": {
+            "type": "integer",
+            "title": "Nactual"
+          },
+          "nExpectation": {
+            "type": "integer",
+            "title": "Nexpectation"
+          },
+          "nEligible": {
+            "type": "integer",
+            "title": "Neligible"
+          },
+          "missingMonths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missingmonths"
+          },
+          "exclusions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Exclusions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "nActual",
+          "nExpectation",
+          "nEligible",
+          "missingMonths",
+          "exclusions"
+        ],
+        "title": "CpiCoverage"
+      },
+      "CpiEvidence": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Sourceurl"
+          },
+          "quality": {
+            "type": "string",
+            "title": "Quality"
+          },
+          "knownAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knownat"
+          },
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Capturedat"
+          },
+          "publishedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publishedat"
+          },
+          "vintageDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vintagedate"
+          },
+          "rawHash": {
+            "type": "string",
+            "title": "Rawhash"
+          },
+          "timePrecision": {
+            "type": "string",
+            "title": "Timeprecision"
+          },
+          "valuePp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuepp"
+          },
+          "evidenceNote": {
+            "type": "string",
+            "title": "Evidencenote"
+          },
+          "missingReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missingreason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "sourceUrl",
+          "quality",
+          "knownAt",
+          "capturedAt",
+          "publishedAt",
+          "vintageDate",
+          "rawHash",
+          "timePrecision",
+          "valuePp",
+          "evidenceNote",
+          "missingReason"
+        ],
+        "title": "CpiEvidence"
+      },
       "CpiExcludedRelease": {
         "properties": {
           "referenceMonth": {
@@ -3242,8 +3521,127 @@
         ],
         "title": "CpiExcludedRelease"
       },
+      "CpiGroup": {
+        "properties": {
+          "surpriseClass": {
+            "type": "string",
+            "enum": [
+              "hot",
+              "inline",
+              "cool"
+            ],
+            "title": "Surpriseclass"
+          },
+          "summaries": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSummary"
+            },
+            "type": "array",
+            "title": "Summaries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "surpriseClass",
+          "summaries"
+        ],
+        "title": "CpiGroup"
+      },
+      "CpiPlan": {
+        "properties": {
+          "referenceMonth": {
+            "type": "string",
+            "title": "Referencemonth"
+          },
+          "scheduledAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduledat"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "referenceMonth",
+          "scheduledAt",
+          "url"
+        ],
+        "title": "CpiPlan"
+      },
+      "CpiRange": {
+        "properties": {
+          "startMonth": {
+            "type": "string",
+            "pattern": "^(19[0-9]{2}|20[0-9]{2}|21[0-9]{2})-(0[1-9]|1[0-2])$",
+            "title": "Startmonth",
+            "default": "2023-11"
+          },
+          "endMonth": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(19[0-9]{2}|20[0-9]{2}|21[0-9]{2})-(0[1-9]|1[0-2])$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endmonth"
+          },
+          "rolling36": {
+            "type": "boolean",
+            "title": "Rolling36",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CpiRange"
+      },
       "CpiSample": {
         "properties": {
+          "sessionDates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Sessiondates"
+          },
+          "returns": {
+            "items": {
+              "$ref": "#/components/schemas/CpiWindowReturn"
+            },
+            "type": "array",
+            "title": "Returns"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/CpiWindow"
+            },
+            "type": "array",
+            "title": "Windows"
+          },
+          "calendarNotes": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarNote"
+            },
+            "type": "array",
+            "title": "Calendarnotes"
+          },
           "referenceMonth": {
             "type": "string",
             "title": "Referencemonth"
@@ -3260,29 +3658,98 @@
             "format": "uri",
             "title": "Url"
           },
-          "sessionDates": {
-            "items": {
-              "type": "string",
-              "format": "date"
-            },
-            "type": "array",
-            "title": "Sessiondates"
+          "actual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CpiEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "returns": {
+          "revisions": {
             "items": {
-              "$ref": "#/components/schemas/CpiWindowReturn"
+              "$ref": "#/components/schemas/CpiEvidence"
             },
             "type": "array",
-            "title": "Returns"
+            "title": "Revisions"
+          },
+          "vintage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CpiEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expectation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CpiEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "surprisePp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Surprisepp"
+          },
+          "surpriseClass": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hot",
+                  "inline",
+                  "cool"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Surpriseclass"
+          },
+          "missingReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missingreason"
           }
         },
         "type": "object",
         "required": [
+          "sessionDates",
+          "returns",
+          "windows",
+          "calendarNotes",
           "referenceMonth",
           "releasedAt",
           "url",
-          "sessionDates",
-          "returns"
+          "actual",
+          "revisions",
+          "vintage",
+          "expectation",
+          "surprisePp",
+          "surpriseClass",
+          "missingReason"
         ],
         "title": "CpiSample"
       },
@@ -3347,6 +3814,68 @@
               }
             ],
             "title": "Missingsessions"
+          },
+          "lastAttemptAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastattemptat"
+          },
+          "nextAttemptAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextattemptat"
+          },
+          "errorCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errorcode"
+          },
+          "coverageStart": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coveragestart"
+          },
+          "coverageEnd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverageend"
+          },
+          "pendingDue": {
+            "type": "integer",
+            "title": "Pendingdue",
+            "default": 0
           }
         },
         "type": "object",
@@ -3358,8 +3887,142 @@
         ],
         "title": "CpiSourceStatus"
       },
+      "CpiStudyRequest": {
+        "properties": {
+          "startMonth": {
+            "type": "string",
+            "pattern": "^(19[0-9]{2}|20[0-9]{2}|21[0-9]{2})-(0[1-9]|1[0-2])$",
+            "title": "Startmonth",
+            "default": "2023-11"
+          },
+          "endMonth": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(19[0-9]{2}|20[0-9]{2}|21[0-9]{2})-(0[1-9]|1[0-2])$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endmonth"
+          },
+          "rolling36": {
+            "type": "boolean",
+            "title": "Rolling36",
+            "default": false
+          },
+          "asOf": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asof"
+          },
+          "metric": {
+            "type": "string",
+            "enum": [
+              "headline_mom",
+              "headline_yoy",
+              "core_mom",
+              "core_yoy"
+            ],
+            "title": "Metric",
+            "default": "headline_mom"
+          },
+          "expectationKind": {
+            "type": "string",
+            "enum": [
+              "consensus",
+              "nowcast"
+            ],
+            "title": "Expectationkind",
+            "default": "consensus"
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+            "title": "Provider",
+            "default": "manual_verified"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "strict_archive",
+              "as_operated",
+              "exploratory"
+            ],
+            "title": "Mode",
+            "default": "strict_archive"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CpiStudyRequest"
+      },
       "CpiStudyResult": {
         "properties": {
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "startMonth": {
+            "type": "string",
+            "title": "Startmonth"
+          },
+          "endMonth": {
+            "type": "string",
+            "title": "Endmonth"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "strict_archive",
+              "as_operated",
+              "exploratory"
+            ],
+            "title": "Mode"
+          },
+          "metric": {
+            "type": "string",
+            "enum": [
+              "headline_mom",
+              "headline_yoy",
+              "core_mom",
+              "core_yoy"
+            ],
+            "title": "Metric"
+          },
+          "expectationKind": {
+            "type": "string",
+            "enum": [
+              "consensus",
+              "nowcast"
+            ],
+            "title": "Expectationkind"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "studyType": {
+            "type": "string",
+            "const": "event_reaction",
+            "title": "Studytype",
+            "default": "event_reaction"
+          },
+          "priceBasis": {
+            "type": "string",
+            "const": "historical_adjusted_event_study",
+            "title": "Pricebasis",
+            "default": "historical_adjusted_event_study"
+          },
           "expectedSamples": {
             "type": "integer",
             "title": "Expectedsamples"
@@ -3378,6 +4041,13 @@
             "type": "array",
             "title": "Summaries"
           },
+          "groupSummaries": {
+            "items": {
+              "$ref": "#/components/schemas/CpiGroup"
+            },
+            "type": "array",
+            "title": "Groupsummaries"
+          },
           "excludedReleases": {
             "items": {
               "$ref": "#/components/schemas/CpiExcludedRelease"
@@ -3385,12 +4055,22 @@
             "type": "array",
             "title": "Excludedreleases"
           },
+          "pendingReleases": {
+            "items": {
+              "$ref": "#/components/schemas/CpiPlan"
+            },
+            "type": "array",
+            "title": "Pendingreleases"
+          },
           "missingQuoteMonths": {
             "items": {
               "type": "string"
             },
             "type": "array",
             "title": "Missingquotemonths"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/CpiCoverage"
           },
           "sources": {
             "items": {
@@ -3402,17 +4082,37 @@
         },
         "type": "object",
         "required": [
+          "asOf",
+          "startMonth",
+          "endMonth",
+          "mode",
+          "metric",
+          "expectationKind",
+          "provider",
           "expectedSamples",
           "samples",
           "summaries",
+          "groupSummaries",
           "excludedReleases",
+          "pendingReleases",
           "missingQuoteMonths",
+          "coverage",
           "sources"
         ],
         "title": "CpiStudyResult"
       },
       "CpiSummary": {
         "properties": {
+          "walkForward": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WalkForward"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "horizon": {
             "type": "integer",
             "enum": [
@@ -3423,31 +4123,201 @@
             "title": "Horizon"
           },
           "medianSoxxReturnRatio": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Mediansoxxreturnratio"
           },
           "medianQqqReturnRatio": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Medianqqqreturnratio"
           },
           "medianExcessReturnRatio": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Medianexcessreturnratio"
           },
           "wins": {
             "type": "integer",
             "title": "Wins"
+          },
+          "winRate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winrate"
+          },
+          "winRateLow": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winratelow"
+          },
+          "winRateHigh": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winratehigh"
+          },
+          "nReady": {
+            "type": "integer",
+            "title": "Nready"
+          },
+          "nPending": {
+            "type": "integer",
+            "title": "Npending"
+          },
+          "nMissingQuote": {
+            "type": "integer",
+            "title": "Nmissingquote"
+          },
+          "nMissingActual": {
+            "type": "integer",
+            "title": "Nmissingactual"
+          },
+          "nMissingExpectation": {
+            "type": "integer",
+            "title": "Nmissingexpectation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "walkForward",
+          "horizon",
+          "medianSoxxReturnRatio",
+          "medianQqqReturnRatio",
+          "medianExcessReturnRatio",
+          "wins",
+          "winRate",
+          "winRateLow",
+          "winRateHigh",
+          "nReady",
+          "nPending",
+          "nMissingQuote",
+          "nMissingActual",
+          "nMissingExpectation"
+        ],
+        "title": "CpiSummary"
+      },
+      "CpiSyncResult": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "synced",
+              "busy",
+              "throttled",
+              "offline"
+            ],
+            "title": "Status"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/CpiSourceStatus"
+            },
+            "type": "array",
+            "title": "Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "sources"
+        ],
+        "title": "CpiSyncResult"
+      },
+      "CpiWindow": {
+        "properties": {
+          "horizon": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              5
+            ],
+            "title": "Horizon"
+          },
+          "baseDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Basedate"
+          },
+          "targetDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Targetdate"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "missing_quote",
+              "ready"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "quoteEvidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Quoteevidence"
           }
         },
         "type": "object",
         "required": [
           "horizon",
-          "medianSoxxReturnRatio",
-          "medianQqqReturnRatio",
-          "medianExcessReturnRatio",
-          "wins"
+          "baseDate",
+          "targetDate",
+          "status",
+          "reason",
+          "quoteEvidence"
         ],
-        "title": "CpiSummary"
+        "title": "CpiWindow"
       },
       "CpiWindowReturn": {
         "properties": {
@@ -9092,6 +9962,14 @@
             },
             "type": "array",
             "title": "Cpistudysources"
+          },
+          "cpiProviders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cpiproviders",
+            "default": []
           }
         },
         "type": "object",
@@ -9784,6 +10662,36 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WalkForward": {
+        "properties": {
+          "nEvaluated": {
+            "type": "integer",
+            "title": "Nevaluated"
+          },
+          "minHistory": {
+            "type": "integer",
+            "title": "Minhistory"
+          },
+          "meanAbsoluteErrorRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meanabsoluteerrorratio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "nEvaluated",
+          "minHistory",
+          "meanAbsoluteErrorRatio"
+        ],
+        "title": "WalkForward"
       },
       "WatchlistEntry": {
         "properties": {

@@ -516,6 +516,10 @@
 .research-data-table :is(th, td) { max-inline-size: 38ch; }
 :is(p, .research-field, .research-table) + .research-table,
 .research-table + :is(p, .research-claims, .research-form) { margin-block-start: 12px; }
+#cpi-result .research-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+#cpi-result .research-data-table { min-inline-size: max-content; }
+.cpi-evidence[open] { inline-size: min(31ch, 65vw); overflow-wrap: anywhere; }
+.cpi-evidence code { white-space: normal; word-break: break-all; }
 .research-form { display: grid; gap: 12px; min-width: 0; }
 .research-form button { justify-self: start; }
 .research-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }

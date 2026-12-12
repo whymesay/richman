@@ -7,9 +7,9 @@ import type { MarketDetail } from '../prediction-markets/contract';
 import { UtcTime, safeSourceUrl } from '../shared/display';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
-import { readResearch, readTasks, writeResearch } from './api';
+import { readResearch, readTasks, syncCpi, writeResearch } from './api';
 import type {
-  CalendarSubscription, CounterEvidenceDecision, CredentialProvider, Evidence, FinancialEvent, Hypothesis, MacroSeries,
+  CalendarSubscription, CounterEvidenceDecision, CpiSync, CredentialProvider, Evidence, FinancialEvent, Hypothesis, MacroSeries,
   ModelDiagnostic, Monitor, MonitorDraft, Period,
   Report, Settings, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
@@ -620,7 +620,14 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
   </div>;
 }
 
+const cpiSyncLabel: Record<CpiSync['status'], string> = {
+  synced: '已完成本次检查，各来源结果见下表。', busy: '同步正在进行中，请稍后刷新。',
+  throttled: '近期已检查，请稍后重试。', offline: '离线模式下不联网同步。',
+};
+
 export function SourcesPage() {
+  const sync = useResearchAction();
+  const [syncStatus, setSyncStatus] = useState<CpiSync['status'] | null>(null);
   const settings = useLoaderData<typeof loadSettings>();
   const configured = settings.configured.includes(fredProvider);
   const otherSources = settings.configured.filter((name) => name !== fredProvider);
@@ -634,12 +641,32 @@ export function SourcesPage() {
       </dl>
       {settings.conditionId && <p><Link className="text-link" to={`/prediction-markets/${settings.conditionId}`}>已配置的 Polymarket 观察市场 ↗</Link></p>}
     </Panel><Panel title="最近一次研究的来源状态"><SourcesTable items={settings.statuses} /></Panel>
-      <Panel title="CPI 公告事件研究" action={<Link className="text-link" to="/lab">前往历史回放</Link>}>
-        <p className="research-note">公告索引随应用提供，运行回放时使用 Kibot 访客接口取数。无需账号或 API Key。{' '}
+      <Panel title="CPI 公告事件研究" action={<Link className="text-link" to="/lab?replay=cpi">前往 CPI 回放</Link>}>
+        <p className="research-note">BLS 新闻稿确认发布时间与初值，ALFRED 历史版本用于核对。回放使用 Kibot 访客接口获取复权日线。{' '}
           <a className="text-link" href="https://www.kibot.com/license.html" target="_blank" rel="noreferrer">Kibot 使用许可</a></p>
-        <SourcesTable items={settings.cpiStudySources} caption="CPI 公告事件研究来源状态" />
-        {settings.cpiStudySources.map((source) => source.missingSessions ? <p key={source.source} className="research-note">
-          {sourceLabel[source.source]} 缺少 {source.missingSessions} 个窗口交易日。</p> : null)}
+        <div className="research-actions">
+          <button className="research-primary" type="button" disabled={sync.busy} onClick={() => void sync.execute(async () => {
+            setSyncStatus(null);
+            const result = await syncCpi();
+            setSyncStatus(result.status);
+            await sync.refresh();
+          })}>{sync.busy ? '正在同步…' : '同步 CPI 公告'}</button>
+          <span className="research-muted">自动研究{settings.automatic ? '已开启' : '已关闭'}</span>
+        </div>
+        <Feedback problem={sync.problem} message={!sync.busy && syncStatus ? cpiSyncLabel[syncStatus] : ''} />
+        <SourcesTable items={settings.cpiStudySources} caption="CPI 公告事件研究来源状态" fetchedLabel="最近成功同步" />
+        <dl className="research-facts">
+          {settings.cpiStudySources.map((source) => <div key={source.source}>
+            <dt>{sourceLabel[source.source] ?? source.source}</dt>
+            <dd>{source.coverageStart && source.coverageEnd && <>覆盖 {source.coverageStart} 至 {source.coverageEnd} · </>}
+              {source.missingSessions !== null ? <>缺少 {source.missingSessions} 个已收盘交易日 · </> : null}
+              {source.pendingDue > 0 && <>到期未核实 {source.pendingDue} 期 · </>}
+              最近尝试 <UtcTime value={source.lastAttemptAt} />
+              {source.nextAttemptAt && <> · 下次检查 <UtcTime value={source.nextAttemptAt} /></>}
+              {source.errorCode && <span className="research-feedback is-error"> · 错误 {source.errorCode}</span>}</dd>
+          </div>)}
+          <div><dt>本地预期来源</dt><dd>{settings.cpiProviders.join('、') || '尚未导入预期快照'}</dd></div>
+        </dl>
       </Panel>
     </div>
   </>;

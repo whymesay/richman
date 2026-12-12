@@ -114,7 +114,17 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 预测与回测页按信号类型和模型版本统计到期评估。价格回放用下一交易日收盘前首次归档的行情计算信号。时点归档和缺少时点归档的回溯样本分别列出样本量、命中率和平均方向收益，收益按当前可用的完整日线计算。新闻回放使用原始发布时间和本机采集时间中的较晚者。宏观回放使用本机报告首次捕获的宏观新值和历史观测修订。分析 CPI 预期差还需要独立的历史一致预期数据。回放范围由实际可用的完整日线和归档材料决定。持仓可手动维护，也可导入含 `instrumentId,quantity` 的 UTF-8 CSV，可选列为 `entryPrice,sector,leverage,thesisId`。同一标的会更新，整份文件通过验证后一次写入。
 
-在「预测与回测 → 历史回放」选择「CPI 公告事件研究」。内置的 BLS 公告索引覆盖 2023 年 11 月至 2026 年 10 月参考月。2025 年 10 月和 11 月因停摆缺少可比的单月初值。每次运行通过 Kibot 免费访客接口获取 SOXX 和 QQQ 的拆股与现金分红复权日线，无需账号或 API Key。两只标的均有完整窗口的公告才参与统计，收益以公告前一交易日收盘为基准。数据源管理会显示本次服务启动以来最近一次运行的来源状态。行情供本机个人研究使用。[BLS 公告档案](https://www.bls.gov/bls/news-release/cpi.htm) · [Kibot 免费访客接口](https://www.kibot.com/api/api-access.html) · [Kibot 使用许可](https://www.kibot.com/license.html)
+### CPI 公告事件研究
+
+在「数据源管理」查看最近成功时间、已核实公告、缺期与下次重试，也可手动同步。真实模式下，开启 `RICHMAN_RESEARCH_AUTO=1` 后，现有调度器从 2023-11 参考月开始分批回填，并按天检查最近 90 天和未来 45 天。到期计划会提前安排检查，失败时退避重试。BLS 公告正文和 Table A 确认首发时间与四项初值。BLS 日历、FRED 和 ICS 只提供候选，未配置密钥时仍能通过公开源同步。独立的 ALFRED 公告日版本只用于核验。离线 demo 只读本地 CPI 记录，不会自动填充真实事件或联网。
+
+在「预测与回测 → 历史回放」选择「CPI 公告事件研究」。可指定时区明确的截止时间、参考月区间（最多 120 个月）或滚动 36 个月。默认按总体季调环比、`manual_verified` 来源、市场共识和 `strict_archive` 重建。没有合格预期仍可查看全部公告。预期按来源和类别单独选取，市场共识不使用模型估算或机构自家预测补缺。[预期来源、证据、授权边界与导入方法](docs/cpi-evidence.md)
+
+- 严格档案模式要求公告前可核验的公开证据。本机模式 `as_operated` 还要求公告前已收到预期、公告时已收到初值。探索模式 `exploratory` 容许未验证的历史预期，隐藏胜率与区间。
+- D0 为公告后首次交易所收盘。D1、D5 各自顺延 1、5 个交易日。每个期限只要求 SOXX 和 QQQ 均有 D0 前一交易日与目标交易日的收盘价。未收盘、缺行情和有效样本分别计数。跑赢比例为该期限超额收益为正的期数除以有效期数，零样本返回空值。
+- [Kibot 访客接口](https://www.kibot.com/api/api-access.html)提供事后拆股与现金分红复权日线，仅作历史反应标签，包含隔夜与公告前波动。前收盘价在读到公告时已无法成交。请遵守[Kibot 使用许可](https://www.kibot.com/license.html)。
+
+升级时，首次打开可写研究库会在原 SQLite WAL 库中增建公告、版本、初值与修订、预期、状态、租约、行情缓存和冲突表。旧报告、凭证和订阅保留原样。只读 MCP 不执行迁移。大范围回填可能需要多轮，状态栏会标出未完成的范围。
 
 ### 只读 MCP
 
@@ -162,6 +172,8 @@ OpenAPI 契约位于 `backend/openapi.json`，运行时可从 `http://127.0.0.1:
 
 | 接口 | 用法 |
 | --- | --- |
+| `POST /api/v1/research/lab/cpi-sync` | 手动检查公告，支持可选的 `startMonth`、`endMonth`、`rolling36`。返回调度状态与各来源采集结果。 |
+| `POST /api/v1/research/lab/cpi-study` | 空请求体可用。除参考月筛选外支持 `asOf`、`metric`、`mode`、`provider`、`expectationKind`。显式指定历史截止时从公告归档重建。 |
 | `GET /api/v1/research/overview` | 返回最新的市场总览。可用 `period` 选择 `premarket`、`intraday`、`close` 或 `weekly`。没有报告时返回 `null`。 |
 | `POST /api/v1/research/run` | 传入 `{ "period": "intraday" }` 生成并归档报告。`409 research_running` 表示已有研究运行。 |
 | `GET /api/v1/instruments` | 返回标的列表。美股 ID 包含交易所 MIC，例如 `XNAS:AAPL`、`XNYS:IBM`。加密货币 ID 形如 `CRYPTO:BTC-USD`。 |

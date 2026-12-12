@@ -12,7 +12,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel, TypeAdapter
 
+from . import research_macro_archive as cpi_archive
 from .models import Instrument, Overview
+from .research_macro_events import CpiSourceStatus, Release, Snapshot
 from .research_analysis import (
     EVENT_WINDOW, ROLLING_PROBABILITY_SAMPLE_INTERVAL, assets_for, event_evidence_versions, filing_archive,
     macro_evidence, news_available_at, with_event_analysis,
@@ -354,7 +356,7 @@ class ResearchStore:
             try:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
-                db.executescript(SCHEMA)
+                db.executescript(SCHEMA + cpi_archive.SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     macro_columns = {row[1] for row in db.execute("PRAGMA table_info(macro_vintage)")}
@@ -387,6 +389,47 @@ class ResearchStore:
                 yield db
         finally:
             db.close()
+
+    def save_cpi_release(self, release: Release, fetched_at: datetime) -> None:
+        with self.connect() as db:
+            cpi_archive.save_release(db, release, fetched_at)
+
+    def cpi_releases(self, cutoff: datetime | None = None, *, operated: bool = False) -> list[Release]:
+        with self.connect() as db:
+            return cpi_archive.releases(db, cutoff, operated=operated)
+
+    def save_cpi_snapshot(self, snapshot: Snapshot) -> bool:
+        with self.connect() as db:
+            return db.execute("""
+                INSERT INTO macro_expectation_snapshot
+                    (id,release_id,metric,kind,provider,value_pp,period_months,seasonality,published_at,
+                     captured_at,known_at,time_precision,quality,source_url,raw_hash,source_record_id,evidence_note,data)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
+            """, (snapshot.id, snapshot.release_id, snapshot.metric, snapshot.kind, snapshot.provider,
+                  str(snapshot.value_pp) if snapshot.value_pp is not None else None, *cpi_archive.basis(snapshot.metric),
+                  cpi_archive.timestamp(snapshot.published_at), _iso(snapshot.captured_at),
+                  cpi_archive.timestamp(snapshot.known_at), snapshot.time_precision, snapshot.quality,
+                  snapshot.source_url, snapshot.raw_hash, snapshot.source_record_id, snapshot.evidence_note,
+                  snapshot.model_dump_json())).rowcount == 1
+
+    def cpi_snapshots(self, release_id: str) -> list[Snapshot]:
+        with self.connect() as db:
+            return [Snapshot.model_validate_json(data) for data, in db.execute(
+                "SELECT data FROM macro_expectation_snapshot WHERE release_id=? ORDER BY rowid", (release_id,))]
+
+    def cpi_providers(self) -> list[str]:
+        with self.connect() as db:
+            return [name for name, in db.execute("SELECT DISTINCT provider FROM macro_expectation_snapshot ORDER BY provider")]
+
+    def save_cpi_state(self, state: CpiSourceStatus) -> None:
+        with self.connect() as db:
+            db.execute("INSERT INTO macro_sync_state VALUES (?,?) ON CONFLICT(source) DO UPDATE SET data=excluded.data",
+                       (state.source, state.model_dump_json()))
+
+    def cpi_state(self, source: str) -> CpiSourceStatus | None:
+        with self.connect() as db:
+            row = db.execute("SELECT data FROM macro_sync_state WHERE source=?", (source,)).fetchone()
+            return CpiSourceStatus.model_validate_json(row[0]) if row else None
 
     def watched_instruments(self) -> list[str]:
         with self.connect() as db:

@@ -4,8 +4,9 @@ import { Link, useLoaderData, useNavigate, useSearchParams } from 'react-router'
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { stockPath } from '../stocks/contract';
 import type { loadLab, loadPortfolio, loadPrediction } from './api';
-import { readResearch, writeResearch } from './api';
+import { readResearch, runCpiStudy, writeResearch } from './api';
 import type { Backtest, CpiStudy, EventStudy, ExecutionRule, Metrics, Position, PredictionDraft, PredictionRecord, Settings, SimulationUnavailableReason } from './contract';
+import { CpiStudyFields, cpiRequest } from './CpiStudyFields';
 import { CpiStudyResult } from './CpiStudyResult';
 import { getMacroSource, hasMacroProvider, macroSeries } from './macroSources';
 import { citedInstruments, claimPath, predictionPath } from './researchActions';
@@ -65,7 +66,7 @@ function MetricTable({ result }: { result: Metrics }) {
 }
 
 export function LabPage() {
-  const { lab, instruments, latest, source } = useLoaderData<typeof loadLab>();
+  const { lab, instruments, latest, source, cpiProviders } = useLoaderData<typeof loadLab>();
   const [query, setQuery] = useSearchParams();
   const navigate = useNavigate();
   const evidenceReport = source?.report ?? latest;
@@ -81,7 +82,7 @@ export function LabPage() {
   const [cpiStudy, setCpiStudy] = useState<CpiStudy | null>(null);
   const study = eventReplay?.study;
   const macroReplay = eventReplay?.macro;
-  const [replayMode, setReplayMode] = useState('price');
+  const replayMode = query.get('replay') ?? 'price';
   const record = useResearchAction();
   const replay = useResearchAction();
   function selectSamples(samples: 'demo' | 'live') {
@@ -165,12 +166,19 @@ export function LabPage() {
         <Panel title="记录预测">{predictionForm}</Panel>
         <Panel title="历史回放"><form className="research-form" onSubmit={(event) => {
           event.preventDefault();
+          const data = new FormData(event.currentTarget);
           if (replayMode === 'cpi') {
+            const request = cpiRequest(data);
+            const next = new URLSearchParams(query);
+            for (const [key, value] of Object.entries(request)) {
+              if (value) next.set(key, String(value));
+              else next.delete(key);
+            }
+            if (next.toString() !== query.toString()) setQuery(next, { replace: true, preventScrollReset: true });
             setCpiStudy(null);
-            void replay.execute(async () => setCpiStudy(await writeResearch<CpiStudy>('/lab/cpi-study')));
+            void replay.execute(async () => setCpiStudy(await runCpiStudy(request)));
             return;
           }
-          const data = new FormData(event.currentTarget);
           const params = new URLSearchParams({ instrument: String(data.get('instrument')), horizon: String(data.get('horizon')) });
           void replay.execute(async () => {
             if (replayMode === 'macro') {
@@ -197,13 +205,17 @@ export function LabPage() {
             }
           });
         }}><label className="research-field"><span>回放方法</span><select value={replayMode} disabled={replay.busy} onChange={(event) => {
-          setReplayMode(event.target.value);
+          const next = new URLSearchParams(query);
+          next.set('replay', event.target.value);
+          setQuery(next, { replace: true, preventScrollReset: true });
+          setCpiStudy(null);
           setEventReplay(null);
+          replay.clearFeedback();
         }}>
           <option value="price">连续同向价格规则</option><option value="event">本地归档新闻事件</option>
           <option value="macro">归档宏观观测更新</option><option value="cpi">CPI 公告事件研究</option></select></label>
           {replayMode === 'cpi' ? (
-            <p className="research-note">SOXX 相对 QQQ · 2023 年 11 月至 2026 年 10 月 CPI 参考月 · 无需账号或 API Key</p>
+            <CpiStudyFields query={query} providers={cpiProviders} key={query.toString()} />
           ) : <>
             <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
             <div className="research-fields">
@@ -223,15 +235,14 @@ export function LabPage() {
             </fieldset>}
           </>}
           <div><button className="research-primary" type="submit" disabled={replay.busy}>
-            {replayMode === 'cpi' ? (replay.busy ? '正在获取复权日线…' : '运行 CPI 公告事件研究')
+            {replayMode === 'cpi' ? (replay.busy ? '正在读取公告与复权日线…' : '运行 CPI 公告事件研究')
               : replay.busy ? '正在回测…' : '运行回测'}
           </button></div><Feedback {...replay} />
         </form>
           {replayMode === 'cpi' && <div role="status" aria-atomic="true">
-            {replay.busy ? <span className="sr-only">正在获取复权日线。</span>
-              : cpiStudy && <p className="research-note">完整样本 {cpiStudy.samples.length}/{cpiStudy.expectedSamples} 期</p>}
+            {replay.busy ? <span className="sr-only">正在读取公告与复权日线。</span>
+              : cpiStudy && <p className="research-note">已确认 {cpiStudy.expectedSamples} 期公告。<a className="text-link" href="#cpi-result">查看各期限结果</a></p>}
           </div>}
-          {cpiStudy && replayMode === 'cpi' && <CpiStudyResult study={cpiStudy} />}
           {study && (replayMode === 'event' || replayMode === 'macro') && <div className="research-subsection">
             <div className="research-row-title">
               <h3>{labelSymbol(study.instrumentId)} · {macroReplay ? `宏观回放 · ${macroSeries[macroReplay.series]}` : '事件回放'}</h3>
@@ -275,6 +286,7 @@ export function LabPage() {
           </div>}
         </Panel>
       </div>
+      {cpiStudy && replayMode === 'cpi' && <CpiStudyResult study={cpiStudy} />}
       <Panel title="预测记录">{predictions.length ? <DataTable caption="预测记录及到期评估" labels={['标的', '预测', '冻结基准', '状态 / 结果', '判断与证据']}>
         {predictions.map(({ prediction, evaluation, status }) => <tr key={prediction.id}><th scope="row"><Link className="text-link" to={stockPath(prediction.instrumentId)}>{labelSymbol(prediction.instrumentId)}</Link></th>
           <td>{directionLabel[prediction.direction]} · {ratio(prediction.probability)} · {prediction.horizon} 日<br />

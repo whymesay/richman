@@ -22,7 +22,8 @@ export const sourceLabel: Record<string, string> = {
   yfinance: 'Yahoo Finance', alpha_vantage: 'Alpha Vantage', finnhub: 'Finnhub',
   binance: 'Binance', 'binance-futures': 'Binance 合约', okx: 'OKX', none: '未接入', fresh: '可用', stale: '已过期', empty: '暂无数据', unavailable: '暂不可用',
   calculation: '本地计算',
-  'bls:cpi': 'BLS 官方 CPI 公告', 'kibot:SOXX': 'Kibot 访客 · SOXX', 'kibot:QQQ': 'Kibot 访客 · QQQ',
+  'bls:cpi': 'BLS 官方 CPI 公告', 'alfred:cpi': 'ALFRED · CPI 历史版本',
+  'kibot:SOXX': 'Kibot 访客 · SOXX', 'kibot:QQQ': 'Kibot 访客 · QQQ',
 };
 const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
   ok: '连接成功，结构化输出和引用有效。', not_configured: '未配置研究模型。', invalid_config: '研究模型配置无效。',
@@ -55,6 +56,7 @@ const errorLabel: Record<string, string> = {
   prediction_baseline_unavailable: '该标的没有可用于预测的最新完整日线。', portfolio_csv_header: 'CSV 表头至少包含 instrumentId 和 quantity。',
   portfolio_csv_empty: 'CSV 没有可导入的持仓。', instrument_not_found: '找不到所选标的。',
   market_source_unavailable: '行情源暂不可用。添加关注需要最新完整日线。',
+  invalid_cpi_study: '请检查 CPI 参考月份、预期来源和观察截止时间。截止时间不能晚于当前 UTC 时间。',
   invalid_archive_date_range: '开始日期须早于或等于结束日期。',
 };
 
@@ -342,11 +344,14 @@ export function CalendarList({ releases }: { releases: CalendarRelease[] }) {
   ))}</ul> : <p className="research-muted">暂无已接入的官方发布日期。</p>;
 }
 
-export function SourcesTable({ items, caption = '来源和时效' }: { items: SourceMeta[]; caption?: string }) {
-  return items.length ? <DataTable caption={caption} labels={['来源', '状态', '范围', '数据截止', '最近获取']}>
+export function SourcesTable({ items, caption = '来源和时效', fetchedLabel = '最近获取' }: {
+  items: SourceMeta[]; caption?: string; fetchedLabel?: string;
+}) {
+  return items.length ? <DataTable caption={caption} labels={['来源', '状态', '范围', '数据截止', fetchedLabel]}>
     {items.map((item, index) => {
       const macro = describeMacroSource(item);
-      const pending = item.source.startsWith('kibot:') && item.status === 'empty' && !item.fetchedAt;
+      const pending = (item.source.startsWith('kibot:') || item.source === 'bls:cpi' || item.source === 'alfred:cpi')
+        && item.status === 'empty' && !item.fetchedAt;
       return <tr key={`${item.source}-${index}`}><th scope="row">{macro?.name ?? sourceLabel[item.source] ?? item.source}</th>
         <td>{macro?.status ?? (pending ? '等待首次取数' : sourceLabel[item.status])}</td><td>{item.venue ?? '—'}</td>
         <td><UtcTime value={item.through} /></td><td><UtcTime value={item.fetchedAt} /></td></tr>;

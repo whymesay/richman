@@ -23,7 +23,7 @@ from .polymarket import PredictionMarkets, get_prediction_markets
 from .polymarket_source import UpstreamUnavailable
 from .research import ResearchEngine, next_run
 from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, current_mark_status
-from .research_cpi import CpiStudyResult
+from .research_cpi import CpiRange, CpiStudyRequest, CpiStudyResult, CpiSyncResult
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
     PredictionStats, PredictionStatus, analyze_portfolio, event_study, pending_prediction_status, prediction_baseline,
@@ -624,9 +624,54 @@ def historical_macro(
     return event_study(snapshot, horizon, updates, macro=True)
 
 
-@router.post("/lab/cpi-study")
-async def cpi_study(engine: Engine) -> CpiStudyResult:
-    return await engine.cpi_replay.run(engine.now)
+class _CpiRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+
+        async def validated(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError:
+                raise HTTPException(422, "invalid_cpi_study") from None
+
+        return validated
+
+
+cpi_router = APIRouter(prefix="/lab", route_class=_CpiRoute, responses={
+    422: {"model": ApiError, "description": "Invalid CPI request, range or observation cutoff (invalid_cpi_study)."},
+})
+
+
+def _cpi_bounds(params: CpiRange, cutoff: datetime) -> tuple[str, str]:
+    try:
+        return params.bounds(cutoff)
+    except ValueError:
+        raise HTTPException(422, "invalid_cpi_study") from None
+
+
+@cpi_router.post("/cpi-sync")
+def cpi_sync(engine: Engine, body: CpiRange | None = None) -> CpiSyncResult:
+    params = body or CpiRange()
+    start, end = _cpi_bounds(params, engine.now())
+    result = engine.cpi_sync.run(manual=True, start_month=start, end_month=end if params.endMonth else None)
+    return CpiSyncResult(status=result, sources=engine.cpi_sync.statuses())
+
+
+@cpi_router.post("/cpi-study")
+async def cpi_study(engine: Engine, body: CpiStudyRequest | None = None) -> CpiStudyResult:
+    params = body or CpiStudyRequest()
+    now = engine.now()
+    cutoff = params.asOf or now
+    if cutoff > now:
+        raise HTTPException(422, "invalid_cpi_study")
+    _cpi_bounds(params, cutoff)
+    # A dated reconstruction reads the archive. Calendar maintenance never follows a simulated clock.
+    if params.asOf is None and not engine.cpi_sync.offline:
+        await run_in_threadpool(engine.cpi_sync.run)
+    return await engine.cpi_replay.run(params, cutoff)
+
+
+router.include_router(cpi_router)
 
 
 class Portfolio(BaseModel):

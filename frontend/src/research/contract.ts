@@ -141,7 +141,7 @@ export interface Settings {
   credentials: CredentialProvider[];
   calendarSubscriptions: CalendarSubscription[];
   instruments: string[]; unknownInstruments: string[]; conditionId: string | null; statuses: SourceMeta[];
-  cpiStudySources: CpiSourceStatus[];
+  cpiStudySources: CpiSourceStatus[]; cpiProviders: string[];
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
 export interface MacroData { macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
@@ -215,14 +215,44 @@ export interface EventStudy { instrumentId: string; source: string; horizon: num
   samples: { title: string; evidenceId: string; availableAt: string; entryDate: string; endDate: string; returnRatio: number }[];
   exclusions: { title: string; evidenceId: string; availableAt: string; entryDate: string | null; endDate: string | null;
     reason: 'missing_sessions' | 'calendar_unavailable'; missingSessions: string[] }[] }
-export interface CpiSourceStatus extends SourceMeta { missingSessions: number | null }
+export interface CpiSourceStatus extends SourceMeta {
+  missingSessions: number | null; pendingDue: number; lastAttemptAt: string | null; nextAttemptAt: string | null;
+  errorCode: string | null; coverageStart: string | null; coverageEnd: string | null;
+}
+export interface CpiSync { status: 'synced' | 'busy' | 'throttled' | 'offline'; sources: CpiSourceStatus[] }
 export type CpiHorizon = 0 | 1 | 5;
-export interface CpiStudy {
-  expectedSamples: number;
-  samples: { referenceMonth: string; releasedAt: string; url: string; sessionDates: string[];
-    returns: { horizon: CpiHorizon; soxxReturnRatio: number; qqqReturnRatio: number; excessReturnRatio: number }[] }[];
-  summaries: { horizon: CpiHorizon; medianSoxxReturnRatio: number; medianQqqReturnRatio: number;
-    medianExcessReturnRatio: number; wins: number }[];
+export type CpiSurprise = 'hot' | 'inline' | 'cool';
+export interface CpiStudyRequest {
+  asOf: string | null; startMonth: string; endMonth: string | null; rolling36?: boolean;
+  mode: 'strict_archive' | 'as_operated' | 'exploratory';
+  metric: 'headline_mom' | 'headline_yoy' | 'core_mom' | 'core_yoy';
+  expectationKind: 'consensus' | 'nowcast'; provider: string;
+}
+export interface CpiEvidence {
+  id: string; source: string; sourceUrl: string; rawHash: string; quality: string;
+  knownAt: string | null; capturedAt: string; publishedAt: string | null; vintageDate: string | null;
+  timePrecision: string; valuePp: number | null; evidenceNote: string; missingReason: string | null;
+}
+export interface CpiSummary {
+  horizon: CpiHorizon; medianSoxxReturnRatio: number | null; medianQqqReturnRatio: number | null;
+  medianExcessReturnRatio: number | null; wins: number; winRate: number | null;
+  nReady: number; nPending: number; nMissingQuote: number; nMissingActual: number; nMissingExpectation: number;
+  winRateLow: number | null; winRateHigh: number | null;
+}
+export interface CpiSample {
+  referenceMonth: string; releasedAt: string; url: string; sessionDates: string[];
+  actual: CpiEvidence | null; expectation: CpiEvidence | null; revisions: CpiEvidence[]; vintage: CpiEvidence | null;
+  surprisePp: number | null; surpriseClass: CpiSurprise | null; missingReason: string | null;
+  windows: { horizon: CpiHorizon; baseDate: string; targetDate: string; status: 'pending' | 'missing_quote' | 'ready';
+    reason: string | null; quoteEvidence: string[] }[];
+  returns: { horizon: CpiHorizon; soxxReturnRatio: number; qqqReturnRatio: number; excessReturnRatio: number }[];
+}
+export interface CpiStudy extends Omit<CpiStudyRequest, 'rolling36'> {
+  asOf: string; endMonth: string; priceBasis: 'historical_adjusted_event_study'; studyType: 'event_reaction';
+  expectedSamples: number; samples: CpiSample[]; summaries: CpiSummary[];
+  groupSummaries: { surpriseClass: CpiSurprise; summaries: CpiSummary[] }[];
+  coverage: { nActual: number; nExpectation: number; nEligible: number; missingMonths: string[]; exclusions: Record<string, number> };
+  pendingReleases: { referenceMonth: string; scheduledAt: string | null; url: string }[];
   excludedReleases: { referenceMonth: string; reason: string; url: string }[];
   missingQuoteMonths: string[];
   sources: CpiSourceStatus[];

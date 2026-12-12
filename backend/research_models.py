@@ -7,7 +7,7 @@ from .credentials import CredentialProvider
 from .models import SourceMeta, UtcDatetime
 from .research_materials import ResearchMaterial
 from .polymarket import CONDITION_ID
-from .research_cpi import CpiSourceStatus
+from .research_macro_events import CpiSourceStatus
 from .research_sources import CalendarRelease, CalendarSubscription, FilingReference, MacroSeries
 
 
@@ -417,6 +417,7 @@ class SourceSettings(BaseModel):
     conditionId: str | None
     statuses: list[SourceMeta]
     cpiStudySources: list[CpiSourceStatus]
+    cpiProviders: list[str] = []
 
 
 class WatchlistEntry(Input):

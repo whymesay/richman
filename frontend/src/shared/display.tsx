@@ -2,14 +2,14 @@ export function FixtureBadge() {
   return <span className="fixture-badge">本地样例</span>;
 }
 
-export function UtcTime({ value }: { value: string | null }) {
+export function UtcTime({ value, seconds = false }: { value: string | null; seconds?: boolean }) {
   const date = value ? new Date(value) : null;
   if (!date || !Number.isFinite(date.getTime())) {
     return <span>暂无</span>;
   }
 
   const iso = date.toISOString();
-  return <time className="market-time" dateTime={iso}>{iso.slice(0, 16).replace('T', ' ')} UTC</time>;
+  return <time className="market-time" dateTime={iso}>{iso.slice(0, seconds ? 19 : 16).replace('T', ' ')} UTC</time>;
 }
 
 export function safeSourceUrl(value: string | null | undefined) {

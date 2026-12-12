@@ -97,6 +97,12 @@
 .research-table td, .research-table th { max-width: 38ch; overflow-wrap: anywhere; }
 .research-table thead { color: var(--muted); background: var(--surface-soft); }
 .research-table tbody th { font-weight: 650; }
+#cpi-result .research-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+#cpi-result .research-table-scroll { overscroll-behavior-inline: contain; }
+#cpi-result .research-table th:first-child { position: sticky; inset-inline-start: 0; background: var(--surface); box-shadow: 1px 0 var(--border); }
+#cpi-result .research-table thead th:first-child { background: var(--surface-soft); }
+.cpi-evidence[open] { inline-size: min(31ch, 65vw); overflow-wrap: anywhere; }
+.cpi-evidence code { white-space: normal; word-break: break-all; }
 .research-form { display: grid; gap: 10px; min-width: 0; }
 .research-form button { justify-self: start; }
 .research-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; }

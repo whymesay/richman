@@ -1,71 +1,63 @@
-import asyncio
-import csv
-import re
+"""CPI event study. Pre-release evidence and adjusted outcome labels are separate."""
+from collections import Counter
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta
-from decimal import Decimal
-from io import StringIO
+from datetime import date, datetime
+from decimal import Decimal, ROUND_HALF_UP
+from math import sqrt
 from statistics import median
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from exchange_calendars import get_calendar
-from httpx import AsyncClient, HTTPError
-from pydantic import BaseModel, FiniteFloat, HttpUrl
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, FiniteFloat, HttpUrl, StrictBool, field_validator
 
 from .market import NEW_YORK
-from .models import SourceMeta, UtcDatetime
-
-
-# BLS archived original release dates, 08:30 ET. Archive: https://www.bls.gov/bls/news-release/cpi.htm
-# shortcut: fixed to the audited three-year sample, extend the index when changing the study window.
-_RELEASE_DAYS = (
-    ("2023-11", "2023-12-12"),
-    ("2023-12", "2024-01-11"),
-    ("2024-01", "2024-02-13"),
-    ("2024-02", "2024-03-12"),
-    ("2024-03", "2024-04-10"),
-    ("2024-04", "2024-05-15"),
-    ("2024-05", "2024-06-12"),
-    ("2024-06", "2024-07-11"),
-    ("2024-07", "2024-08-14"),
-    ("2024-08", "2024-09-11"),
-    ("2024-09", "2024-10-10"),
-    ("2024-10", "2024-11-13"),
-    ("2024-11", "2024-12-11"),
-    ("2024-12", "2025-01-15"),
-    ("2025-01", "2025-02-12"),
-    ("2025-02", "2025-03-12"),
-    ("2025-03", "2025-04-10"),
-    ("2025-04", "2025-05-13"),
-    ("2025-05", "2025-06-11"),
-    ("2025-06", "2025-07-15"),
-    ("2025-07", "2025-08-12"),
-    ("2025-08", "2025-09-11"),
-    ("2025-09", "2025-10-24"),
-    ("2025-12", "2026-01-13"),
-    ("2026-01", "2026-02-13"),
-    ("2026-02", "2026-03-11"),
-    ("2026-03", "2026-04-10"),
-    ("2026-04", "2026-05-12"),
-    ("2026-05", "2026-06-10"),
-    ("2026-06", "2026-07-14"),
-    ("2026-07", "2026-08-12"),
-    ("2026-08", "2026-09-11"),
-    ("2026-09", "2026-10-14"),
-    ("2026-10", "2026-11-10"),
+from .models import UtcDatetime
+from .research_cpi_prices import CpiHorizon, PriceResult, study_prices
+from .research_macro_events import (
+    CpiSourceStatus, Kind, Metric, Mode, Month, Provider, Release, Snapshot, Value, month_offset, select_snapshot,
 )
-_CLOSE = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,12})?")
-_RELEASES = tuple((month, date.fromisoformat(day)) for month, day in _RELEASE_DAYS)
-_KIBOT_URL = "https://api.kibot.com/"
-_SYMBOLS = ("SOXX", "QQQ")
-_MAX_BYTES = 128 * 1024
 
-CpiHorizon = Literal[0, 1, 5]
-_HORIZONS: tuple[CpiHorizon, ...] = (0, 1, 5)
+if TYPE_CHECKING:
+    from .research_macro_sync import CpiSync
+    from .research_store import ResearchStore
 
 
-class CpiSourceStatus(SourceMeta):
-    missingSessions: int | None = None
+Surprise = Literal["hot", "inline", "cool"]
+
+
+class CpiRange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    startMonth: Month = "2023-11"
+    endMonth: Month | None = None
+    rolling36: StrictBool = False
+
+    def bounds(self, cutoff: datetime) -> tuple[str, str]:
+        end = self.endMonth or cutoff.astimezone(NEW_YORK).strftime("%Y-%m")
+        start = month_offset(end, -35) if self.rolling36 else self.startMonth
+        if start > end or start < "1900-01" or month_offset(start, 119) < end:
+            raise ValueError("invalid_cpi_study")
+        return start, end
+
+
+class CpiStudyRequest(CpiRange):
+    asOf: UtcDatetime | None = None
+    metric: Metric = "headline_mom"
+    expectationKind: Kind = "consensus"
+    provider: Provider = "manual_verified"
+    mode: Mode = "strict_archive"
+
+    @field_validator("asOf", mode="before")
+    @classmethod
+    def require_timestamp(cls, value):
+        if value is not None and not (isinstance(value, datetime) or isinstance(value, str) and "T" in value):
+            raise ValueError("invalid_cpi_study")
+        return value
+
+
+class CpiSyncResult(BaseModel):
+    status: Literal["synced", "busy", "throttled", "offline"]
+    sources: list[CpiSourceStatus]
 
 
 class CpiExcludedRelease(BaseModel):
@@ -74,150 +66,225 @@ class CpiExcludedRelease(BaseModel):
     url: HttpUrl
 
 
-class CpiWindowReturn(BaseModel):
-    horizon: CpiHorizon
-    soxxReturnRatio: FiniteFloat
-    qqqReturnRatio: FiniteFloat
-    excessReturnRatio: FiniteFloat
+class CpiPlan(BaseModel):
+    referenceMonth: str
+    scheduledAt: UtcDatetime | None
+    url: HttpUrl
 
 
-class CpiSample(BaseModel):
+class CpiEvidence(BaseModel):
+    id: str
+    source: str
+    sourceUrl: HttpUrl
+    quality: str
+    knownAt: UtcDatetime | None
+    capturedAt: UtcDatetime
+    publishedAt: UtcDatetime | None
+    vintageDate: date | None
+    rawHash: str
+    timePrecision: str
+    valuePp: FiniteFloat | None
+    evidenceNote: str
+    missingReason: str | None
+
+
+class CpiSample(PriceResult):
     referenceMonth: str
     releasedAt: UtcDatetime
     url: HttpUrl
-    sessionDates: list[date]
-    returns: list[CpiWindowReturn]
+    actual: CpiEvidence | None
+    revisions: list[CpiEvidence]
+    vintage: CpiEvidence | None
+    expectation: CpiEvidence | None
+    surprisePp: FiniteFloat | None
+    surpriseClass: Surprise | None
+    missingReason: str | None
 
 
 class CpiSummary(BaseModel):
     horizon: CpiHorizon
-    medianSoxxReturnRatio: FiniteFloat
-    medianQqqReturnRatio: FiniteFloat
-    medianExcessReturnRatio: FiniteFloat
+    medianSoxxReturnRatio: FiniteFloat | None
+    medianQqqReturnRatio: FiniteFloat | None
+    medianExcessReturnRatio: FiniteFloat | None
     wins: int
+    winRate: FiniteFloat | None
+    winRateLow: FiniteFloat | None
+    winRateHigh: FiniteFloat | None
+    nReady: int
+    nPending: int
+    nMissingQuote: int
+    nMissingActual: int
+    nMissingExpectation: int
+
+
+class CpiGroup(BaseModel):
+    surpriseClass: Surprise
+    summaries: list[CpiSummary]
+
+
+class CpiCoverage(BaseModel):
+    nActual: int
+    nExpectation: int
+    nEligible: int
+    missingMonths: list[str]
+    exclusions: dict[str, int]
 
 
 class CpiStudyResult(BaseModel):
+    asOf: UtcDatetime
+    startMonth: str
+    endMonth: str
+    mode: Mode
+    metric: Metric
+    expectationKind: Kind
+    provider: str
+    studyType: Literal["event_reaction"] = "event_reaction"
+    priceBasis: Literal["historical_adjusted_event_study"] = "historical_adjusted_event_study"
     expectedSamples: int
     samples: list[CpiSample]
     summaries: list[CpiSummary]
+    groupSummaries: list[CpiGroup]
     excludedReleases: list[CpiExcludedRelease]
+    pendingReleases: list[CpiPlan]
     missingQuoteMonths: list[str]
+    coverage: CpiCoverage
     sources: list[CpiSourceStatus]
 
 
-_EXCLUDED_RELEASES = (
-    CpiExcludedRelease(
-        referenceMonth="2025-10", reason="联邦政府停摆期间缺少总体 CPI 初值。",
-        url=HttpUrl("https://www.bls.gov/cpi/additional-resources/2025-federal-government-shutdown-impact-cpi-faq.htm"),
-    ),
-    CpiExcludedRelease(
-        referenceMonth="2025-11", reason="BLS 公告提供 9 月至 11 月累计变动，缺少可比的单月环比初值。",
-        url=HttpUrl("https://www.bls.gov/news.release/archives/cpi_12182025.htm"),
-    ),
-)
-_BLS_STATUS = CpiSourceStatus(
-    source="bls:cpi", status="fresh", fetchedAt=None, venue="内置公告索引",
-    through=datetime.combine(_RELEASES[-1][1], time(8, 30), NEW_YORK),
-)
+def _evidence(item: Value | Snapshot) -> CpiEvidence:
+    if isinstance(item, Snapshot):
+        return CpiEvidence(
+            id=item.id, source=item.provider, sourceUrl=item.source_url, rawHash=item.raw_hash,
+            knownAt=item.known_at, capturedAt=item.captured_at, publishedAt=item.published_at,
+            timePrecision=item.time_precision, vintageDate=None, quality=item.quality, valuePp=item.value_pp,
+            missingReason=None, evidenceNote=item.evidence_note,
+        )
+    return CpiEvidence(
+        id=item.id, source=item.source, sourceUrl=item.source_url, rawHash=item.content_hash,
+        knownAt=item.known_at, capturedAt=item.fetched_at, publishedAt=item.known_at,
+        timePrecision="date" if item.vintage_date else "instant" if item.known_at else "unknown",
+        vintageDate=item.vintage_date, quality=item.value_kind, valuePp=item.value_pp,
+        missingReason=item.missing_reason, evidenceNote=item.evidence,
+    )
 
 
-async def _kibot_closes(
-    client: AsyncClient, symbol: str, start: date, end: date, sessions: set[date],
-) -> dict[date, Decimal] | None:
-    # Kibot defaults to split- and cash-dividend-adjusted data.
-    params = {"action": "history", "symbol": symbol, "interval": "daily", "user": "guest", "password": "guest",
-              "startdate": start.strftime("%m/%d/%Y"), "enddate": end.strftime("%m/%d/%Y")}
-    try:
-        content = bytearray()
-        async with asyncio.timeout(20), client.stream("GET", _KIBOT_URL, params=params) as response:
-            response.raise_for_status()
-            if response.headers.get("Content-Encoding", "identity").lower() != "identity":
-                return None
-            async for chunk in response.aiter_bytes():
-                if len(content) + len(chunk) > _MAX_BYTES:
-                    return None
-                content.extend(chunk)
-        body = content.decode("utf-8-sig").strip()
-        # Kibot also reports API errors in HTTP 200 response bodies.
-        if body.startswith("405 Data Not Found"):
-            return {}
-        closes = {}
-        for row in csv.reader(StringIO(body), strict=True):
-            if len(row) != 6 or not _CLOSE.fullmatch(row[4]):
-                return None
-            session = datetime.strptime(row[0], "%m/%d/%Y").date()
-            close = Decimal(row[4])
-            if session not in sessions or session in closes or close <= 0:
-                return None
-            closes[session] = close
-        return closes if body else None
-    except (HTTPError, TimeoutError, ValueError, csv.Error):
-        return None
+def _sample(event: Release, snapshots: list[Snapshot], request: CpiStudyRequest, prices: PriceResult) -> CpiSample:
+    released = event.released_at
+    assert released is not None
+    expected, reason = select_snapshot(snapshots, released_at=released, metric=request.metric, kind=request.expectationKind,
+                                       provider=request.provider, mode=request.mode)
+    values = [v for v in event.values if v.metric == request.metric]
+    actual = next((v for v in values if v.value_kind == "initial" and v.known_at and v.known_at <= released), None)
+    last = actual.value_pp if actual else None
+    if request.mode == "as_operated" and actual and actual.fetched_at > released:
+        actual = None
+        reason = "not_captured_at_release"
+    # Table A repeats earlier months. Only changes relative to the last published figure are revisions.
+    revisions, vintage = [], None
+    for value in values:
+        if value.value_kind == "revised" and value.value_pp != last:
+            revisions.append(_evidence(value))
+            last = value.value_pp
+        if value.value_kind == "vintage_derived":
+            vintage = _evidence(value)
+    surprise = group = None
+    if actual is None or actual.value_pp is None:
+        reason = (actual.missing_reason if actual else None) or (
+            "not_captured_at_release" if reason == "not_captured_at_release" else "missing_actual"
+        )
+    elif expected is not None:
+        surprise = actual.value_pp - expected.value_pp
+        if request.expectationKind == "nowcast":
+            inline = abs(surprise) < Decimal("0.05")
+        else:
+            inline = actual.value_pp == expected.value_pp.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        group = "inline" if inline else "hot" if surprise > 0 else "cool"
+    return CpiSample(
+        referenceMonth=event.reference_month, releasedAt=released, url=event.source_url,
+        actual=_evidence(actual) if actual else None, expectation=_evidence(expected) if expected else None,
+        revisions=revisions, vintage=vintage, surprisePp=surprise, surpriseClass=group, missingReason=reason,
+        **prices.model_dump(),
+    )
+
+
+def _summaries(samples: list[CpiSample], exploratory: bool) -> list[CpiSummary]:
+    result = []
+    for horizon in (0, 1, 5):
+        statuses = Counter(w.status for s in samples for w in s.windows if w.horizon == horizon)
+        moves = [r for s in samples for r in s.returns if r.horizon == horizon]
+        n = len(moves)
+        wins = sum(r.excessReturnRatio > 0 for r in moves)
+        rate = low = high = None
+        if n and not exploratory:
+            rate = wins / n
+            z = 1.959963984540054
+            center = (wins + z * z / 2) / (n + z * z)
+            margin = z * sqrt(wins * (1 - rate) + z * z / 4) / (n + z * z)
+            low, high = max(0, center - margin), min(1, center + margin)
+        result.append(CpiSummary(
+            horizon=horizon, wins=wins, nReady=n, winRate=rate, winRateLow=low, winRateHigh=high,
+            medianSoxxReturnRatio=median(r.soxxReturnRatio for r in moves) if n else None,
+            medianQqqReturnRatio=median(r.qqqReturnRatio for r in moves) if n else None,
+            medianExcessReturnRatio=median(r.excessReturnRatio for r in moves) if n else None,
+            nPending=statuses["pending"], nMissingQuote=statuses["missing_quote"],
+            nMissingExpectation=sum(s.expectation is None for s in samples),
+            nMissingActual=sum(s.actual is None or s.actual.valuePp is None for s in samples),
+        ))
+    return result
 
 
 class CpiReplay:
-    def __init__(self):
-        self.sources = [_BLS_STATUS, *(
-            CpiSourceStatus(source=f"kibot:{symbol}", status="empty", fetchedAt=None, through=None, venue="拆股与分红复权")
-            for symbol in _SYMBOLS
-        )]
+    def __init__(self, store: "ResearchStore", sync: "CpiSync", clock: Callable[[], datetime]):
+        self.store = store
+        self.sync = sync
+        self.clock = clock
 
-    async def run(self, now: Callable[[], datetime]) -> CpiStudyResult:
-        calendar = get_calendar("XNAS", start=_RELEASES[0][1] - timedelta(days=7), end=_RELEASES[-1][1] + timedelta(days=14))
-        windows = [
-            [session.date() for session in calendar.sessions_window(calendar.previous_session(day), 7)]
-            for _, day in _RELEASES
-        ]
-        start, end = windows[0][0], windows[-1][-1]
-        sessions = {session.date() for session in calendar.sessions_in_range(start, end)}
-        async with AsyncClient(timeout=12, headers={"Accept": "text/csv,text/plain", "Accept-Encoding": "identity"}) as client:
-            quotes = await asyncio.gather(*(_kibot_closes(client, symbol, start, end, sessions) for symbol in _SYMBOLS))
-
-        required = {session for window in windows for session in window}
-        fetched = now()
-        sources = [_BLS_STATUS]
-        for symbol, closes in zip(_SYMBOLS, quotes, strict=True):
-            sources.append(CpiSourceStatus(
-                source=f"kibot:{symbol}", venue="拆股与分红复权",
-                status="unavailable" if closes is None else "fresh" if closes else "empty",
-                fetchedAt=fetched if closes is not None else None,
-                through=calendar.session_close(max(closes)).to_pydatetime() if closes else None,
-                missingSessions=len(required - closes.keys()) if closes is not None else None,
-            ))
-
-        soxx, qqq = (closes if closes is not None else {} for closes in quotes)
-        samples, missing = [], []
-        moves = {horizon: [] for horizon in _HORIZONS}
-        for (month, day), window in zip(_RELEASES, windows, strict=True):
-            if any(session not in soxx or session not in qqq for session in window):
+    def _inputs(self, start: str, end: str, cutoff: datetime, mode: Mode):
+        events = [r for r in self.store.cpi_releases(cutoff, operated=mode == "as_operated")
+                  if start <= r.reference_month <= end]
+        issued, plans, excluded = [], [], []
+        for event in events:
+            base = {"referenceMonth": event.reference_month, "url": event.source_url}
+            if event.status == "scheduled":
+                plans.append(CpiPlan(**base, scheduledAt=event.scheduled_at))
+            elif event.status != "released":
+                excluded.append(CpiExcludedRelease(**base, reason=event.status))
+            elif event.time_precision != "instant" or event.released_at is None:
+                excluded.append(CpiExcludedRelease(**base, reason="unknown_release_time"))
+            elif event.released_at <= cutoff:
+                issued.append(event)
+        issued.sort(key=lambda e: (e.released_at, e.id))
+        recorded = {r.reference_month for r in events}
+        missing = []
+        month = start
+        current = cutoff.astimezone(NEW_YORK).strftime("%Y-%m")
+        while month <= end and month < current:
+            if month not in recorded:
                 missing.append(month)
-                continue
-            returns = []
-            base_soxx, base_qqq = soxx[window[0]], qqq[window[0]]
-            for horizon in _HORIZONS:
-                target = window[horizon + 1]
-                soxx_return = soxx[target] / base_soxx - 1
-                qqq_return = qqq[target] / base_qqq - 1
-                excess = soxx_return - qqq_return
-                moves[horizon].append((soxx_return, qqq_return, excess))
-                returns.append(CpiWindowReturn(horizon=horizon, soxxReturnRatio=soxx_return,
-                                               qqqReturnRatio=qqq_return, excessReturnRatio=excess))
-            samples.append(CpiSample(
-                referenceMonth=month, releasedAt=datetime.combine(day, time(8, 30), NEW_YORK),
-                url=HttpUrl(f"https://www.bls.gov/news.release/archives/cpi_{day:%m%d%Y}.htm"),
-                sessionDates=window, returns=returns,
-            ))
+            month = month_offset(month, 1)
+        return issued, plans, excluded, missing, {r.id: self.store.cpi_snapshots(r.id) for r in issued}
 
-        summaries = []
-        for horizon, values in moves.items():
-            if values:
-                s, q, excess = zip(*values, strict=True)
-                summaries.append(CpiSummary(
-                    horizon=horizon, medianSoxxReturnRatio=median(s), medianQqqReturnRatio=median(q),
-                    medianExcessReturnRatio=median(excess), wins=sum(value > 0 for value in excess),
-                ))
-        result = CpiStudyResult(expectedSamples=len(windows), samples=samples, summaries=summaries,
-                                excludedReleases=list(_EXCLUDED_RELEASES), missingQuoteMonths=missing, sources=sources)
-        self.sources = sources
-        return result
+    async def run(self, request: CpiStudyRequest, cutoff: datetime) -> CpiStudyResult:
+        start, end = request.bounds(cutoff)
+        issued, plans, excluded, missing, forecasts = await run_in_threadpool(
+            self._inputs, start, end, cutoff, request.mode,
+        )
+        prices = await study_prices(issued, cutoff, self.store, self.clock, offline=self.sync.offline)
+        samples = [_sample(event, forecasts[event.id], request, prices[event.id]) for event in issued]
+        exploratory = request.mode == "exploratory"
+        groups = [CpiGroup(surpriseClass=group, summaries=_summaries(
+            [s for s in samples if s.surpriseClass == group], exploratory,
+        )) for group in ("hot", "inline", "cool")]
+        return CpiStudyResult(
+            asOf=cutoff, startMonth=start, endMonth=end, metric=request.metric, provider=request.provider,
+            expectationKind=request.expectationKind, mode=request.mode, expectedSamples=len(issued), samples=samples,
+            summaries=_summaries(samples, exploratory), groupSummaries=groups, pendingReleases=plans,
+            excludedReleases=excluded, sources=await run_in_threadpool(self.sync.statuses),
+            missingQuoteMonths=[s.referenceMonth for s in samples if any(w.status == "missing_quote" for w in s.windows)],
+            coverage=CpiCoverage(
+                nActual=sum(s.actual is not None and s.actual.valuePp is not None for s in samples),
+                nExpectation=sum(s.expectation is not None for s in samples),
+                nEligible=sum(s.surprisePp is not None for s in samples), missingMonths=missing,
+                exclusions=Counter(s.missingReason for s in samples if s.missingReason),
+            ),
+        )

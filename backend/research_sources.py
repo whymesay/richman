@@ -1,7 +1,8 @@
 from collections import deque
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from io import StringIO
@@ -18,7 +19,7 @@ import json
 import re
 
 import httpx
-from icalendar import Calendar
+from icalendar import Calendar, Event
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, HttpUrl, PrivateAttr, StringConstraints, field_validator
 
 from .market import NEW_YORK
@@ -113,11 +114,17 @@ _GDELT_API = "https://gdeltcloud.com/api/v2"
 GDELT_MACRO_SOURCE = "gdelt_cloud:macro:"
 GDELT_FILINGS_SOURCE = "gdelt_cloud:filings:"
 _MAX_GDELT_PAGES = 4
-_FRED_SERIES = {
+_DEFAULT_FRED_SERIES = {
     "CPIAUCSL": ("Consumer Price Index for All Urban Consumers", "Index 1982-1984=100"),
     "UNRATE": ("Unemployment Rate", "Percent"),
     "DGS10": ("10-Year Treasury Constant Maturity Rate", "Percent"),
     "DTWEXBGS": ("Nominal Broad U.S. Dollar Index", "Index Jan 2006=100"),
+}
+_FRED_SERIES = {
+    **_DEFAULT_FRED_SERIES,
+    "CPILFESL": ("CPI Less Food and Energy, Seasonally Adjusted", "Index 1982-1984=100"),
+    "CPIAUCNS": ("CPI, Not Seasonally Adjusted", "Index 1982-1984=100"),
+    "CPILFENS": ("CPI Less Food and Energy, Not Seasonally Adjusted", "Index 1982-1984=100"),
 }
 _CALENDAR_SOURCE = "fred:release-dates"
 _PUBLIC_FRED_RELEASES = ((10, "Consumer Price Index"), (50, "Employment Situation"))
@@ -336,8 +343,7 @@ def _json_rows(body: bytes, key: str) -> list:
     return rows
 
 
-def _macro_points(body: bytes, as_of: date) -> list[MacroPoint]:
-    observations: dict[date, tuple[date, MacroPoint]] = {}
+def _fred_rows(body: bytes, as_of: date) -> Iterator[tuple[date, date, str]]:
     for row in _json_rows(body, "observations")[:_MAX_MACRO_POINTS]:
         if not isinstance(row, dict):
             continue
@@ -349,6 +355,12 @@ def _macro_points(body: bytes, as_of: date) -> list[MacroPoint]:
         value = row.get("value")
         if isinstance(value, bool) or not isinstance(value, (int, float, str)):
             continue
+        yield day, start, str(value)
+
+
+def _macro_points(body: bytes, as_of: date) -> list[MacroPoint]:
+    observations: dict[date, tuple[date, MacroPoint]] = {}
+    for day, start, value in _fred_rows(body, as_of):
         try:
             point = MacroPoint(date=day, value=float(value), vintageDate=as_of)
         except (ValueError, OverflowError):
@@ -359,16 +371,21 @@ def _macro_points(body: bytes, as_of: date) -> list[MacroPoint]:
     return [observations[day][1] for day in sorted(observations)]
 
 
-def _alfred_csv_points(body: bytes, series_id: str, as_of: date) -> list[MacroPoint]:
+def _alfred_rows(body: bytes, series_id: str, as_of: date) -> Iterator[tuple[date, date, str]]:
     rows = csv.reader(StringIO(body.decode("utf-8-sig")))
     if next(rows, None) != ["observation_date", f"{series_id}_{as_of:%Y%m%d}"]:
         raise ValueError("Unexpected ALFRED series or vintage")
-    observations: dict[date, MacroPoint] = {}
     for row in deque(rows, maxlen=_MAX_MACRO_POINTS):
         if len(row) != 2 or (day := _iso_date(row[0])) is None or day > as_of:
             continue
+        yield day, as_of, row[1]
+
+
+def _alfred_csv_points(body: bytes, series_id: str, as_of: date) -> list[MacroPoint]:
+    observations: dict[date, MacroPoint] = {}
+    for day, _, value in _alfred_rows(body, series_id, as_of):
         try:
-            observations[day] = MacroPoint(date=day, value=float(row[1]), vintageDate=as_of)
+            observations[day] = MacroPoint(date=day, value=float(value), vintageDate=as_of)
         except (ValueError, OverflowError):
             continue
     return [observations[day] for day in sorted(observations)]
@@ -697,19 +714,26 @@ def _gdelt_fundamentals(
     return sorted((fact for _, fact in reported.values() if fact is not None), key=lambda item: item.end, reverse=True)[:4]
 
 
-def _ics_releases(body: bytes, feed: _FeedLocation, source: str, now: datetime) -> list[CalendarRelease]:
-    releases = {}
-    today = now.astimezone(_FRED_TIMEZONE).date()
-    for event in islice(Calendar.from_ical(body).walk("VEVENT"), 300):
-        if str(event.get("STATUS", "")).upper() == "CANCELLED":
-            continue
+def _ics_events(
+    body: bytes, first: date, last: date, *, limit: int = 300,
+) -> Iterator[tuple[Event, date, datetime | None, str]]:
+    for event in islice(Calendar.from_ical(body).walk("VEVENT"), limit):
         start = getattr(event.get("DTSTART"), "dt", None)
         day = start.date() if isinstance(start, datetime) else start
         title = _short_text(str(event.get("SUMMARY", "")))
-        uid = str(event.get("UID", ""))[:200]
-        if not isinstance(day, date) or not today <= day <= today + timedelta(days=45) or not title:
+        if not isinstance(day, date) or not first <= day <= last or not title:
             continue
         when = start if isinstance(start, datetime) and start.utcoffset() is not None else None
+        yield event, day, when, title
+
+
+def _ics_releases(body: bytes, feed: _FeedLocation, source: str, now: datetime) -> list[CalendarRelease]:
+    releases = {}
+    today = now.astimezone(_FRED_TIMEZONE).date()
+    for event, day, when, title in _ics_events(body, today, today + timedelta(days=45)):
+        if str(event.get("STATUS", "")).upper() == "CANCELLED":
+            continue
+        uid = str(event.get("UID", ""))[:200]
         try:
             url = _source_url(str(event.get("URL", "")), original=True)
         except ValueError:
@@ -821,17 +845,44 @@ class ResearchSources:
             params["cursor"] = cursor
         return rows, True
 
-    def _get_fred(self, client: httpx.Client, series_id: str, as_of: date) -> list[MacroPoint] | None:
+    def _fred_snapshot[T](
+        self, client: httpx.Client, series_id: str, as_of: date, parse: Callable[[bytes], T],
+    ) -> T | None:
         cutoff = as_of.isoformat()
         if not self._fred_key:
-            return _fetch(client, _ALFRED_CSV, lambda body: _alfred_csv_points(body, series_id, as_of), params={
+            return _fetch(client, _ALFRED_CSV, parse, params={
                 "id": series_id, "vintage_date": cutoff, "coed": cutoff,
             })
-        return _fetch(client, f"{_FRED_API}/series/observations", lambda body: _macro_points(body, as_of), params={
+        return _fetch(client, f"{_FRED_API}/series/observations", parse, params={
             "api_key": self._fred_key, "file_type": "json", "series_id": series_id,
             "realtime_start": cutoff, "realtime_end": cutoff, "observation_end": cutoff,
             "output_type": "1", "sort_order": "desc", "limit": str(_MAX_MACRO_POINTS),
         })
+
+    def _get_fred(self, client: httpx.Client, series_id: str, as_of: date) -> list[MacroPoint] | None:
+        return self._fred_snapshot(client, series_id, as_of, lambda body: (
+            _macro_points(body, as_of) if self._fred_key else _alfred_csv_points(body, series_id, as_of)
+        ))
+
+    def cpi_vintage_at(
+        self, client: httpx.Client, series_id: str, as_of: date,
+    ) -> tuple[dict[date, Decimal], str] | None:
+        """Exact levels and response fingerprint from a single day-level vintage, never latest."""
+        if series_id not in {"CPIAUCSL", "CPILFESL", "CPIAUCNS", "CPILFENS"}:
+            raise ValueError("Unsupported CPI series")
+
+        def parse(body: bytes):
+            levels = {}
+            rows = _fred_rows(body, as_of) if self._fred_key else _alfred_rows(body, series_id, as_of)
+            for day, _, raw in rows:
+                if not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,15})?", raw) or Decimal(raw) <= 0:
+                    continue
+                if day in levels and levels[day] != Decimal(raw):
+                    raise ValueError("Conflicting vintage")
+                levels[day] = Decimal(raw)
+            return levels, sha256(body).hexdigest()
+
+        return self._fred_snapshot(client, series_id, as_of, parse)
 
     def _get_macro(
         self, client: httpx.Client, series_id: str, as_of: date, statuses: list[SourceMeta] | None = None,
@@ -983,7 +1034,7 @@ class ResearchSources:
             today = now.astimezone(_FRED_TIMEZONE).date()
             # Only completed FRED calendar days are safe for a day-granular vintage at an instant cutoff.
             as_of = today - timedelta(days=1)
-            for series_id in _FRED_SERIES:
+            for series_id in _DEFAULT_FRED_SERIES:
                 if points := self._get_macro(client, series_id, as_of, batch.statuses):
                     batch.macro.append(_series(series_id, points))
             if self._fred_key:

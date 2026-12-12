@@ -3,7 +3,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { loadInstruments } from '../stocks/api';
 import type {
-  Claim, CounterEvidenceDecision, Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio,
+  Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio,
   PredictionRecord, Report, ReportClaimRef, ReportSummary, ResearchStatus, Run, Settings, Thesis, WorkspaceResult,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
@@ -189,11 +189,16 @@ export async function loadMonitors(args: LoaderFunctionArgs) {
   return { tasks, instruments, theses, settings, source, market };
 }
 
+export const runCpiStudy = (request: CpiStudyRequest) => writeResearch<CpiStudy>('/lab/cpi-study', request);
+export const syncCpi = () => writeResearch<CpiSync>('/lab/cpi-sync');
+
 export async function loadLab(args: LoaderFunctionArgs) {
-  const [lab, instruments, latest, source] = await Promise.all([
+  const cpi = new URL(args.request.url).searchParams.get('replay') === 'cpi';
+  const [lab, instruments, latest, source, settings] = await Promise.all([
     readResearch<Lab>('/lab', args.request), loadInstruments(args), readOverview(null, args.request), loadClaimDraft(args.request),
+    cpi ? loadSettings(args).catch(() => null) : null,
   ]);
-  return { lab, instruments, latest, source };
+  return { lab, instruments, latest, source, cpiProviders: settings?.cpiProviders ?? [] };
 }
 
 export async function loadPrediction({ params, request }: LoaderFunctionArgs) {

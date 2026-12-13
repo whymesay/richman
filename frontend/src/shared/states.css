@@ -9,11 +9,25 @@
   border-radius: var(--radius);
   background: var(--surface);
 }
-.ui-state[data-layout='compact'] { padding: 12px; border-radius: var(--radius-control); }
-.ui-state[data-layout='page'] { padding: 24px; }
-.ui-state-icon { margin-block-start: 4px; color: var(--muted); }
-.ui-state[data-kind='error'] .ui-state-icon { color: var(--down); }
-.ui-state[data-kind='missing'] .ui-state-icon { color: var(--warn); }
+.ui-state[data-layout='compact'] {
+  padding: 14px;
+  border-radius: var(--radius-control);
+  background: var(--surface-elevated);
+  border-color: transparent;
+}
+.ui-state[data-layout='page'] { padding: clamp(20px, 5vw, 56px); }
+.ui-state-icon { margin-block-start: 3px; color: var(--muted); }
+.ui-state:not([data-layout='compact']) .ui-state-icon {
+  margin: 0;
+  color: var(--accent);
+  padding: 9px;
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+.ui-state[data-kind='error'] .ui-state-icon { color: var(--down); background: var(--down-bg); }
+.ui-state[data-kind='missing'] .ui-state-icon { color: var(--warn); background: var(--warn-bg); }
 .ui-state-copy { min-inline-size: 0; }
 .ui-state-copy :is(h1, h2, h3) { color: var(--ink); font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere; }
 .ui-state-copy h1 { font-size: clamp(1.375rem, 3vw, 1.875rem); }

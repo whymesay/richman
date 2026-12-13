@@ -266,16 +266,6 @@
 .research-field:focus-within > :is(span:first-child, label) { color: var(--accent-ink); }
 .research-fieldset { display: grid; gap: 7px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 0; }
 .research-fieldset legend { padding-inline: 5px; font-size: 0.85rem; font-weight: 700; }
-.workspace-composer { gap: 12px; }
-.workspace-composer textarea { min-block-size: 112px; padding: 12px; border-radius: var(--radius-control); }
-.workspace-composer-actions { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
-.workspace-composer-actions > span { font-variant-numeric: tabular-nums; }
-.workspace-composer-actions > span[data-limit='true'] { color: var(--warn); }
-.workspace-templates { display: flex; flex-wrap: wrap; gap: 8px; border-block-start: 1px solid var(--border); padding-block-start: 12px; }
-.workspace-date-syntax { display: grid; gap: 12px; font-size: .8125rem; }
-.workspace-date-syntax dt { margin-block-end: 4px; color: var(--muted); }
-.workspace-date-syntax dd + dd { margin-block-start: 4px; }
-.workspace-date-syntax code { font-family: var(--mono-font); white-space: nowrap; }
 .text-link { color: var(--accent-ink); text-decoration: none; }
 .text-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 

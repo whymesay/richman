@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { ArrowUpRight, CalendarDays, ChartNoAxesCombined, History, Layers, Plus, Send } from 'lucide-react';
 import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { canTrackMarket, marketDetailPath } from '../prediction-markets/contract';
@@ -566,52 +567,68 @@ export function WorkspacePage() {
   return <><PageHeading title="AI 研究工作台" description={draft
     ? '已带入对比标的。工作台按提交时可用的日线计算，日期可能与对比图不同。'
     : '检索本地行情、财报与归档证据'}>
-    <Link className="research-ghost-link" to={{ pathname: '/workspace/history', search: state?.answerSearch ?? '' }}>AI 研究历史</Link>
+    {result && <button type="button" className="research-primary" onClick={() => input.current?.focus()}>
+      <Plus size={16} aria-hidden="true" />继续提问
+    </button>}
+    <Link className="research-ghost-link" to={{ pathname: '/workspace/history', search: state?.answerSearch ?? '' }}>
+      <History size={16} aria-hidden="true" />AI 研究历史
+    </Link>
   </PageHeading>
     <div className="research-stack">
-      <div className="research-grid research-grid-wide">
-        <Panel title="研究问题"><Form className="research-form workspace-composer" method="post">
-          <label className="research-field"><span className="sr-only">研究问题</span><textarea ref={input} name="question" rows={4} required maxLength={240}
-            value={question} onChange={(event) => setQuestion(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              if (canSubmit) event.currentTarget.form?.requestSubmit();
-            }}
-            aria-describedby="workspace-date-help workspace-question-limit" placeholder="输入标的、事件或时间范围" /></label>
-          <div className="workspace-composer-actions">
-            <span id="workspace-question-limit" className="research-muted" data-limit={question.length === 240}>已输入 {question.length} / 240</span>
-            <button className="research-primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" aria-busy={busy} disabled={!canSubmit}>
-              {busy ? '正在检索…' : '开始研究'}
-            </button>
-          </div>
-          <div className="workspace-templates" role="group" aria-label="问题示例">
-            {workspaceTemplates.map(({ label, prompt }) => <button key={label} className="button-quiet" type="button" disabled={busy} onClick={() => {
-              setQuestion(prompt);
-              input.current?.focus();
-            }}>{label}</button>)}
-          </div>
-        </Form><Feedback problem={feedback?.problem} /></Panel>
-        <Panel title="指定研究时间">
+      {result && <WorkspaceAnswer key={result.id} result={result} />}
+      <div className="research-grid research-grid-wide workspace-tools">
+        <Panel title="研究问题">
+          <Form className="research-form workspace-composer" method="post">
+            <div className="workspace-input">
+              <textarea aria-label="研究问题" ref={input} name="question" rows={3} required maxLength={240}
+                value={question} onChange={(event) => setQuestion(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  if (canSubmit) event.currentTarget.form?.requestSubmit();
+                }}
+                aria-describedby="workspace-date-help workspace-question-limit" placeholder="输入标的、事件或时间范围" />
+              <div className="workspace-composer-actions">
+                <span id="workspace-question-limit" className="research-muted" data-limit={question.length === 240}>已输入 {question.length} / 240</span>
+                <kbd>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} + Enter</kbd>
+                <button className="research-primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" aria-busy={busy} disabled={!canSubmit}>
+                  {!busy && <Send size={15} aria-hidden="true" />}{busy ? '正在检索…' : '开始研究'}
+                </button>
+              </div>
+            </div>
+            <div className="workspace-templates" role="group" aria-label="问题示例">
+              {workspaceTemplates.map(({ label, prompt, icon: Icon }) => <button key={label} className="button-quiet" type="button"
+                aria-label={label} aria-describedby={`template-${label}`} disabled={busy} onClick={() => {
+                  setQuestion(prompt);
+                  input.current?.focus();
+                }}>
+                <Icon size={16} aria-hidden="true" />{label}<ArrowUpRight size={15} aria-hidden="true" />
+                <span id={`template-${label}`}>{prompt}</span>
+              </button>)}
+            </div>
+          </Form>
+          <Feedback problem={feedback?.problem} />
+        </Panel>
+        <Panel title="指定研究时间" action={<CalendarDays size={18} aria-hidden="true" />}>
           <dl className="workspace-date-syntax" id="workspace-date-help">
             <div><dt>查询某天已知的信息</dt><dd>截至 <code>YYYY-MM-DD</code></dd></div>
-            <div><dt>查询指定会计期间</dt><dd>会计期末 <code>YYYY-MM-DD</code></dd>
-              <dd>会计期间 <code>YYYY-MM-DD</code> 至 <code>YYYY-MM-DD</code></dd></div>
+            <div><dt>查询指定会计期末</dt><dd>会计期末 <code>YYYY-MM-DD</code></dd></div>
+            <div><dt>查询指定会计期间</dt><dd>会计期间 <code>YYYY-MM-DD</code> 至 <code>YYYY-MM-DD</code></dd></div>
           </dl>
         </Panel>
       </div>
-      {result ? <WorkspaceAnswer key={result.id} result={result} /> : busy ?
+      {!result && (busy ?
         <LoadingSkeleton variant="detail" label="正在检索本地研究资料…" /> :
         <Panel title="最近问答" action={<Link className="text-link" to="/workspace/history">查看全部问答</Link>}>
           <AnswerList items={recent} />
-        </Panel>}
+        </Panel>)}
     </div>
   </>;
 }
 
 const workspaceTemplates = [
-  { label: '财报后表现', prompt: 'MU 最近四次财报发布后三个交易日的表现' },
-  { label: '跨资产相关性', prompt: 'MU 和 BTC 最近 30 天的相关性如何？' },
+  { label: '财报后表现', prompt: 'MU 最近四次财报发布后三个交易日的表现', icon: ChartNoAxesCombined },
+  { label: '跨资产相关性', prompt: 'MU 和 BTC 最近 30 天的相关性如何？', icon: Layers },
 ];
 
 const workspacePlanLabel = {
@@ -626,7 +643,7 @@ const workspaceMetricLabel = {
 function WorkspacePlanDetails({ plan, headline }: { plan: NonNullable<WorkspaceResult['plan']>; headline: string }) {
   return <section className="research-subsection">
     <h3>研究计划</h3>
-    <dl className="research-facts">
+    <dl className="research-facts workspace-plan">
       <div><dt>研究类型</dt><dd>{workspacePlanLabel[plan.kind]}</dd></div>
       {plan.unsupportedReason && <div><dt>执行状态</dt><dd>未执行
         {plan.unsupportedReason !== headline && <> · {plan.unsupportedReason}</>}</dd></div>}
@@ -686,8 +703,8 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
         <p>{result.question}</p>
         <p className="research-meta"><span>保存于 <UtcTime value={result.createdAt} /></span></p>
       </div>
-      {result.plan && <WorkspacePlanDetails plan={result.plan} headline={result.reading.headline} />}
       <Claims items={result.reading.summary} evidence={result.evidence} evidenceLink={evidenceLink} />
+      {result.plan && <WorkspacePlanDetails plan={result.plan} headline={result.reading.headline} />}
       {result.tools.length > 0 && <div className="research-subsection"><h3>本地工具结果</h3><ul className="research-list">
         {result.tools.map((finding, index) => <li className="research-list-item" key={`${finding.title}-${index}`}>
           <strong>{finding.title}</strong><p>{finding.text}{!finding.earningsWindows.length &&

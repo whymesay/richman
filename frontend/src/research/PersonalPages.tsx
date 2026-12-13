@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { BriefcaseBusiness, ChartCandlestick, Database, FileUp, History, Hourglass, Plus, TimerReset } from 'lucide-react';
 import { Link, useLoaderData, useNavigate, useSearchParams } from 'react-router';
 import { DateInput } from '../shared/date-field';
 import { FixtureBadge, UtcTime } from '../shared/display';
@@ -51,6 +52,14 @@ function ReturnRatio({ value }: { value: number | null | undefined }) {
   return <span className="research-delta" data-direction={direction}>{ratio(value)}</span>;
 }
 
+function PositionWeight({ weight }: { weight?: number }) {
+  return <td className="table-number">{ratio(weight)}
+    {weight !== undefined && <span className="sector-track portfolio-weight" aria-hidden="true">
+      <span style={{ width: `${weight * 100}%` }} />
+    </span>}
+  </td>;
+}
+
 interface MacroReplaySource {
   series: string;
   settings: Settings | null;
@@ -79,7 +88,7 @@ function MacroReplayStatus({ source, study }: { source: MacroReplaySource; study
 }
 
 function PredictionMetrics({ result }: { result: Metrics }) {
-  return <dl className="research-metrics">
+  return <dl className="research-metrics prediction-metrics">
     {[['预测样本', result.sampleCount], ['已验证', result.evaluatedCount], ['方向命中率', ratio(result.hitRate)],
       ['相对基准', ratio(result.meanRelativeReturnRatio)], ['平均最大不利波动', ratio(result.meanMaxAdverseExcursionRatio)],
       ['Brier Score', formatNumber(result.brierScore)]].map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
@@ -178,8 +187,8 @@ export function LabPage() {
     <Panel title="方向预测草稿"><ArchivedClaim source={source} />{predictionForm}</Panel>
   </>;
   return <><PageHeading title="预测与回测" description="核对方向预测的到期表现，或用历史行情和已归档事件回放研究规则。">
-    <a className="research-primary" href="#prediction-form">记录预测</a>
-    <a className="research-ghost-link" href="#historical-replay">历史回放</a>
+    <a className="research-primary" href="#prediction-form"><Plus size={16} aria-hidden="true" />记录预测</a>
+    <a className="research-ghost-link" href="#historical-replay"><TimerReset size={16} aria-hidden="true" />历史回放</a>
   </PageHeading>
     <div className="research-stack personal-workspace">
       <Panel title="预测表现" action={hasDemoPredictions && <div className="research-actions">
@@ -582,11 +591,14 @@ export function PortfolioPage() {
     }, '持仓已保存。最近可用快照会用于估值。');
   }
   return <><PageHeading title="个人持仓" description="核对估值覆盖、单日贡献和风险敞口，或手动维护持仓。">
-    <button type="button" className="research-primary" disabled={savingPositions} onClick={() => startTrade('buy')}>记录买入</button>
-    <a className="research-ghost-link" href="#position-editor" onClick={() => setSelected(null)}>新增持仓</a>
-    <a className="research-ghost-link" href="#position-activity">操作记录</a>
-    <a className="research-ghost-link" href="#position-import">导入 CSV</a>
-    <Link className="research-ghost-link" to="/">更新研究行情</Link>
+    <button type="button" className="research-primary" disabled={savingPositions} onClick={() => startTrade('buy')}>
+      <Plus size={16} aria-hidden="true" />记录买入
+    </button>
+    <a className="research-ghost-link" href="#position-editor" onClick={() => setSelected(null)}>
+      <BriefcaseBusiness size={15} aria-hidden="true" />新增持仓
+    </a>
+    <a className="research-ghost-link" href="#position-activity"><History size={15} aria-hidden="true" />操作记录</a>
+    <a className="research-ghost-link" href="#position-import"><FileUp size={15} aria-hidden="true" />导入 CSV</a>
   </PageHeading>
     {trade && <PositionTradeDialog draft={trade} portfolio={portfolio} instruments={instruments} onClose={() => setTrade(null)}
       onSaved={(operation) => {
@@ -594,12 +606,15 @@ export function PortfolioPage() {
       }} />}
     <div className="research-stack personal-workspace">
       <Feedback message={tradeMessage} />
-      <Panel title="行情覆盖" action={<span className="research-muted">时效核对 <UtcTime value={portfolio.freshnessCheckedAt} /></span>}>
+      <Panel title="行情覆盖" action={<div className="research-meta">
+        <span>时效核对 <UtcTime value={portfolio.freshnessCheckedAt} /></span>
+        <Link className="text-link" to="/">更新研究行情</Link>
+      </div>}>
         <dl className="research-metrics portfolio-coverage">
-          <div><dt>已登记持仓</dt><dd>{analysis.positions.length}</dd></div>
-          <div><dt>实际行情估值</dt><dd>{liveCount}</dd></div>
-          <div><dt>样例价格估值</dt><dd>{analysis.demoPositionCount}</dd></div>
-          <div><dt>待采集行情</dt><dd>{analysis.missingPositionCount}</dd></div>
+          <div><dt><BriefcaseBusiness size={16} aria-hidden="true" />已登记持仓</dt><dd>{analysis.positions.length}</dd></div>
+          <div><dt><ChartCandlestick size={16} aria-hidden="true" />实际行情估值</dt><dd>{liveCount}</dd></div>
+          <div><dt><Database size={16} aria-hidden="true" />样例价格估值</dt><dd>{analysis.demoPositionCount}</dd></div>
+          <div><dt><Hourglass size={16} aria-hidden="true" />待采集行情</dt><dd>{analysis.missingPositionCount}</dd></div>
         </dl>
         {(analysis.demoPositionCount > 0 || analysis.missingPositionCount > 0 || analysis.leveragedPositionCount > 0) && <div className="research-subsection portfolio-notices">
           {analysis.demoPositionCount > 0 && <Notice tone="warning"><FixtureBadge /> {analysis.demoPositionCount} 条持仓使用样例价格。</Notice>}
@@ -616,7 +631,7 @@ export function PortfolioPage() {
           {positions.map((position) => <tr key={position.instrumentId}><th scope="row"><Link className="text-link" to={stockPath(position.instrumentId)}>{labelSymbol(position.instrumentId)}</Link>
             <small className="portfolio-position-sector">{position.sector}</small></th>
             <td className="table-number">{position.quantity}<br /><span className="research-muted">{ledgerAmount(position.entryPrice)}</span></td><td className="table-number">{formatNumber(position.marketValue)} {position.currency}</td>
-            <td className="table-number">{ratio(weights.get(position.instrumentId))}</td>
+            <PositionWeight weight={weights.get(position.instrumentId)} />
             <td className="table-number">{formatNumber(position.unrealizedPnl)}<br /><ReturnRatio value={position.unrealizedReturnRatio} /></td>
             <td className="table-number"><ReturnRatio value={position.day?.contributionRatio} /></td>
             <td>{position.priceDate && <>{position.priceDate}<br /></>}<UtcTime value={position.priceAt} /></td>

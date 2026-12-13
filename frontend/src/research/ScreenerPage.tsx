@@ -1,4 +1,5 @@
 import { Link, useLoaderData, useRevalidator, useSearchParams } from 'react-router';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChartLine, RefreshCw } from 'lucide-react';
 import { BrandIcon } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
@@ -8,6 +9,7 @@ import { TableFrame } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
 import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { loadScreener } from './api';
+import { Breadth } from './boards/Breadth';
 import { comparisonIds, comparisonLimit, comparisonPath, comparisonProblem } from './comparison';
 import type { ScreenerRow } from './contract';
 import { reportPath } from './researchActions';
@@ -47,22 +49,6 @@ function compareRows(left: ScreenerRow, right: ScreenerRow, metric: SortMetric, 
   return left.symbol.localeCompare(right.symbol) || left.instrumentId.localeCompare(right.instrumentId);
 }
 
-function ScreenerSummary({ rows, total }: { rows: ScreenerRow[]; total: number }) {
-  const moves = rows.flatMap(({ return1Pct }) => return1Pct === null ? [] : [return1Pct]);
-  const up = moves.filter((value) => value > 0).length;
-  const down = moves.filter((value) => value < 0).length;
-  return <div className="research-meta screener-summary" aria-live="polite" aria-atomic="true">
-    <strong>{rows.length} / {total} 个标的</strong>
-    {moves.length > 0 && <span className="screener-breadth">
-      1 期涨跌
-      <span className="research-delta" data-direction="up">涨 {up}</span>
-      <span>平 {moves.length - up - down}</span>
-      <span className="research-delta" data-direction="down">跌 {down}</span>
-      {moves.length < rows.length && <span>缺失 {rows.length - moves.length}</span>}
-    </span>}
-  </div>;
-}
-
 export function ScreenerPage() {
   const { rows, reportId, reportCreatedAt, freshnessCheckedAt } = useLoaderData<typeof loadScreener>();
   const revalidator = useRevalidator();
@@ -79,6 +65,7 @@ export function ScreenerPage() {
   });
   const metric = columns.find(({ key }) => key === query.get('sort'))?.key ?? defaultSort;
   const ascending = query.get('direction') === 'asc';
+  const SortArrow = ascending ? ArrowUp : ArrowDown;
   const filtered = rows.filter((row) => fields.every(({ value, read }) => !value || read(row) === value)
     && instrumentMatch(row, text)).sort((left, right) => compareRows(left, right, metric, ascending));
   const hasFilters = Boolean(text || fields.some(({ value }) => value));
@@ -106,7 +93,7 @@ export function ScreenerPage() {
         查看最新筛选
       </button> : <button className="research-primary" type="button" aria-busy={revalidator.state !== 'idle'}
         disabled={revalidator.state !== 'idle'} onClick={() => void revalidator.revalidate()}>
-        {revalidator.state === 'idle' ? '刷新筛选' : '正在刷新…'}
+        {revalidator.state === 'idle' ? <><RefreshCw size={15} aria-hidden="true" />刷新筛选</> : '正在刷新…'}
       </button>}
       {reportId ? <Link className="research-ghost-link" to={reportPath(reportId)}>查看原报告</Link> :
         <Link className="research-ghost-link" to="/">前往市场总览</Link>}
@@ -127,7 +114,7 @@ export function ScreenerPage() {
           </label>)}
         </div>
         <div className="screener-readout">
-          <ScreenerSummary rows={filtered} total={rows.length} />
+          <Breadth rows={filtered} total={rows.length} />
           <button className="button-quiet" type="button" disabled={!hasFilters}
             onClick={() => changeQuery({ q: '', ...Object.fromEntries(filters.map(({ key }) => [key, ''])) })}>清除筛选</button>
         </div>
@@ -142,7 +129,7 @@ export function ScreenerPage() {
                 <button type="button" className="screener-sort" aria-label={`按${label}排序`}
                   onClick={() => changeQuery({ sort: key === defaultSort ? '' : key,
                     direction: key === metric && !ascending ? 'asc' : '' })}>
-                  {label} <span aria-hidden="true">{key === metric ? (ascending ? '↑' : '↓') : '↕'}</span>
+                  {label}{key === metric ? <SortArrow size={14} aria-hidden="true" /> : <ArrowUpDown size={13} aria-hidden="true" />}
                 </button>
               </th>)}
               <th scope="col">SMA50 趋势</th>
@@ -214,7 +201,7 @@ export function ScreenerPage() {
           <div className="screener-selection-actions">
             <button type="button" className="button-quiet" onClick={() => changeQuery({ compare: '' }, true)}>清空对比</button>
             {reportId && !problem && selected.length >= 2 ?
-              <Link className="research-primary" to={comparisonPath(reportId, selected, query)}>对比走势</Link> :
+              <Link className="research-primary" to={comparisonPath(reportId, selected, query)}><ChartLine size={16} aria-hidden="true" />对比走势</Link> :
               <button type="button" className="research-primary" disabled>对比走势</button>}
           </div>
         </div>}

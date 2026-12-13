@@ -1,4 +1,5 @@
 import { Link, useLoaderData } from 'react-router';
+import { Newspaper } from 'lucide-react';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
 import { StatePanel } from '../shared/states';
@@ -14,14 +15,21 @@ import { Claims, DataTable, EventList, EvidenceLinks, Panel, formatNumber, label
 import './boards/styles.css';
 
 function Overnight({ data }: { data: DailyDigest }) {
+  const largestMove = Math.max(...data.moves.map(move => Math.abs(move.changePct)), 0);
   return <Panel title="隔夜变化" action={<Link className="text-link" to="/watchlist">查看自选</Link>}>
-    <p className="research-note">使用最近两根连续完整日线，按变动幅度排序。美股比较前收与次日开盘，加密货币比较相邻 UTC 日收盘。盘中不估算当日缺口。</p>
+    <p className="research-note">按最近两根完整日线的变动幅度排序。美股比较前收与次日开盘，加密货币比较相邻 UTC 日收盘。盘中不估算当日缺口。</p>
     {data.moves.length > 0 && <DataTable caption="最近归档的隔夜变化" stickyFirst numericColumns={[1, 2, 3]}
       labels={['标的', '变动', '前收盘', '开盘或收盘', '行情来源', '当日收盘证据']}>
       {data.moves.map(move => <tr key={move.instrumentId}>
         <th scope="row"><Link className="text-link" to={stockPath(move.instrumentId)}>{move.symbol}</Link>
           <small className="daily-label">{move.currency}</small></th>
-        <td className="table-number"><Movement value={move.changePct} />
+        <td className="table-number">
+          <span className="daily-move">
+            {largestMove > 0 && <span className="daily-move-track" aria-hidden="true">
+              <span data-negative={move.changePct < 0} style={{ width: `${Math.abs(move.changePct) / largestMove * 100}%` }} />
+            </span>}
+            <Movement value={move.changePct} />
+          </span>
           <small className="daily-label">{move.kind === 'opening_gap' ? '开盘缺口' : 'UTC 日涨跌'}</small></td>
         <td className="table-number">{formatNumber(move.previousClose)}<small className="daily-label">{move.previousDate}</small></td>
         <td className="table-number">{formatNumber(move.price)}
@@ -107,6 +115,7 @@ export function DailyPage() {
     </PageHeading>
     <div className="research-stack daily-stack">
       {reportId ? <div className="research-row-title daily-intro">
+        <Newspaper size={21} aria-hidden="true" />
         <h2>{data.headline}</h2>
         <div className="research-meta">{data.reportDemo && <FixtureBadge />}
           <Link className="text-link" to={reportPath(reportId)}>{data.reportPeriod && periodLabel[data.reportPeriod]}原报告 <UtcTime value={data.reportCreatedAt} /></Link>

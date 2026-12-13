@@ -1,0 +1,7 @@
+.board-breadth { align-items: center; gap: 6px 12px; margin: 0; font-variant-numeric: tabular-nums; }
+.board-breadth strong { color: var(--ink); }
+.board-breadth-line { display: flex; gap: 2px; inline-size: 6.25rem; block-size: 6px; overflow: hidden; border-radius: 4px; }
+.board-breadth-counts { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+@media (forced-colors: active) {
+  .board-breadth-line { display: none; }
+}

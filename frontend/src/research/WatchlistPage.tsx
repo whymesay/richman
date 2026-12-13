@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { BellPlus, ChartCandlestick, ChevronUp, Coins, Plus } from 'lucide-react';
 import { Link, useLoaderData, useSearchParams } from 'react-router';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
@@ -10,6 +11,7 @@ import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { loadWatchlist } from './boards/api';
 import { unfollow } from './boards/api';
 import type { WatchBoard } from './boards/contract';
+import { Breadth } from './boards/Breadth';
 import { RefreshReport } from './boards/RefreshReport';
 import type { ScreenerRow } from './contract';
 import { CloseTrend, Movement } from './PriceTrend';
@@ -38,9 +40,13 @@ function WatchItem({ row, board }: { row: ScreenerRow; board: WatchBoard }) {
   const query = new URLSearchParams({ instrument: id });
   const event = board.latestEvents[id];
   const conditions = board.conditions.filter(rule => rule.instrumentId === id);
+  const AssetIcon = row.assetClass === 'crypto' ? Coins : ChartCandlestick;
   return <article className="research-panel watch-card" aria-label={row.symbol}>
     <header className="research-row-title">
-      <h2><Link className="text-link" to={stockPath(id)}>{row.symbol}</Link> <span>{row.name}</span></h2>
+      <span className="watch-asset" data-kind={row.assetClass}><AssetIcon size={18} aria-hidden="true" /></span>
+      <h2><Link className="text-link" to={stockPath(id)}>{row.symbol}</Link>
+        <span>{row.name === row.symbol ? (row.assetClass === 'crypto' ? '加密货币' : '美股') : row.name}</span>
+      </h2>
       {row.source === 'demo' && <FixtureBadge />}
       {row.status !== 'fresh' && <span className="research-tag" data-state={row.status}>
         {row.status === 'stale' ? '行情已过期' : '暂无归档日线'}</span>}
@@ -75,7 +81,7 @@ function WatchItem({ row, board }: { row: ScreenerRow; board: WatchBoard }) {
     </div>
     <footer>
       <div className="research-row-title"><h3>触发条件 · {conditions.length}</h3>
-        <Link className="text-link" to={`/alerts?${query}`}>设置提醒</Link>
+        <Link className="text-link" to={`/alerts?${query}`}><BellPlus size={14} aria-hidden="true" />设置提醒</Link>
       </div>
       {conditions.length > 0 && <ul className="research-list">{conditions.map(rule => <li className="research-list-item" key={rule.id}>
         {rule.conditionLabel} {rule.lastStatus === 'matched' && <span className="research-tag">已满足</span>}
@@ -91,11 +97,10 @@ export function WatchlistPage() {
   const [adding, setAdding] = useState(false);
   const text = query.get('q') ?? '';
   const rows = board.rows.filter(row => instrumentMatch(row, text));
-  const counts = rows.flatMap(row => row.return1Pct === null ? [] : [row.return1Pct]);
   return <>
     <PageHeading title="自选看板" description="按关注顺序展示最近一份报告的完整日线、最新归档事件和已启用的提醒。">
       <button type="button" className="secondary-button" aria-expanded={adding} aria-controls="watch-picker"
-        onClick={() => setAdding(!adding)}>{adding ? '收起添加' : '添加关注'}</button>
+        onClick={() => setAdding(!adding)}>{adding ? <><ChevronUp size={16} aria-hidden="true" />收起添加</> : <><Plus size={16} aria-hidden="true" />添加关注</>}</button>
       <RefreshReport initial={!board.reportId} />
     </PageHeading>
     <div className="research-stack">
@@ -111,12 +116,7 @@ export function WatchlistPage() {
             if (value) next.set('q', value); else next.delete('q');
             return next;
           }, { replace: true, preventScrollReset: true })} />
-        <div className="research-meta" aria-live="polite">
-          <span>显示 {rows.length} / {board.rows.length}</span>
-          <span className="research-delta" data-direction="up">{counts.filter(x => x > 0).length} 涨</span>
-          <span className="research-delta" data-direction="down">{counts.filter(x => x < 0).length} 跌</span>
-          {rows.length > counts.length && <span>{rows.length - counts.length} 缺数据</span>}
-        </div>
+        <Breadth rows={rows} total={board.rows.length} />
         {board.reportId && board.reportCreatedAt && <Link className="text-link" to={reportPath(board.reportId)}>
           报告 <UtcTime value={board.reportCreatedAt} /></Link>}
       </div>

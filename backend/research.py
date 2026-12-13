@@ -8,6 +8,7 @@ from itertools import chain, islice
 from os import getenv
 from pathlib import Path
 from threading import Lock
+from time import perf_counter
 from uuid import uuid4
 
 from exchange_calendars import get_calendar
@@ -24,6 +25,7 @@ from .notifications import (
 )
 from .polymarket import PREDICTION_VENDORS, PredictionDetail, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
+from .research_alerts import AlertQuote, active_alerts, alert_quotes, evaluate_earnings_alerts
 from .research_analysis import (
     BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, ROLLING_PROBABILITY_SAMPLE_INTERVAL, ROLLING_PROBABILITY_WINDOW,
     assets_for, collect_news, compare, current_mark_status, event_evidence_version, event_evidence_versions, event_groups,
@@ -32,6 +34,7 @@ from .research_analysis import (
 )
 from .research_cpi import CpiReplay
 from .research_cpi_local import configured_provider
+from .research_earnings_archive import EarningsArchive, EarningsCalendar
 from .research_macro_sync import CpiSync, ExpectationProvider
 from .research_market_inputs import btc_window_evidence, complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction, pending_prediction_status
@@ -42,6 +45,7 @@ from .research_models import (
     StoredRun, ToolFinding, WorkspacePlan, WorkspaceResult,
 )
 from .research_numbers import market_numeric_claims
+from .research_quality_capture import quality_sample
 from .research_query import InvalidWorkspaceDateRange, correlation_findings, plan_workspace, research_tools, sec_findings
 from .research_sources import ResearchSources, SourceBatch, _FRED_TIMEZONE
 from .research_store import ProbabilityObservation, ProbabilityWindow, ResearchConflict, ResearchStore, calendar_revision
@@ -142,6 +146,10 @@ class ResearchEngine:
         self.cpi_sync = CpiSync(store, lambda: self.sources, lambda: self.now(),
                                 offline=offline, provider=expectation_provider)
         self.cpi_replay = CpiReplay(store, self.cpi_sync, lambda: self.now())
+        self.earnings = EarningsArchive(
+            store, lambda provider: self.credentials.get(provider).key, self._earnings_instruments,
+            lambda: self.now(), demo=demo_data_enabled(),
+        )
         self.local_model, self.model_config_error = LocalResearchModel.from_env(api_key=self.credentials.get("local_model").key)
         self.notification_channels = research_notifiers_from_env()
         self.report_base_url = research_report_base_url()
@@ -177,6 +185,17 @@ class ResearchEngine:
 
     def _watched_assets(self) -> list[str]:
         return list(dict.fromkeys((*self.assets, *self.store.watched_instruments())))
+
+    def _earnings_instruments(self) -> list[Instrument]:
+        assets = dict.fromkeys((*self._watched_assets(), *(item.instrumentId for item in self.store.positions()),
+                                *(rule.instrumentId for rule in active_alerts(self.store) if rule.kind == "earnings")))
+        return [item for asset in assets if (item := self.instruments.get(asset)) is not None and item.assetClass == "equity"]
+
+    def refresh_earnings_calendar(self) -> EarningsCalendar:
+        self.earnings.refresh()
+        calendar = self.earnings.calendar()
+        evaluate_earnings_alerts(self.store, calendar, self.now())
+        return calendar
 
     def settings(self) -> SourceSettings:
         equity = vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
@@ -261,6 +280,8 @@ class ResearchEngine:
             tasks.append(asyncio.create_task(self._loop(markets)))
             if not self.cpi_sync.offline:
                 tasks.append(asyncio.create_task(self._cpi_loop()))
+            if not self.earnings.demo:
+                tasks.append(asyncio.create_task(self._earnings_loop()))
         if self.notification_channels:
             tasks.append(asyncio.create_task(self._notification_loop()))
         try:
@@ -277,6 +298,19 @@ class ResearchEngine:
             except Exception:
                 LOGGER.warning("CPI archive synchronization failed")
             await asyncio.sleep(30)
+
+    async def _earnings_loop(self) -> None:
+        while True:
+            refresh = asyncio.create_task(run_in_threadpool(self.refresh_earnings_calendar))
+            try:
+                await asyncio.shield(refresh)
+            except asyncio.CancelledError:
+                # Cancelling the await cannot stop a running worker. Finish its SQLite writes before closing the store.
+                await asyncio.gather(refresh, return_exceptions=True)
+                raise
+            except Exception:
+                LOGGER.warning("Earnings calendar refresh failed")
+            await asyncio.sleep(15 * 60)
 
     async def _loop(self, markets: PredictionMarkets):
         first = True
@@ -328,14 +362,29 @@ class ResearchEngine:
             draft = MonitorDraft(name=name, trigger=trigger, period=period)
             self.store.seed_monitor(Monitor(**draft.model_dump(), id=f"sys-{period}", revision=1, nextRunAt=next_run(draft, self.now())))
 
-    def _snapshot(self, asset: str, vendor: str | None = None) -> Overview | None:
+    def _snapshot(
+        self, asset: str, vendor: str | None = None, *, quality: list[dict] | None = None,
+    ) -> Overview | None:
+        started = perf_counter()
+        reason = None
         try:
             if vendor is not None:
                 return self.overview_from(asset, vendor) if self.overview_from else None
-            return self.overview(asset)
-        except (OSError, UpstreamUnavailable, ValueError):
+            snapshot = self.overview(asset)
+        except (OSError, UpstreamUnavailable, ValueError) as exc:
             LOGGER.warning("Research instrument unavailable")
-            return None
+            snapshot = None
+            reason = ("timeout" if isinstance(exc, TimeoutError) else
+                      "upstream_unavailable" if isinstance(exc, UpstreamUnavailable) else
+                      "io_error" if isinstance(exc, OSError) else "invalid_value")
+        if quality is not None:
+            elapsed = (perf_counter() - started) * 1000
+            meta = snapshot.marketMeta if snapshot else SourceMeta(
+                source="instrument", status="unavailable", fetchedAt=None, through=None)
+            quality.append(quality_sample(meta, "snapshot", target=asset, elapsed_ms=elapsed, reason=reason))
+            if snapshot:
+                quality.append(quality_sample(snapshot.newsMeta, "news", target=asset))
+        return snapshot
 
     def follow_instrument(self, instrument_id: str) -> SourceMeta | None:
         snapshot = self._snapshot(instrument_id)
@@ -344,13 +393,12 @@ class ResearchEngine:
         self.store.follow_instrument(instrument_id)
         return snapshot.marketMeta
 
-    def _collect_snapshots(self, target: list[str]) -> dict[str, Overview]:
+    def _collect_snapshots(self, target: list[str], quality: list[dict]) -> dict[str, Overview]:
         snapshots = {}
-        for asset in dict.fromkeys(target):
-            if asset in self.instruments and (snapshot := self._snapshot(asset)) is not None:
+        for asset in target:
+            if asset in self.instruments and (snapshot := self._snapshot(asset, quality=quality)) is not None:
                 snapshots[asset] = snapshot
         return snapshots
-
 
     async def _synthesize(
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
@@ -441,12 +489,18 @@ class ResearchEngine:
         outcome = monitor.probabilityOutcome if monitor else "Yes"
         detail = None
         quote_failed = False
+        quality = []
+        quote_ms = None
+        quote_error = None
         if condition and (deadline is None or self.now() < deadline):
+            started = perf_counter()
             try:
                 async with asyncio.timeout(12):
                     detail = await markets.probability_detail(condition, outcome)
-            except (UpstreamUnavailable, TimeoutError):
+            except (UpstreamUnavailable, TimeoutError) as exc:
                 quote_failed = True
+                quote_error = "timeout" if isinstance(exc, TimeoutError) else "upstream_unavailable"
+            quote_ms = (perf_counter() - started) * 1000
         now = self.now()
         probability = None
         closed = deadline is not None and deadline <= now
@@ -463,6 +517,11 @@ class ResearchEngine:
                 association = PolymarketAssociation(instruments=monitor.instruments, reason=tracking.associationReason,
                                                     status="confirmed") if tracking.associationReason else None
             probability = probability_mark(detail, outcome, now, association=association)
+        if quote_failed and probability is None:
+            failed_meta = SourceMeta(source=detail.source if detail else markets.source.name, status="unavailable",
+                                     fetchedAt=None, through=None)
+            quality.append(quality_sample(failed_meta, "prediction", elapsed_ms=quote_ms,
+                                          reason=quote_error or "upstream_unavailable"))
         scheduled_probability = scheduled and monitor is not None and monitor.trigger == "probability"
         if scheduled_probability or tracking is not None:
             if closed:
@@ -486,21 +545,38 @@ class ResearchEngine:
         theses = await run_in_threadpool(self.store.theses)
         pending = await run_in_threadpool(self.store.pending)
         watched = await run_in_threadpool(self._watched_assets)
-        target = [*(monitor.instruments if monitor else []), *watched,
-                  *(item.instrumentId for item in positions), *(asset for thesis in theses for asset in thesis.instruments),
-                  *(asset for item in pending for asset in (item.instrumentId, item.benchmarkId) if asset)]
+        alerts = await run_in_threadpool(active_alerts, self.store)
+        target = list(dict.fromkeys([
+            *(monitor.instruments if monitor else []), *watched,
+            *(rule.instrumentId for rule in alerts if rule.kind in ("price", "volume")),
+            *(item.instrumentId for item in positions), *(asset for thesis in theses for asset in thesis.instruments),
+            *(asset for item in pending for asset in (item.instrumentId, item.benchmarkId) if asset),
+        ]))
         snapshots, fresh_sources = await asyncio.gather(
-            run_in_threadpool(self._collect_snapshots, target), run_in_threadpool(self.sources.collect, self.now()),
+            run_in_threadpool(self._collect_snapshots, target, quality), run_in_threadpool(self.sources.collect, self.now()),
         )
         old_batch = await run_in_threadpool(self.store.source_batch, prior.id) if prior else SourceBatch()
         now = self.now()
+        failed_feeds = {meta.source for meta in fresh_sources.statuses if meta.status == "unavailable"}
         batch = _with_fallback(fresh_sources, old_batch, now)
+        quality.extend(quality_sample(meta, "feed", reason="upstream_unavailable" if meta.source in failed_feeds
+                                      and meta.status == "stale" else None) for meta in batch.statuses)
         extras = await derivatives(now) if self.use_derivatives else ([], [])
         official = detail._official_source if tracking is None and detail is not None and probability else None
         arb = await complete_set_signal(official, detail, self.now) if official is not None else None
-        return await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
-                                   probability, quote_previous, observation, extras, arb,
-                                   watched=watched, tracking_alert=tracking is not None and reason is None)
+        quotes = await alert_quotes(alerts, markets, self.now, probability[0] if probability else None)
+        report = await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
+                                     probability, quote_previous, observation, extras, arb, quotes,
+                                     target=target, tracking_alert=tracking is not None and reason is None,
+                                     quality=quality, quote_ms=quote_ms)
+        if report and any(rule.kind == "earnings" for rule in alerts):
+            try:
+                calendar = await run_in_threadpool(self.earnings.calendar)
+                await run_in_threadpool(evaluate_earnings_alerts, self.store, calendar, self.now())
+            except Exception:
+                # The report has already committed. The next report or refresh will retry the calendar check.
+                LOGGER.warning("Earnings alert check failed after report %s was archived", report.id)
+        return report
 
     async def _publish(
         self, run: StoredRun, monitor: Monitor | None, scheduled: bool, prior: ResearchReport | None,
@@ -508,7 +584,8 @@ class ResearchEngine:
         probability: tuple[MarketMark, EvidenceItem] | None, quote_previous: MarketMark | None,
         observation: ProbabilityObservation | None,
         extras: tuple[list[MarketMark], list[EvidenceItem]], arb: tuple[Signal, EvidenceItem] | None,
-        *, watched: list[str], tracking_alert: bool,
+        quotes: list[AlertQuote],
+        *, target: list[str], tracking_alert: bool, quality: list[dict], quote_ms: float | None,
     ) -> ResearchReport | None:
         period = run.period
         now = self.now()
@@ -737,12 +814,25 @@ class ResearchEngine:
             archived_quote = marks[-1]
             sources.append(SourceMeta(source=archived_quote.source, fetchedAt=archived_quote.asOf,
                                       through=archived_quote.asOf, status=archived_quote.status, venue="Polymarket"))
+            quality.append(quality_sample(sources[-1], "prediction", elapsed_ms=quote_ms))
+        for result in quotes:
+            meta = result.meta
+            if result.quote:
+                mark, item = result.quote
+                mark.status = current_mark_status(mark, created_at) or mark.status
+                marks.append(mark)
+                evidence.append(item)
+                meta = meta.model_copy(update={"status": mark.status})
+                sources.append(meta)
+            quality.append(quality_sample(meta, "prediction", target=result.target,
+                                          elapsed_ms=result.elapsed_ms, reason=result.reason))
         if self.use_derivatives:
             sources.extend(SourceMeta(source="binance-futures", fetchedAt=now, through=mark.asOf if mark else None,
                                       status=mark.status if mark else "unavailable", venue=symbol)
                            for symbol in ("BTCUSDT", "ETHUSDT")
                            for mark in [next((item for item in extras[0] if item.id == f"{symbol}:mark"), None)])
-        for asset in watched:
+            quality.extend(quality_sample(meta, "derivative", target=meta.venue) for meta in sources[-2:])
+        for asset in target:
             if asset in self.instruments and asset not in snapshots:
                 sources.append(SourceMeta(source="instrument", fetchedAt=None, through=None, status="unavailable", venue=asset))
         report = ResearchReport(
@@ -769,7 +859,7 @@ class ResearchEngine:
                 notifications.extend((signal.id, channel, name, body) for channel, name in channels)
         await run_in_threadpool(self.store.finish, run, finished_at, report=report, snapshots=snapshots, batch=batch,
                                 events=events, event_analyses=new_analyses, evaluations=evaluations,
-                                observation=observation, notifications=notifications)
+                                observation=observation, notifications=notifications, quality=quality)
         return report
 
     def _evaluate(self, pending: list[Prediction], snapshots: dict[str, Overview], now: datetime) -> list[PredictionEvaluation]:

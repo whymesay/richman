@@ -1,12 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { Check, ChevronDown, CornerDownLeft, X } from 'lucide-react';
 import { SearchField, SearchIcon } from '../shared/search-field';
 import { Notice } from '../shared/surfaces';
 import type { Instrument } from './contract';
-
-function compactPair(value: string) {
-  return value.replace(/[\s/_-]/g, '');
-}
+import { instrumentMatch } from './instrumentSearch';
 
 export function InstrumentPicker({ instruments, selected, onSelect }: {
   instruments: Instrument[];
@@ -20,13 +18,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
   const results = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string>();
-  const term = query.trim().toLowerCase();
-  const pairTerm = compactPair(term);
-  const matches = instruments.filter(({ symbol, name, assetClass }) => {
-    const code = symbol.toLowerCase();
-    return code.includes(term) || name.toLowerCase().includes(term)
-      || (assetClass === 'crypto' && pairTerm.length > 0 && compactPair(code).includes(pairTerm));
-  });
+  const matches = instruments.filter((instrument) => instrumentMatch(instrument, query));
   const groups = [
     { label: '美股', items: matches.filter(({ assetClass }) => assetClass !== 'crypto') },
     { label: '加密货币', items: matches.filter(({ assetClass }) => assetClass === 'crypto') },
@@ -72,10 +64,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
         : activeIndex < 0 ? options.length - 1 : Math.max(activeIndex - 1, 0);
       setActiveId(options[next].id);
     } else if (event.key === 'Enter') {
-      const exact = options.length === 1 ? options : options.filter(({ symbol, assetClass }) => {
-        const code = symbol.toLowerCase();
-        return code === term || (assetClass === 'crypto' && compactPair(code) === pairTerm);
-      });
+      const exact = options.length === 1 ? options : options.filter((item) => instrumentMatch(item, query) === 'exact');
       const option = active ?? (exact.length === 1 ? exact[0] : undefined);
       if (option) {
         event.preventDefault();
@@ -90,7 +79,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
         <SearchIcon />
         <span className="stock-picker-label">选择标的</span>
         {selected && <strong>{selected.symbol}</strong>}
-        <span className="stock-picker-chevron" aria-hidden="true" />
+        <ChevronDown size={15} aria-hidden="true" />
       </button>
       <dialog ref={dialog} id={id} className="ui-dialog stock-picker-dialog" data-placement="top" aria-labelledby={`${id}-title`}
         onCancel={(event) => { event.preventDefault(); closePicker(); }}
@@ -103,7 +92,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
         <div className="ui-dialog-head">
           <h2 id={`${id}-title`}>选择标的</h2>
           <button className="secondary-button stock-picker-close" type="button" aria-label="关闭" onClick={closePicker}>
-            <span aria-hidden="true">×</span>
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
         <div className="ui-dialog-body stock-picker-body">
@@ -124,12 +113,12 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
                 {items.map((instrument) => (
                   <div key={instrument.id} id={`${id}-option-${instrument.id}`} className="stock-picker-option" role="option"
                     aria-selected={instrument.id === active?.id} onClick={() => select(instrument)}>
-                    <span className="stock-avatar" data-asset={instrument.assetClass === 'crypto' ? 'crypto' : 'equity'} aria-hidden="true">{instrument.symbol.slice(0, 1)}</span>
                     <span className="stock-picker-identity">
                       <strong>{instrument.symbol}</strong>
                       {instrument.name !== instrument.symbol && <span className="stock-picker-name">{instrument.name}</span>}
                     </span>
-                    {instrument.id === selected?.id && <span className="stock-picker-current">当前标的</span>}
+                    {instrument.id === selected?.id && <span className="stock-picker-current"><Check size={15} aria-hidden="true" />当前标的</span>}
+                    <CornerDownLeft className="stock-picker-enter" size={15} aria-hidden="true" />
                   </div>
                 ))}
               </div>

@@ -1,0 +1,41 @@
+import { expect, test } from '@playwright/test';
+import { correlationPath } from '../src/research/researchActions';
+
+test('prefills an editable pair and only archives the submitted research question', async ({ page }) => {
+  const submissions: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/v1/research/workspace')) {
+      submissions.push(request.postDataJSON().question);
+    }
+  });
+  await page.goto(correlationPath('XNAS:QQQ', 'CRYPTO:BTC-USD'));
+  const main = page.getByRole('main');
+  const question = main.getByRole('textbox', { name: '研究问题' });
+  await expect(question).toHaveValue('QQQ 和 BTC/USD 最近 30 天的日收益相关性如何？');
+  await expect(main.getByText(/按提交时可用的日线计算/)).toBeVisible();
+  expect(submissions).toEqual([]);
+
+  const edited = 'QQQ 和 BTC/USD 最近 15 天的日收益相关性如何？';
+  await question.fill(edited);
+  await question.press('Control+Enter');
+  await expect(page).toHaveURL(/\/workspace\/[a-f0-9]+$/);
+  await expect(main.getByText('XNAS:QQQ、CRYPTO:BTC-USD', { exact: true })).toBeVisible();
+  await expect(main.getByText('15 个自然日', { exact: true })).toBeVisible();
+  await expect(main.getByRole('link', { name: /证据.*日收益相关性/ }).first()).toBeVisible();
+  await page.reload();
+  await expect(main.getByText(edited, { exact: true })).toBeVisible();
+  await expect(question).toHaveValue('');
+  expect(submissions).toEqual([edited]);
+});
+
+test('keeps the quote currency distinct and ignores incomplete or duplicate selections', async ({ page }) => {
+  const question = page.getByRole('textbox', { name: '研究问题' });
+  await page.goto(correlationPath('CRYPTO:ETH-USDT', 'CRYPTO:ETH-USD'));
+  await expect(question).toHaveValue('ETH/USDT 和 ETH/USD 最近 30 天的日收益相关性如何？');
+  await page.getByRole('button', { name: '开始研究' }).click();
+  await expect(page.getByText('CRYPTO:ETH-USD、CRYPTO:ETH-USDT', { exact: true })).toBeVisible();
+  await page.goto(correlationPath('XNAS:QQQ', 'XNAS:QQQ'));
+  await expect(question).toHaveValue('');
+  await page.goto('/workspace?left=XNAS%3AQQQ');
+  await expect(question).toHaveValue('');
+});

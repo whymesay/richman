@@ -2,6 +2,7 @@ import json
 from collections import deque
 from collections.abc import Callable
 from time import monotonic
+from urllib.parse import urlsplit
 
 from massive import RESTClient
 from massive.rest.models.indicators import IndicatorValue
@@ -61,6 +62,9 @@ class _RequestPool(PoolManager):
         self._paused_until = float("-inf")
 
     def request(self, method: str, url: str, **kwargs):
+        target = urlsplit(url)
+        if (target.scheme, target.netloc) != ("https", "api.massive.com"):
+            raise MassiveUnavailable
         now = self._ticks()
         while self._started and now - self._started[0] >= REQUEST_WINDOW:
             self._started.popleft()

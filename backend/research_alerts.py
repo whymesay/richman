@@ -1,0 +1,281 @@
+"""Local alert rules. Research observations and their alerts commit together."""
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from sqlite3 import Connection
+from time import perf_counter
+from typing import TYPE_CHECKING, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field, FiniteFloat, StrictBool
+
+from .market import NEW_YORK
+from .models import Overview, SourceMeta, UtcDatetime
+from .polymarket import PredictionMarkets
+from .polymarket_source import UpstreamUnavailable
+from .research_analysis import MACRO_NAMES, QUOTE_MAX_AGE, probability_mark
+from .research_earnings_archive import EarningsCalendar
+from .research_models import ConditionId, EvidenceItem, Input, InstrumentId, MarketMark, ResearchReport, Text
+
+if TYPE_CHECKING:
+    from .research_store import ResearchStore
+
+
+ALERT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS research_alert (
+    id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, kind TEXT NOT NULL, matched INTEGER NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS research_alert_hit (
+    sequence INTEGER PRIMARY KEY, rule_id TEXT NOT NULL, observation_id TEXT NOT NULL, data TEXT NOT NULL,
+    UNIQUE(rule_id, observation_id)
+);
+"""
+
+AlertKind = Literal["price", "volume", "earnings", "macro", "probability"]
+AlertStatus = Literal["pending", "waiting", "matched", "unavailable", "stale"]
+
+
+class AlertDraft(Input):
+    name: Text
+    kind: AlertKind
+    instrumentId: InstrumentId | None = None
+    seriesId: str | None = None
+    conditionId: ConditionId | None = None
+    outcome: Text | None = None
+    comparison: Literal["gte", "lte"] | None = None
+    threshold: FiniteFloat | None = Field(default=None, strict=True, description="Probability thresholds are fractions from 0 to 1.")
+    daysBefore: int | None = Field(default=None, strict=True, ge=0, le=30)
+
+
+class AlertSwitch(Input):
+    enabled: StrictBool
+
+
+class AlertRule(AlertDraft):
+    id: str
+    enabled: bool = True
+    conditionLabel: str
+    createdAt: UtcDatetime
+    lastCheckedAt: UtcDatetime | None = None
+    lastTriggeredAt: UtcDatetime | None = None
+    lastStatus: AlertStatus = "pending"
+    lastSource: str | None = None
+    lastObservation: str | None = None
+
+
+class AlertHit(BaseModel):
+    id: str
+    ruleId: str
+    name: str
+    kind: AlertKind
+    conditionLabel: str
+    triggeredAt: UtcDatetime
+    source: str
+    observation: str
+    reportId: str | None
+    evidenceId: str | None
+    instrumentId: str | None
+    earningsDate: date | None
+
+
+class AlertCenter(BaseModel):
+    rules: list[AlertRule]
+    history: list[AlertHit]
+    nextCursor: str | None
+    automatic: bool
+    macroSeries: dict[str, str]
+
+
+def alerts(store: "ResearchStore", automatic: bool, cursor: int | None) -> AlertCenter:
+    with store.connect() as db:
+        db.execute("BEGIN")
+        rules = [AlertRule.model_validate_json(data) for data, in db.execute("SELECT data FROM research_alert ORDER BY rowid DESC")]
+        rows = db.execute("""
+            SELECT sequence, data FROM research_alert_hit WHERE sequence < ? ORDER BY sequence DESC LIMIT 31
+        """, (cursor or 2**63 - 1,)).fetchall()
+    return AlertCenter(rules=rules, history=[AlertHit.model_validate_json(data) for _, data in rows[:30]],
+                       nextCursor=str(rows[29][0]) if len(rows) > 30 else None, automatic=automatic, macroSeries=MACRO_NAMES)
+
+
+def active_alerts(store: "ResearchStore") -> list[AlertRule]:
+    with store.connect() as db:
+        return [AlertRule.model_validate_json(data) for data, in db.execute("SELECT data FROM research_alert WHERE enabled = 1")]
+
+
+def save_alert(store: "ResearchStore", draft: AlertDraft, label: str, now: datetime) -> AlertRule:
+    rule = AlertRule(**draft.model_dump(), id=uuid4().hex, conditionLabel=label, createdAt=now)
+    with store.connect() as db:
+        db.execute("INSERT INTO research_alert VALUES (?, 1, ?, 0, ?)", (rule.id, rule.kind, rule.model_dump_json()))
+    return rule
+
+
+def switch_alert(store: "ResearchStore", rule_id: str, enabled: bool) -> AlertRule | None:
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT data FROM research_alert WHERE id = ?", (rule_id,)).fetchone()
+        if row is None:
+            return None
+        rule = AlertRule.model_validate_json(row[0])
+        rule.enabled = enabled
+        db.execute("UPDATE research_alert SET enabled = ?, data = ? WHERE id = ?", (enabled, rule.model_dump_json(), rule_id))
+        return rule
+
+
+def remove_alert(store: "ResearchStore", rule_id: str) -> bool:
+    with store.connect() as db:
+        return db.execute("DELETE FROM research_alert WHERE id = ?", (rule_id,)).rowcount == 1
+
+
+def _record(
+    db: Connection, rule: AlertRule, now: datetime, status: AlertStatus, *, source: str | None = None,
+    observation: str | None = None, mark: MarketMark | None = None, report_id: str | None = None,
+    earnings_date: date | None = None,
+) -> None:
+    # Missing or stale data cannot re-arm a threshold that has already fired.
+    if rule.createdAt > now or (rule.lastCheckedAt is not None and rule.lastCheckedAt > now):
+        return
+    rule.lastCheckedAt = now
+    rule.lastStatus = status
+    rule.lastSource = source
+    rule.lastObservation = observation
+    if status == "matched" and source and observation:
+        hit = AlertHit(id=uuid4().hex, ruleId=rule.id, name=rule.name, kind=rule.kind, conditionLabel=rule.conditionLabel,
+                       triggeredAt=now, source=source, observation=observation, reportId=report_id,
+                       evidenceId=mark.evidenceId if mark else None, instrumentId=rule.instrumentId, earningsDate=earnings_date)
+        # Thresholds fire on entry. An upcoming release fires once per confirmed local date across providers.
+        inserted = db.execute("""
+            INSERT OR IGNORE INTO research_alert_hit(rule_id, observation_id, data)
+            SELECT id, ?, ? FROM research_alert WHERE id = ? AND (matched = 0 OR kind = 'earnings')
+        """, (earnings_date.isoformat() if earnings_date else report_id, hit.model_dump_json(), rule.id))
+        if inserted.rowcount:
+            rule.lastTriggeredAt = now
+    matched = status == "matched" if status in ("waiting", "matched") else None
+    db.execute("UPDATE research_alert SET data = ?, matched = coalesce(?, matched) WHERE id = ?",
+               (rule.model_dump_json(), matched, rule.id))
+
+
+def evaluate_alerts(
+    db: Connection, report: ResearchReport, snapshots: dict[str, Overview], *, checked_at: datetime | None = None,
+) -> None:
+    rows = db.execute("SELECT data FROM research_alert WHERE enabled = 1 AND kind != 'earnings'").fetchall()
+    if not rows:
+        return
+    marks = {item.id: item for item in report.marks}
+    evidence = {item.id: item for item in report.evidence}
+    now = checked_at or report.createdAt
+    for data, in rows:
+        rule = AlertRule.model_validate_json(data)
+        key = rule.instrumentId or rule.seriesId or f"{rule.conditionId}:{rule.outcome}"
+        mark = marks.get(key)
+        if mark is None or mark.status != "fresh":
+            _record(db, rule, now, "stale" if mark and mark.status == "stale" else "unavailable",
+                    source=mark.source if mark else None)
+            continue
+        item = evidence.get(mark.evidenceId)
+        if (item is None or (item.observedAt and item.observedAt > now) or (mark.date and mark.date > now.date())
+                or (mark.asOf and mark.asOf > now)):
+            _record(db, rule, now, "unavailable", source=mark.source)
+            continue
+        value = mark.value
+        unit = mark.unit
+        if rule.kind == "probability":
+            market = item.polymarket
+            if (mark.quality != "midpoint" or mark.asOf is None or not market or market.conditionId != rule.conditionId
+                    or (market.marketEndUtc and market.marketEndUtc <= now)):
+                _record(db, rule, now, "unavailable", source=mark.source)
+                continue
+            if now - mark.asOf > QUOTE_MAX_AGE:
+                _record(db, rule, now, "stale", source=mark.source)
+                continue
+            value /= 100
+        elif rule.kind == "volume":
+            snapshot = snapshots.get(key)
+            last = snapshot.indicators[-1] if snapshot and snapshot.indicators else None
+            if not last or last.sessionDate != mark.date or last.relativeVolume20 is None:
+                _record(db, rule, now, "unavailable", source=mark.source)
+                continue
+            value, unit = last.relativeVolume20, "倍"
+        met = value >= rule.threshold if rule.comparison == "gte" else value <= rule.threshold
+        stamp = mark.date.isoformat() if mark.date else f"{mark.asOf:%Y-%m-%d %H:%M UTC}" if mark.asOf else ""
+        amount = mark.value if rule.kind == "probability" else value
+        _record(db, rule, now, "matched" if met else "waiting", source=mark.source,
+                observation=f"{stamp} · {amount:,.10g} {unit}", mark=mark, report_id=report.id)
+
+
+def evaluate_earnings_alerts(store: "ResearchStore", calendar: EarningsCalendar, now: datetime) -> None:
+    today = now.astimezone(NEW_YORK).date()
+    checks = {check.source: check for check in calendar.sources}
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("SELECT data FROM research_alert WHERE enabled = 1 AND kind = 'earnings'").fetchall()
+        for data, in rows:
+            rule = AlertRule.model_validate_json(data)
+            dates = [row for row in calendar.rows if row.instrumentId == rule.instrumentId and row.confirmed
+                     and row.date >= today and row.actualAvailableAt is None and row.actualRevenue is None
+                     and (row.vendorUpdatedAt is None or row.vendorUpdatedAt <= now)]
+            if not dates:
+                _record(db, rule, now, "unavailable")
+                continue
+            current = [row for row in dates if row.source == "demo" or (
+                (check := checks.get(row.source)) and check.status == "ok" and check.checkedAt
+                and now - timedelta(days=1) <= check.checkedAt <= now
+            )]
+            if not current:
+                _record(db, rule, now, "stale", source=dates[0].source)
+                continue
+            row = min(current, key=lambda item: item.date)
+            days = (row.date - today).days
+            _record(db, rule, now, "matched" if days <= rule.daysBefore else "waiting", source=row.source,
+                    observation=f"美东 {row.date} · {'今天' if days == 0 else f'还有 {days} 天'}", earnings_date=row.date)
+
+
+@dataclass(frozen=True)
+class AlertQuote:
+    meta: SourceMeta
+    elapsed_ms: float
+    target: str | None
+    quote: tuple[MarketMark, EvidenceItem] | None = None
+    reason: str | None = None
+
+
+async def alert_quotes(
+    rules: list[AlertRule], markets: PredictionMarkets, clock: Callable[[], datetime], existing: MarketMark | None,
+) -> list[AlertQuote]:
+    targets = dict.fromkeys((rule.conditionId, rule.outcome) for rule in rules if rule.kind == "probability"
+                            and (not existing or existing.id != f"{rule.conditionId}:{rule.outcome}"))
+    limit = asyncio.Semaphore(4)
+
+    async def observe(condition: str, outcome: str) -> AlertQuote:
+        detail = None
+        reason = None
+        async with limit:
+            started = perf_counter()
+            try:
+                async with asyncio.timeout(8):
+                    detail = await markets.probability_detail(condition, outcome)
+            except (TimeoutError, UpstreamUnavailable) as exc:
+                reason = "timeout" if isinstance(exc, TimeoutError) else "upstream_unavailable"
+            elapsed = (perf_counter() - started) * 1000
+        now = clock()
+        quote = None
+        if detail and detail.tradingStatus == "open" and detail.resolutionStatus != "settled" and (
+            detail.marketEndUtc is None or detail.marketEndUtc > now
+        ):
+            quote = probability_mark(detail, outcome, now)
+            if not quote and any(item.reason == "upstream_unavailable" and item.label.casefold() == outcome.casefold()
+                                 for item in detail.outcomes):
+                reason = "upstream_unavailable"
+        if quote:
+            mark, _ = quote
+            meta = SourceMeta(source=mark.source, fetchedAt=mark.asOf, through=mark.asOf,
+                              status=mark.status, venue="Polymarket")
+        else:
+            meta = SourceMeta(source=detail.source if detail else markets.source.name, through=None,
+                              fetchedAt=None if reason else now, status="unavailable" if reason else "empty",
+                              venue="Polymarket")
+        target = outcome if outcome in ("Yes", "No") else None
+        return AlertQuote(meta, elapsed, target, quote, reason)
+
+    return await asyncio.gather(*(observe(*target) for target in targets))

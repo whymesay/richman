@@ -12,18 +12,21 @@ test('shows a skeleton during slow navigation and then renders the empty result'
   });
   await page.goto('/macro');
   const main = page.getByRole('main');
-  const ambience = main.locator('.page-hero-ambience');
-  await expect(ambience).toBeAttached();
-  expect(await ambience.evaluate((element) => [
-    getComputedStyle(element, '::before').animationName,
-    getComputedStyle(element, '::after').animationName,
-  ])).toEqual(['none', 'none']);
+  const overview = main.getByRole('heading', { name: '宏观经济', exact: true });
+  await expect(overview).toBeVisible();
   try {
     await page.getByRole('navigation', { name: '终端导航' }).getByRole('link', { name: 'Polymarket' }).click();
     await expect(main.getByRole('status')).toHaveText('正在加载预测市场…');
-    await expect(main.getByRole('heading', { name: '宏观经济', exact: true })).toBeHidden();
-    expect(await main.locator('.ui-skeleton').evaluate((element) =>
-      getComputedStyle(element, '::after').animationName)).toBe('none');
+    const dividerIsVisible = await page.locator('.terminal-bar').evaluate((header) => {
+      const { left, width, bottom } = header.getBoundingClientRect();
+      return document.elementFromPoint(left + width / 2, bottom - 1) === header;
+    });
+    expect(dividerIsVisible).toBe(true);
+    await expect(overview).toBeHidden();
+    const skeleton = main.locator('.ui-skeleton');
+    await expect(skeleton).toBeVisible();
+    await expect(skeleton).toHaveAttribute('aria-hidden', 'true');
+    expect(await skeleton.evaluate((element) => element.getAnimations({ subtree: true }).length)).toBe(0);
   } finally {
     release();
   }

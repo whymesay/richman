@@ -119,6 +119,8 @@ _DEFAULT_FRED_SERIES = {
     "UNRATE": ("Unemployment Rate", "Percent"),
     "DGS10": ("10-Year Treasury Constant Maturity Rate", "Percent"),
     "DTWEXBGS": ("Nominal Broad U.S. Dollar Index", "Index Jan 2006=100"),
+    "DGS2": ("2-Year Treasury Constant Maturity Rate", "Percent"),
+    "T10Y2Y": ("10-Year Treasury Constant Maturity Minus 2-Year Treasury Constant Maturity", "Percentage Points"),
 }
 _FRED_SERIES = {
     **_DEFAULT_FRED_SERIES,

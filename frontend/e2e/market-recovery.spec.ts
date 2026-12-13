@@ -78,3 +78,26 @@ test('retains the winner through late payout data and stops after bounded retrie
   await page.clock.fastForward(180_000);
   expect(reads).toBe(5);
 });
+
+test('ignores an older book on reconnect without losing the other token', async ({ page }) => {
+  const sockets: WebSocketRoute[] = [];
+  await page.route(detailUrl, route => route.fulfill({ json: open }));
+  await page.routeWebSocket(socketUrl, socket => { sockets.push(socket); });
+  await page.goto(detailPath);
+  await expect.poll(() => sockets.length).toBe(1);
+  const quote = (second: number, price: number) => ({
+    ...quotes.outcomes[0], bookAt: `2026-12-02T20:00:0${second}Z`, impliedProbability: price, price,
+  });
+  sockets[0].send(JSON.stringify({ type: 'quotes', outcomes: [
+    quote(5, .62), { ...quote(5, .38), assetId: '2', label: 'No' },
+  ] }));
+  await expect(page.getByText('62%', { exact: true })).toBeVisible();
+  await sockets[0].close({ code: 1013 });
+  await expect.poll(() => sockets.length).toBe(2);
+  sockets[1].send(JSON.stringify({ type: 'quotes', outcomes: [quote(2, .43)] }));
+  await expect(page.getByText('实时盘口已连接')).toBeVisible();
+  await expect(page.getByText('62%', { exact: true })).toBeVisible();
+  await expect(page.getByText('38%', { exact: true })).toBeVisible();
+  sockets[1].send(JSON.stringify({ type: 'quotes', outcomes: [quote(6, .66)] }));
+  await expect(page.getByText('66%', { exact: true })).toBeVisible();
+});

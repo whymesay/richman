@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties, FormEvent } from 'react';
+import type { FormEvent } from 'react';
 import { Link, useLoaderData, useNavigate, useSearchParams } from 'react-router';
 import { DateInput } from '../shared/date-field';
 import { FixtureBadge, UtcTime } from '../shared/display';
-import { PageArt, PageHero } from '../shared/page-art';
+import { PageHeading } from '../shared/page-heading';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
@@ -12,12 +12,15 @@ import { readResearch, runCpiStudy, writeResearch } from './api';
 import type { Backtest, CpiStudy, CurrencyAnalysis, EventStudy, ExecutionRule, Metrics, Position, PredictionDraft, PredictionRecord, Settings, SimulationUnavailableReason } from './contract';
 import { CpiStudyFields, cpiRequest } from './CpiStudyFields';
 import { CpiStudyResult } from './CpiStudyResult';
+import { StrategyResult } from './StrategyResult';
 import { getMacroSource, hasMacroProvider, macroSeries } from './macroSources';
 import { citedInstruments, claimPath, predictionPath } from './researchActions';
 import {
-  ArchivedClaim, CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, PageHeading, Panel, UseChosenEvidence,
-  formatNumber, labelSymbol, ratio, sourceLabel, useResearchAction,
+  ArchivedClaim, CalendarList, DataTable, EventList, EvidenceLinks, Feedback, InstrumentOptions, Panel, UseChosenEvidence,
+  formatNumber, labelSymbol, ratio, signed, sourceLabel, useResearchAction,
 } from './ui';
+import { PositionActivity, PositionTradeDialog, ledgerAmount } from './PositionActivity';
+import type { TradeDraft } from './PositionActivity';
 import './personal.css';
 
 const directionLabel = { bullish: '看涨', bearish: '看跌' };
@@ -221,7 +224,10 @@ export function LabPage() {
         <Panel title="记录预测">{predictionForm}</Panel>
       </div>
       <div className="personal-anchor" id="historical-replay" tabIndex={-1} role="region" aria-label="历史回放">
-        <Panel title="历史回放"><form className="research-form" onChange={replay.clearProblem} onSubmit={(event) => {
+        <Panel title="历史回放"><form className="research-form" onChange={() => {
+          replay.clearProblem();
+          if (backtest) setBacktest(null);
+        }} onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
           if (replayMode === 'cpi') {
@@ -255,6 +261,11 @@ export function LabPage() {
               setEventReplay({ study: await readResearch<EventStudy>(`/lab/event-study?${params}`) });
             } else {
               params.set('lookback', String(data.get('lookback')));
+              params.set('feeBpsPerSide', String(data.get('feeBpsPerSide')));
+              const split = String(data.get('splitDate') ?? '');
+              if (split) params.set('splitDate', split);
+              params.set('pointInTimeOnly', String(data.get('pointInTimeOnly') === 'true'));
+              setBacktest(null);
               setBacktest(await readResearch<Backtest>(`/lab/backtest?${params}`));
             }
           });
@@ -284,12 +295,21 @@ export function LabPage() {
             <div className="research-fields">
               <label className="research-field"><span>标的</span><select name="instrument" required><option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
               {replayMode === 'event' && <label className="research-field"><span>事件关键词（可选）</span><input name="q" maxLength={120} /></label>}
-              {replayMode === 'price' && <label className="research-field"><span>连续同向天数</span><input name="lookback" type="number" min={1} max={30} defaultValue={3} required /></label>}
+              {replayMode === 'price' && <label className="research-field"><span>连续同向天数</span><input name="lookback" type="number" min={1} max={30} defaultValue={2} required /></label>}
               {replayMode === 'macro' && <label className="research-field"><span>宏观指标</span><select name="series">
                 {Object.entries(macroSeries).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
               </select></label>}
               <label className="research-field"><span>观察期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label>
+              {replayMode === 'price' && <label className="research-field"><span>回放费用（每边基点）</span>
+                <input name="feeBpsPerSide" type="number" inputMode="decimal" min={0} max={10000} step="any" defaultValue={0} required /></label>}
+              {replayMode === 'price' && <>
+                <label className="research-field"><span>样本内截止日（含当天）</span><DateInput name="splitDate" /></label>
+                <label className="research-field"><span>策略信号范围</span><select name="pointInTimeOnly">
+                  <option value="false">时点归档与回溯</option><option value="true">仅时点归档</option>
+                </select></label>
+              </>}
             </div>
+            {replayMode === 'price' && <p className="research-note">截止日留空时，前 70% 的日线用于样本内回测，其余用于样本外验证。每边 1 基点等于成交金额的 0.01%。</p>}
             {replayMode === 'event' && <fieldset className="research-fieldset">
               <legend>事件可用日期（UTC，可选，含当天）</legend>
               <div className="research-fields">
@@ -345,18 +365,34 @@ export function LabPage() {
             <div className="research-row-title"><h3>{labelSymbol(backtest.instrumentId)} · {sourceLabel[backtest.source] ?? backtest.source}</h3>
               {backtest.source === 'demo' && <FixtureBadge />}
             </div>
+            <p className="research-meta">
+              {backtest.lastSessionDate ? <>日线截至 <time dateTime={backtest.lastSessionDate}>{backtest.lastSessionDate}</time></> : '暂无可用日线'}
+              {' · '}每边费用 {backtest.feeBpsPerSide} 基点
+            </p>
             <p className="research-muted">{backtest.rule}</p>
-            <DataTable caption="按信号归档口径统计" labels={['信号依据', '样本数', '命中率', '平均方向收益']}>
+            <StrategyResult replay={backtest} />
+            <h3>全部信号统计</h3>
+            <p className="research-muted">以下统计按单次信号计算，包含重叠窗口和回溯样本，不受策略信号范围影响。</p>
+            <DataTable caption="按信号归档口径统计" stickyFirst numericColumns={[1, 2, 3, 4, 5, 6]}
+              labels={['信号依据', '样本数', '命中率', '平均方向毛收益', '平均方向净收益', '平均做多净收益', '平均净超额']}>
               {Object.entries({ '时点归档': backtest.pointInTime, '回溯': backtest.retrospective }).map(([label, group]) => (
-                <tr key={label}><th scope="row">{label}</th><td>{group.sampleCount}</td><td>{ratio(group.hitRate)}</td>
-                  <td><ReturnRatio value={group.meanDirectionalReturnRatio} /></td></tr>))}
+                <tr key={label}><th scope="row">{label}</th><td className="table-number">{group.sampleCount}</td><td className="table-number">{ratio(group.hitRate)}</td>
+                  <td className="table-number"><ReturnRatio value={group.meanDirectionalReturnRatio} /></td>
+                  <td className="table-number"><ReturnRatio value={group.meanNetDirectionalReturnRatio} /></td>
+                  <td className="table-number"><ReturnRatio value={group.meanNetLongReturnRatio} /></td>
+                  <td className="table-number">{signed(group.meanExcessReturnRatio === null ? null : group.meanExcessReturnRatio * 100, 'pp')}</td></tr>))}
             </DataTable>
             {backtest.limitations.map((item) => <p className="research-muted" key={item}>{item}</p>)}
             {backtest.samples.length > 0 && <details className="research-details"><summary>最近的样本</summary>
-              <DataTable caption="历史价格回放样本" labels={['信号日期', '信号依据', '入场', '到期', '方向', '标的收益']}>
+              <DataTable caption="历史价格回放样本" stickyFirst numericColumns={[5, 6, 7, 8]}
+                labels={['信号日期', '信号依据', '入场', '到期', '方向', '方向毛收益', '双边费用', '方向净收益', '做多净收益']}>
                 {backtest.samples.slice(-12).reverse().map((sample) => <tr key={sample.signalDate}><th scope="row">{sample.signalDate}</th>
                   <td>{sample.retrospective ? '缺少时点归档' : '时点归档'}</td><td>{sample.entryDate}</td>
-                  <td>{sample.endDate}</td><td>{directionLabel[sample.direction]}</td><td><ReturnRatio value={sample.returnRatio} /></td></tr>)}
+                  <td>{sample.endDate}</td><td>{directionLabel[sample.direction]}</td>
+                  <td className="table-number"><ReturnRatio value={sample.directionalReturnRatio} /></td>
+                  <td className="table-number">{ratio(sample.feeRatio)}</td>
+                  <td className="table-number"><ReturnRatio value={sample.netDirectionalReturnRatio} /></td>
+                  <td className="table-number"><ReturnRatio value={sample.netLongReturnRatio} /></td></tr>)}
               </DataTable></details>}
           </div>}
         </Panel>
@@ -439,7 +475,6 @@ export function PredictionPage() {
   </>;
 }
 
-const allocationColors = ['var(--accent)', '#62c8e1', '#64d8bb', '#f0b77b', '#e398c0', '#7b9cea'];
 const holdingFilters = [
   { id: 'all', label: '全部持仓' }, { id: 'live', label: '实际行情' },
   { id: 'demo', label: '本地样例' }, { id: 'missing', label: '待采集' },
@@ -447,89 +482,62 @@ const holdingFilters = [
 
 function SectorAllocation({ exposures, currency }: { exposures: CurrencyAnalysis['sectorExposures']; currency: string }) {
   const [selected, setSelected] = useState<string | null>(null);
-  const [hovered, setHovered] = useState<string | null>(null);
-  const [focused, setFocused] = useState<string | null>(null);
-  const preview = hovered ?? focused;
   const sectors = Object.entries(exposures).sort(([, left], [, right]) => right.weightRatio - left.weightRatio);
-  let end = 0;
-  const segments = sectors.map(([name, sector], index) => {
-    const start = end;
-    end = index === sectors.length - 1 ? 100 : Math.min(100, start + sector.weightRatio * 100);
-    const color = allocationColors[index % allocationColors.length];
-    return { name, ...sector, color, start, length: end - start };
-  });
-  const active = segments.find(({ name }) => name === selected);
-  if (!segments.length) return <><h3>行业敞口</h3><StatePanel layout="compact" title="暂无可计算的行业敞口" /></>;
-
-  function toggleSector(name: string) {
-    setSelected((current) => current === name ? null : name);
-  }
-
-  function clearPreview() {
-    setHovered(null);
-    setFocused(null);
-  }
+  const active = sectors.find(([name]) => name === selected);
+  if (!sectors.length) return <><h3>行业敞口</h3><StatePanel layout="compact" title="暂无可计算的行业敞口" /></>;
 
   return <>
     <div className="sector-allocation-heading">
-      <h3>行业敞口</h3>
+      <div>
+        <h3>行业敞口</h3>
+        <p className="research-muted" role="status">{active
+          ? <>已选 {active[0]} · {ratio(active[1].weightRatio)}</>
+          : <>{sectors.length} 个已估值行业</>}</p>
+      </div>
       <button className="button-quiet sector-allocation-reset" type="button" aria-pressed={!active}
         aria-label={`${currency} 全部行业`} onClick={() => setSelected(null)}>全部行业</button>
     </div>
-    <div className="sector-allocation" onPointerDown={(event) => { if (event.pointerType !== 'mouse') clearPreview(); }}>
-      <div className="sector-ring" data-selected={!!active} style={{ '--sector-color': active?.color } as CSSProperties}>
-        <svg className="sector-ring-chart" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
-          <circle className="sector-ring-track" cx="64" cy="64" r="51" />
-          <g transform="rotate(-90 64 64)">
-            {segments.map(({ name, color, start, length }) => <circle key={name} className="sector-ring-segment" data-sector={name}
-              data-selected={active?.name === name} data-preview={preview === name} cx="64" cy="64" r="51" pathLength={100} stroke={color}
-              strokeDasharray={`${length} ${100 - length}`} strokeDashoffset={-start} onClick={() => toggleSector(name)}
-              onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(name); }}
-              onPointerLeave={() => setHovered(null)} />)}
-          </g>
-        </svg>
-        <div className="sector-ring-center" role="status" aria-atomic="true">
-          <div className="sector-ring-reading" key={active?.name ?? null}>
-            <strong>{active ? ratio(active.weightRatio) : sectors.length}</strong>
-            <span title={active?.name}>{active?.name ?? '已估值行业'}</span>
-          </div>
-        </div>
-      </div>
-      <ul className="sector-legend" aria-label={`${currency} 行业敞口`}>
-        {segments.map(({ name, marketValue, weightRatio, color }) => <li key={name}>
-          <button type="button" aria-pressed={active?.name === name} data-preview={preview === name} onClick={() => toggleSector(name)}
-            onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(name); }}
-            onPointerLeave={() => setHovered(null)}
-            onFocus={(event) => {
-              if (event.currentTarget.matches(':focus-visible')) {
-                setHovered(null);
-                setFocused(name);
-              }
-            }}
-            onBlur={() => setFocused(null)}
-            style={{ '--sector-color': color } as CSSProperties}>
-            <span className="sector-swatch" aria-hidden="true" />
-            <span className="sector-legend-name">{name}</span>
-            <small className="sector-legend-value">{formatNumber(marketValue)} {currency}</small>
-            <strong>{ratio(weightRatio)}</strong>
-          </button>
-        </li>)}
-      </ul>
-    </div>
+    <ul className="sector-allocation" role="list" aria-label={`${currency} 行业敞口`}>
+      {sectors.map(([name, { marketValue, weightRatio }]) => <li key={name}>
+        <button type="button" aria-pressed={active?.[0] === name}
+          onClick={() => setSelected((current) => current === name ? null : name)}>
+          <span className="sector-name">{name}<small>{formatNumber(marketValue)} {currency}</small></span>
+          <span className="sector-track" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(1, weightRatio)) * 100}%` }} /></span>
+          <strong>{ratio(weightRatio)}</strong>
+        </button>
+      </li>)}
+    </ul>
   </>;
 }
 
 export function PortfolioPage() {
   const { portfolio, instruments, theses } = useLoaderData<typeof loadPortfolio>();
-  const { analysis } = portfolio;
+  const { analysis, revision } = portfolio;
   const [query, setQuery] = useSearchParams();
   const filter = holdingFilters.find(({ id }) => id === query.get('holdings'))?.id ?? 'all';
   const positions = analysis.positions.filter(({ status }) =>
     filter === 'all' || status === filter || (filter === 'live' && (status === 'fresh' || status === 'stale')));
   const liveCount = analysis.positions.length - analysis.demoPositionCount - analysis.missingPositionCount;
   const holdingCounts = { all: analysis.positions.length, live: liveCount, demo: analysis.demoPositionCount, missing: analysis.missingPositionCount };
-  const [selected, setSelected] = useState<Position | null>(null);
-  const [remove, setRemove] = useState<string | null>(null);
+  const valuationGroups = [
+    ...Object.entries(analysis.byCurrency).map(([currency, summary]) => ({ currency, summary, sample: false })),
+    ...Object.entries(analysis.demoByCurrency).map(([currency, summary]) => ({ currency, summary, sample: true })),
+  ].map((group) => {
+    const ranked = analysis.positions.flatMap(({ instrumentId, currency, status, marketValue }) =>
+      currency === group.currency && marketValue !== null && (status === 'demo') === group.sample
+        ? [{ instrumentId, weight: marketValue / group.summary.marketValue }]
+        : []);
+    ranked.sort((left, right) => right.weight - left.weight || left.instrumentId.localeCompare(right.instrumentId));
+    return { ...group, ranked };
+  });
+  const weights = new Map(valuationGroups.flatMap(({ ranked }) => ranked.map(({ instrumentId, weight }) => [instrumentId, weight] as const)));
+  const [selected, setSelected] = useState<(Position & { revision: number }) | null>(null);
+  const [trade, setTrade] = useState<TradeDraft | null>(null);
+  const [tradeMessage, setTradeMessage] = useState('');
+  const [csvRevision, setCsvRevision] = useState<number>();
+  const held = new Set(portfolio.positions.map(({ instrumentId }) => instrumentId));
+  const choices = instruments.filter(({ id }) => selected ? id === selected.instrumentId : !held.has(id));
+  const [remove, setRemove] = useState<{ id: string; revision: number } | null>(null);
   const editor = useRef<HTMLDivElement>(null);
   const removalDialog = useRef<HTMLDialogElement>(null);
   const task = useResearchAction();
@@ -540,6 +548,11 @@ export function PortfolioPage() {
     const dialog = removalDialog.current;
     if (remove && dialog && !dialog.open) dialog.showModal();
   }, [remove]);
+
+  function startTrade(side: TradeDraft['side'], instrumentId = '') {
+    setTradeMessage('');
+    setTrade({ side, instrumentId, revision });
+  }
 
   function selectHoldings(id: typeof filter) {
     if (id === filter) return;
@@ -552,24 +565,35 @@ export function PortfolioPage() {
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (savingPositions) return;
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const position: Position = {
       instrumentId: String(data.get('instrumentId')), quantity: Number(data.get('quantity')),
       entryPrice: data.get('entryPrice') ? Number(data.get('entryPrice')) : null, sector: String(data.get('sector') || '未分类'),
       leverage: Number(data.get('leverage') || 1), thesisId: String(data.get('thesisId') || '') || null,
     };
     void task.execute(async () => {
-      await writeResearch('/portfolio/positions', position, 'PUT');
+      const params = new URLSearchParams({ revision: String(selected?.revision ?? revision), createOnly: String(!selected) });
+      await writeResearch(`/portfolio/positions?${params}`, position, 'PUT');
+      if (!selected) form.reset();
+      setTradeMessage('');
       setSelected(null);
       await task.refresh();
     }, '持仓已保存。最近可用快照会用于估值。');
   }
-  return <><PageHero theme="portfolio" title="个人持仓" description="核对估值覆盖、单日贡献和风险敞口，或手动维护持仓。">
-    <a className="research-primary" href="#position-editor" onClick={() => setSelected(null)}>新增持仓</a>
+  return <><PageHeading title="个人持仓" description="核对估值覆盖、单日贡献和风险敞口，或手动维护持仓。">
+    <button type="button" className="research-primary" disabled={savingPositions} onClick={() => startTrade('buy')}>记录买入</button>
+    <a className="research-ghost-link" href="#position-editor" onClick={() => setSelected(null)}>新增持仓</a>
+    <a className="research-ghost-link" href="#position-activity">操作记录</a>
     <a className="research-ghost-link" href="#position-import">导入 CSV</a>
     <Link className="research-ghost-link" to="/">更新研究行情</Link>
-  </PageHero>
+  </PageHeading>
+    {trade && <PositionTradeDialog draft={trade} portfolio={portfolio} instruments={instruments} onClose={() => setTrade(null)}
+      onSaved={(operation) => {
+        setTradeMessage(`${labelSymbol(operation.instrumentId)} 已记录${operation.kind === 'buy' ? '买入' : '卖出'} ${operation.quantity}。剩余 ${operation.after?.quantity ?? 0}。${operation.realizedPnl === null ? '' : ` 已实现收益 ${ledgerAmount(operation.realizedPnl)} ${operation.currency}。`}`);
+      }} />}
     <div className="research-stack personal-workspace">
+      <Feedback message={tradeMessage} />
       <Panel title="行情覆盖" action={<span className="research-muted">时效核对 <UtcTime value={portfolio.freshnessCheckedAt} /></span>}>
         <dl className="research-metrics portfolio-coverage">
           <div><dt>已登记持仓</dt><dd>{analysis.positions.length}</dd></div>
@@ -587,37 +611,41 @@ export function PortfolioPage() {
         {holdingFilters.map(({ id, label }) => <button key={id} type="button" aria-pressed={id === filter}
           onClick={() => selectHoldings(id)}>{label} <span>{holdingCounts[id]}</span></button>)}
       </div>}>
-        {positions.length ? <div className="portfolio-positions"><DataTable stickyFirst numericColumns={[1, 2, 3, 4]} caption="个人持仓与每日收益贡献"
-          labels={['标的', '数量', '市值', '浮动损益', '单日贡献', '收盘价时点', '当前时效', '操作']}>
+        {positions.length ? <div className="portfolio-positions"><DataTable stickyFirst numericColumns={[1, 2, 3, 4, 5]} caption="个人持仓与每日收益贡献"
+          labels={['标的', '数量 / 单位成本', '市值', '同币种权重', '浮动损益', '单日贡献', '收盘价时点', '当前时效', '操作']}>
           {positions.map((position) => <tr key={position.instrumentId}><th scope="row"><Link className="text-link" to={stockPath(position.instrumentId)}>{labelSymbol(position.instrumentId)}</Link>
             <small className="portfolio-position-sector">{position.sector}</small></th>
-            <td className="table-number">{position.quantity}</td><td className="table-number">{formatNumber(position.marketValue)} {position.currency}</td>
+            <td className="table-number">{position.quantity}<br /><span className="research-muted">{ledgerAmount(position.entryPrice)}</span></td><td className="table-number">{formatNumber(position.marketValue)} {position.currency}</td>
+            <td className="table-number">{ratio(weights.get(position.instrumentId))}</td>
             <td className="table-number">{formatNumber(position.unrealizedPnl)}<br /><ReturnRatio value={position.unrealizedReturnRatio} /></td>
             <td className="table-number"><ReturnRatio value={position.day?.contributionRatio} /></td>
             <td>{position.priceDate && <>{position.priceDate}<br /></>}<UtcTime value={position.priceAt} /></td>
             <td><span className={`research-tag${position.status === 'stale' ? ' nature-rumor' : position.status === 'fresh' ? '' : ' nature-report'}`}>{positionStatusLabel[position.status]}</span></td>
             <td><div className="research-actions">
+              <button className="button-quiet" type="button" aria-label={`加仓 ${labelSymbol(position.instrumentId)}`}
+                disabled={savingPositions} onClick={() => startTrade('buy', position.instrumentId)}>加仓</button>
+              <button className="button-quiet" type="button" aria-label={`减仓 ${labelSymbol(position.instrumentId)}`}
+                disabled={savingPositions} onClick={() => startTrade('sell', position.instrumentId)}>减仓</button>
               <button className="button-quiet" type="button" aria-label={`编辑 ${labelSymbol(position.instrumentId)}`} disabled={savingPositions} onClick={() => {
                 task.clearFeedback();
-                setSelected(position);
+                setSelected({ ...position, revision });
                 editor.current?.scrollIntoView();
                 editor.current?.focus({ preventScroll: true });
               }}>编辑</button>
               <button className="button-quiet" type="button" aria-label={`移除 ${labelSymbol(position.instrumentId)}`} disabled={savingPositions} onClick={() => {
                 removal.clearFeedback();
-                setRemove(position.instrumentId);
+                setRemove({ id: position.instrumentId, revision });
               }}>移除</button>
             </div></td></tr>)}
         </DataTable></div> : <StatePanel layout="compact" title={analysis.positions.length ? '该范围暂无持仓' : '尚未登记持仓'}
-          illustration={!analysis.positions.length && <PageArt theme="portfolio" kind="empty" />}
           description={!analysis.positions.length ? '录入标的和数量后，可查看估值与风险敞口。' : undefined}
           actions={analysis.positions.length ? <button className="secondary-button" type="button" onClick={() => selectHoldings('all')}>查看全部持仓</button> :
             <a className="secondary-button" href="#position-editor" onClick={() => setSelected(null)}>录入第一笔持仓</a>} />}
         <dialog className="ui-dialog" ref={removalDialog} aria-labelledby="remove-position-title" aria-describedby="remove-position-description" onClose={() => setRemove(null)}
           onCancel={(event) => { if (removal.busy) event.preventDefault(); }}>
-          <header className="ui-dialog-head"><h3 id="remove-position-title">{remove && `移除 ${labelSymbol(remove)} 的持仓记录？`}</h3></header>
+          <header className="ui-dialog-head"><h3 id="remove-position-title">{remove && `移除 ${labelSymbol(remove.id)} 的持仓记录？`}</h3></header>
           <div className="ui-dialog-body">
-            <p id="remove-position-description" className="research-note">移除后，该持仓将从估值与风险统计中剔除。</p>
+            <p id="remove-position-description" className="research-note">移除会从估值与风险统计中剔除此持仓，保留历史记录。若要记录卖出收益，请使用减仓。</p>
             <Feedback problem={removal.problem} />
           </div>
           <div className="ui-dialog-actions">
@@ -625,7 +653,8 @@ export function PortfolioPage() {
             <button className="secondary-button portfolio-delete" type="button" aria-busy={removal.busy} disabled={savingPositions} onClick={() => {
               if (!remove) return;
               void removal.execute(async () => {
-                await writeResearch(`/portfolio/positions/${encodeURIComponent(remove)}`, undefined, 'DELETE');
+                await writeResearch(`/portfolio/positions/${encodeURIComponent(remove.id)}?revision=${remove.revision}`, undefined, 'DELETE');
+                setTradeMessage('');
                 removalDialog.current?.close();
                 await removal.refresh();
               }, '持仓已移除。');
@@ -634,15 +663,20 @@ export function PortfolioPage() {
         </dialog>
         <Feedback message={removal.message} />
       </Panel>
-      {[...Object.entries(analysis.byCurrency).map(([currency, summary]) => ({ currency, summary, sample: false })),
-        ...Object.entries(analysis.demoByCurrency).map(([currency, summary]) => ({ currency, summary, sample: true }))].map(({ currency, summary, sample }) =>
+      <PositionActivity key={revision} portfolio={portfolio} />
+      {valuationGroups.map(({ currency, summary, sample, ranked }) =>
         <Panel key={`${currency}-${sample}`} title={`${currency} 估值与风险`} action={sample && <FixtureBadge />}>
           <dl className="research-metrics portfolio-value">
             <div><dt>总市值</dt><dd>{formatNumber(summary.marketValue)} {currency}</dd></div>
             <div><dt>已估值持仓</dt><dd>{summary.pricedPositionCount}</dd></div>
             <div><dt>过期行情</dt><dd>{summary.stalePositionCount}</dd></div>
+            {ranked[0] && <div><dt>最大单一持仓</dt><dd>
+              <Link className="text-link" to={stockPath(ranked[0].instrumentId)}>{labelSymbol(ranked[0].instrumentId)}</Link>{' '}{ratio(ranked[0].weight)}
+            </dd></div>}
+            {ranked.length > 3 && <div><dt>前三大持仓权重</dt><dd>{ratio(ranked.slice(0, 3).reduce((total, position) => total + position.weight, 0))}</dd></div>}
           </dl>
-          <p className="research-meta"><span>最早报价 <UtcTime value={summary.oldestPriceAt} /></span></p>
+          <p className="research-meta"><span>最早报价 <UtcTime value={summary.oldestPriceAt} /></span>
+            <span>权重按本组已估值市值计算，包括过期行情。</span></p>
           <div className="research-grid">
             <div className="research-subsection">
               <SectorAllocation exposures={summary.sectorExposures} currency={currency} />
@@ -669,9 +703,12 @@ export function PortfolioPage() {
       <div className="research-grid">
         <div className="personal-anchor" id="position-editor" ref={editor} tabIndex={-1} role="region" aria-label="录入或编辑持仓">
           <Panel title={selected ? `编辑 ${labelSymbol(selected.instrumentId)}` : '手动录入持仓'}>
-            <form className="research-form" key={selected?.instrumentId ?? 'add'} onSubmit={save} onChange={task.clearProblem}>
+            <form className="research-form" key={selected ? `${selected.instrumentId}-${selected.revision}` : 'add'} onSubmit={save} onChange={task.clearProblem}>
               <label className="research-field"><span>标的</span><select name="instrumentId" required defaultValue={selected?.instrumentId ?? ''} disabled={task.busy}>
-                <option value="">选择标的</option><InstrumentOptions items={selected ? instruments.filter((item) => item.id === selected.instrumentId) : instruments} /></select></label>
+                <option value="">选择标的</option><InstrumentOptions items={choices} /></select></label>
+              {!selected && held.size > 0 && <p className="research-muted">已登记标的请在列表中加仓、减仓或编辑。</p>}
+              {selected && selected.revision !== revision && <Notice tone="warning">持仓已变动，当前草稿不能覆盖新记录。请从列表重新选择编辑。</Notice>}
+              {selected && <p className="research-muted">手动校正数量或成本不计算已实现收益。实际买卖请用加仓或减仓记录。</p>}
               <fieldset className="research-fields personal-fields" disabled={task.busy} aria-label="持仓录入参数">
                 <label className="research-field"><span>持有数量</span><input required name="quantity" type="number" inputMode="decimal" min={0.000000000001} step="any" defaultValue={selected?.quantity} /></label>
                 <label className="research-field"><span>单位成本</span><input name="entryPrice" type="number" inputMode="decimal" min={0.000000000001} step="any" defaultValue={selected?.entryPrice ?? ''} /></label>
@@ -680,7 +717,7 @@ export function PortfolioPage() {
               </fieldset>
               <label className="research-field"><span>关联投资主题</span><select name="thesisId" defaultValue={selected?.thesisId ?? ''} disabled={task.busy}><option value="">不关联</option>
                 {theses.map((thesis) => <option key={thesis.id} value={thesis.id}>{thesis.title}</option>)}</select></label>
-              <div className="research-actions"><button type="submit" aria-busy={task.busy} disabled={savingPositions} className="research-primary">
+              <div className="research-actions"><button type="submit" aria-busy={task.busy} disabled={savingPositions || (!!selected && selected.revision !== revision)} className="research-primary">
                 {task.busy ? '正在保存持仓…' : '保存持仓'}</button>{selected &&
                 <button type="button" className="secondary-button" disabled={task.busy} onClick={() => { setSelected(null); editor.current?.focus({ preventScroll: true }); }}>新建持仓</button>}</div>
               <Feedback {...task} />
@@ -695,13 +732,14 @@ export function PortfolioPage() {
             const file = new FormData(form).get('file');
             if (file instanceof File) void csv.execute(async () => {
               if (!file.size) throw new Error('portfolio_csv_empty');
-              await writeResearch('/portfolio/import', { csv: await file.text() });
+              await writeResearch(`/portfolio/import?revision=${csvRevision ?? revision}`, { csv: await file.text() });
+              setTradeMessage('');
               form.reset();
               await csv.refresh();
             }, '持仓已导入。');
           }}><p className="research-muted" id="position-import-format">UTF-8 文件至少包含 instrumentId 和 quantity。更新已有持仓时，省略的可选字段会保留，留空的字段会重置。</p>
             <label className="research-field"><span>选择持仓 CSV</span><input type="file" name="file" accept=".csv,text/csv" required
-              aria-describedby="position-import-format" disabled={csv.busy} onChange={csv.clearFeedback} /></label>
+              aria-describedby="position-import-format" disabled={csv.busy} onChange={() => { csv.clearFeedback(); setCsvRevision(revision); }} /></label>
             <div><button className="research-primary" type="submit" aria-busy={csv.busy} disabled={savingPositions}>
               {csv.busy ? '正在导入持仓…' : '导入持仓'}</button></div><Feedback {...csv} />
           </form></Panel>

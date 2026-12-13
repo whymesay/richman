@@ -12,6 +12,9 @@ test('generates a demo report and reopens its archived evidence', async ({ page 
   await expect(headline).toBeVisible({ timeout: 15_000 });
   await expect(main.getByText('本地规则', { exact: true })).toBeVisible();
   const title = await headline.innerText();
+  const marketMoves = main.locator('.dash-hero').getByRole('region', { name: '市场涨跌', exact: true });
+  await expect(marketMoves.getByText('最近完整日线')).toBeVisible();
+  await expect(marketMoves.getByRole('link', { name: /^QQQ / })).toHaveAttribute('href', '/stocks/XNAS%3AQQQ');
   const marketMatrix = main.getByRole('region', { name: '市场观测矩阵' });
   await main.getByRole('group', { name: '资产类别筛选' }).getByRole('button', { name: /^加密/ }).click();
   await expect(page).toHaveURL(/\?period=close&asset=crypto$/);
@@ -41,7 +44,7 @@ test('generates a demo report and reopens its archived evidence', async ({ page 
 
   await main.getByRole('link', { name: '研究历史', exact: true }).click();
   await expect(main.getByRole('heading', { name: '已保存的报告' })).toBeVisible();
-  const savedReport = main.getByRole('link', { name: title, exact: true });
+  const savedReport = main.getByRole('link', { name: title, exact: true }).and(main.locator(`a[href="${savedReportPath}"]`));
   await expect(savedReport).toHaveAttribute('href', savedReportPath);
   await savedReport.click();
   await expect(main.getByRole('heading', { name: '盘后研究记录' })).toBeVisible();
@@ -79,7 +82,7 @@ test('searches and opens a page with the keyboard, and restores focus on Escape'
   const search = jump.getByRole('searchbox', { name: '搜索页面' });
   await expect(search).toBeFocused();
   await search.fill('不存在的页面');
-  await expect(jump.getByRole('status')).toHaveText('没有匹配的页面');
+  await expect(jump.getByRole('status')).toHaveText('没有匹配的页面或标的');
   await search.press('Escape');
   await expect(jump).toBeHidden();
   await expect(trigger).toBeFocused();
@@ -191,4 +194,18 @@ test.describe('mobile archive filters', () => {
     await expect(search).toHaveValue('');
     await expect(start).toHaveValue('');
   });
+});
+
+test('keeps the history filters when following the report return link after switching matrix tabs', async ({ page }) => {
+  const source = '/history?instrument=XNAS%3AQQQ&limit=1';
+  await page.goto(source);
+  const main = page.getByRole('main');
+  await main.getByRole('heading', { level: 3 }).getByRole('link').click();
+  await main.getByRole('group', { name: '资产类别筛选' }).getByRole('button', { name: /^加密/ }).click();
+  const back = main.getByRole('link', { name: '返回研究历史' });
+  await expect(back).toHaveAttribute('href', source);
+  await back.click();
+  await expect(page).toHaveURL(source);
+  await expect(main.getByRole('combobox', { name: '标的', exact: true })).toHaveValue('XNAS:QQQ');
+  await expect(page).toHaveTitle('研究历史 · richman');
 });

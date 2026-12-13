@@ -3,8 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#101219" />
-    <link rel="icon" type="image/png" href="%BASE_URL%brand/richman-favicon-v2.png" />
+    <meta name="theme-color" content="#101113" />
+    <script>
+      try {
+        if (localStorage.getItem('richman.theme') === 'light') {
+          document.documentElement.dataset.theme = 'light'
+          document.querySelector('meta[name="theme-color"]').content = '#f5f6f7'
+        }
+      } catch { /* Storage may be unavailable in private browsing. */ }
+    </script>
+    <link rel="icon" type="image/png" href="%BASE_URL%brand/richman-mark.png" />
     <title>richman · 金融研究终端</title>
   </head>
   <body>

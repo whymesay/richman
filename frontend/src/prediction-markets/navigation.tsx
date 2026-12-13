@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { Link, matchPath, useLocation, useNavigate } from 'react-router';
 import type { Location } from 'react-router';
 import { marketListPath } from './contract';
@@ -35,7 +36,7 @@ export function MarketBackLink() {
 
   return (
     <Link className="back-link" to={{ pathname: marketListPath, search }} onClick={returnToList}>
-      <span aria-hidden="true">←</span> 返回预测市场
+      <ArrowLeft size={15} aria-hidden="true" /> 返回预测市场
     </Link>
   );
 }

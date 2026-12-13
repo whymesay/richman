@@ -4,7 +4,9 @@ export type LiveStatus = 'connecting' | 'live' | 'reconnecting' | 'unavailable';
 
 type Feed<T> = { path: string; data: T | null; status: LiveStatus };
 
-export function useLiveFeed<T>(path: string | null): { data: T | null; status: LiveStatus } {
+export function useLiveFeed<T>(
+  path: string | null, merge?: (previous: T | null, next: T) => T | null,
+): { data: T | null; status: LiveStatus } {
   const [feed, setFeed] = useState<Feed<T> | null>(null);
 
   useEffect(() => {
@@ -17,30 +19,30 @@ export function useLiveFeed<T>(path: string | null): { data: T | null; status: L
     let frame = 0;
     let delay = 1000;
     let stopped = false;
-    let pending: T | null = null;
+    // Fold messages before batching renders, keeping the result through reconnects on this path.
+    let latest: T | null = null;
 
     function connect() {
       socket = new WebSocket(url);
       socket.onmessage = ({ data }) => {
         if (stopped || typeof data !== 'string') return;
         try {
-          pending = JSON.parse(data) as T;
+          const next = JSON.parse(data) as T;
+          latest = merge ? merge(latest, next) : next;
         } catch {
           return;
         }
         delay = 1000;
         if (!frame) frame = requestAnimationFrame(() => {
           frame = 0;
-          setFeed({ path: feedPath, data: pending, status: 'live' });
-          pending = null;
+          setFeed({ path: feedPath, data: latest, status: 'live' });
         });
       };
       socket.onclose = ({ code }) => {
         if (stopped) return;
         cancelAnimationFrame(frame);
         frame = 0;
-        const last = pending;
-        pending = null;
+        const last = latest;
         const terminal = code === 1000 || code === 1008;
         setFeed((current) => ({
           path: feedPath,
@@ -61,7 +63,7 @@ export function useLiveFeed<T>(path: string | null): { data: T | null; status: L
       cancelAnimationFrame(frame);
       socket.close();
     };
-  }, [path]);
+  }, [path, merge]);
 
   if (feed && feed.path === path) return feed;
   return { data: null, status: path ? 'connecting' : 'unavailable' };

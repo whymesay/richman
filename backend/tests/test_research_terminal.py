@@ -549,6 +549,22 @@ class ResearchTerminalTest(TestCase):
             self.assertEqual(cited, price)
             self.assertTrue(all((item["observedAt"] or "") < "2026-12-03T05:00:00Z" for item in answer["evidence"]))
 
+    def test_workspace_disambiguates_explicit_crypto_pairs_from_bare_aliases(self):
+        with TestClient(self.make_app()) as client:
+            for pair, expected in (
+                ("QQQ 和 BTC/USDT", ["XNAS:QQQ", "CRYPTO:BTC-USDT"]),
+                ("BTC 和 btc_usdt", ["CRYPTO:BTC-USD", "CRYPTO:BTC-USDT"]),
+                ("CRYPTO:ETH-USDT 和 BTCUSD", ["CRYPTO:BTC-USD", "CRYPTO:ETH-USDT"]),
+                ("ETH/USD 和 BTC / USDT", ["CRYPTO:ETH-USD", "CRYPTO:BTC-USDT"]),
+                ("QQQ 和 BTC/USDC", ["XNAS:QQQ"]),
+            ):
+                with self.subTest(pair=pair):
+                    answer = client.post(f"{ROOT}/workspace", json={
+                        "question": f"{pair} 最近 30 天的日收益相关性如何？",
+                    }).raise_for_status().json()
+                    self.assertEqual(answer["plan"]["instruments"], expected)
+                    self.assertEqual(answer["plan"]["unsupportedReason"] is None, len(expected) == 2)
+
     def test_workspace_correlates_only_the_requested_pair_and_persists_the_calculation(self):
         app = self.make_app()
         engine = app.state.research

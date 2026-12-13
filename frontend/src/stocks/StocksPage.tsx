@@ -1,14 +1,16 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { ArrowDown, ArrowLeft, ArrowUpRight, Sparkles } from 'lucide-react';
 import {
   Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
   useRevalidator, useRouteError,
 } from 'react-router';
 import { UtcTime } from '../shared/display';
-import { PageArt, PageHero } from '../shared/page-art';
+import { PageHeading } from '../shared/page-heading';
 import { RetryButton, StatePanel } from '../shared/states';
 import { TabList } from '../shared/tabs';
 import { useLiveFeed } from '../shared/useLiveFeed';
+import type { LiveStatus } from '../shared/useLiveFeed';
 import { instrumentLivePath } from './api';
 import type { InstrumentDetail, loadInstruments } from './api';
 import { barsInRange } from './chartRange';
@@ -41,12 +43,11 @@ export function StockLayout() {
 
   return (
     <>
-      <PageHero theme="stocks" title={crypto ? '加密货币' : '行情研究'} icon={crypto ? 'crypto' : undefined}
-        description={crypto ? '追踪交易对的现货行情、技术指标与研究证据。' : '从标的行情、技术指标和新闻查阅研究证据。'}>
+      <PageHeading title={crypto ? '加密货币' : '行情研究'}>
         {pickerInstruments.length > 0 && (
           <InstrumentPicker instruments={pickerInstruments} selected={selected} onSelect={(id) => void navigate(stockPath(id))} />
         )}
-      </PageHero>
+      </PageHeading>
       <Outlet context={instruments} />
     </>
   );
@@ -58,7 +59,7 @@ export function StockLanding() {
   const first = instruments.find(({ assetClass }) => (assetClass === 'crypto') === crypto);
   return first
     ? <Navigate to={stockPath(first.id)} replace />
-    : <StatePanel title="暂无可选标的" layout="panel" illustration={<PageArt theme="stocks" kind="empty" />} />;
+    : <StatePanel title="暂无可选标的" layout="panel" />;
 }
 
 export function StockRouteError({ detail = false }: { detail?: boolean }) {
@@ -90,17 +91,16 @@ function StockNewsPanel({ instrument, news, newsMeta, retryAction }: Pick<Overvi
             return (
               <li key={article.id}>
                 <h3>
-                  {href ? <a className="text-link" href={href} target="_blank" rel="noreferrer">{article.title} <span aria-hidden="true">↗</span></a> : article.title}
+                  {href ? <a className="text-link" href={href} target="_blank" rel="noreferrer">{article.title} <ArrowUpRight size={14} aria-hidden="true" /></a> : article.title}
                 </h3>
                 <p className="stock-news-byline">{article.publisher} · <UtcTime value={article.publishedAt} /></p>
-                {article.providerSentiment && <p className="stock-news-byline">来源情绪 {sentiments[article.providerSentiment]}</p>}
+                {article.providerSentiment && <p className="stock-news-sentiment" data-sentiment={article.providerSentiment}>来源情绪 {sentiments[article.providerSentiment]}</p>}
               </li>
             );
           })}
         </ul>
       ) : <StatePanel layout="compact" kind={unavailable ? 'error' : 'empty'}
         title={hasNoNewsFeed ? '该交易对暂未接入新闻' : unavailable ? '新闻暂不可用' : '近 7 天暂无新闻'}
-        illustration={!unavailable && <PageArt theme="stocks" kind="empty" />}
         actions={unavailable ? retryAction : undefined} />}
     </section>
   );
@@ -112,7 +112,10 @@ function focusAndScroll(target: HTMLElement | null, block: ScrollLogicalPosition
   target.scrollIntoView({ block });
 }
 
-function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed, setRefreshed }: InstrumentDetail & {
+function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refreshed, setRefreshed }: {
+  overview: Overview;
+  quote: LatestQuote | null;
+  liveStatus: LiveStatus | null;
   panel: ResearchPanel;
   onSelectPanel: (panel: ResearchPanel) => void;
   refreshed: boolean;
@@ -122,8 +125,6 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   const revalidator = useRevalidator();
   const { instrument, bars, indicators, marketMeta, news, newsMeta } = overview;
   const quoteCurrency = instrument.quote ?? instrument.currency;
-  const livePath = marketMeta.source === 'demo' ? null : instrumentLivePath(instrument.id);
-  const { data: liveQuote, status: liveStatus } = useLiveFeed<LatestQuote>(livePath);
   const [view, setView] = useState<DailyView>({ range: '3m' });
   const [hoverDate, setHoverDate] = useState<string | null>(null);
   const [citation, setCitation] = useState<{ targetId: string; source: HTMLButtonElement } | null>(null);
@@ -196,7 +197,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
     targetId: citation.targetId,
     button: (
       <button className="stock-citation stock-citation-return" type="button" onClick={returnToCitation}>
-        <span aria-hidden="true">←</span> 返回引用
+        <ArrowLeft size={15} aria-hidden="true" /> 返回引用
       </button>
     ),
   } : null;
@@ -207,21 +208,22 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
         instrument={instrument}
         marketMeta={marketMeta}
         quoteCurrency={quoteCurrency}
-        latestQuote={latestQuote}
-        liveQuote={liveQuote}
-        liveStatus={livePath ? liveStatus : null}
+        quote={quote}
+        liveStatus={liveStatus}
         reading={reading}
+        previewing={reading?.sessionDate !== selectedBar?.sessionDate}
         values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
         citationReturn={citationReturn}
         action={(
           <div className="stock-quote-actions">
             <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief}
               aria-busy={brief.state.kind === 'loading'} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
+              {brief.state.kind !== 'loading' && <Sparkles size={16} aria-hidden="true" />}
               {brief.state.kind === 'loading' ? '正在生成…' : brief.state.kind === 'ready' ? '重新生成解读' : brief.state.kind === 'stale' ? '查看解读状态' : '生成解读'}
             </button>
             <button className="secondary-button stock-research-jump" type="button" aria-controls="stock-research-panel"
               onClick={() => focusAndScroll(researchPanel.current, 'start')}>
-              研究面板 <span aria-hidden="true">↓</span>
+              研究面板 <ArrowDown size={15} aria-hidden="true" />
             </button>
           </div>
         )}
@@ -230,7 +232,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
         <StockDaily
           bars={rangeBars}
           chartBars={bars}
-          liveQuote={liveQuote}
+          quote={quote}
           indicators={indicatorsByDate}
           instrument={instrument}
           marketMeta={marketMeta}
@@ -245,7 +247,7 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
           onHover={setHoverDate}
         />
         <aside className="stock-sidebar" id="stock-research-panel" ref={researchPanel} tabIndex={-1} aria-labelledby="stock-research-title">
-          <h2 id="stock-research-title">研究面板</h2>
+          <h2 id="stock-research-title" className="sr-only">研究面板</h2>
           <TabList label="研究面板" tabs={researchTabs} selected={panel} onSelect={selectPanel} />
           <div id={researchTabs[0].target} role="tabpanel" aria-labelledby={researchTabs[0].id} hidden={panel !== 'news'} tabIndex={0}>
             <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} retryAction={retryAction} />
@@ -260,17 +262,44 @@ function StockOverview({ overview, latestQuote, panel, onSelectPanel, refreshed,
   );
 }
 
+function quoteTime(asOf: string) {
+  // Date.parse truncates the microseconds present in some crypto trades.
+  const micros = asOf.match(/\.\d{3}(\d{1,3})/)?.[1];
+  return Date.parse(asOf) * 1000 + Number(micros?.padEnd(3, '0') ?? 0);
+}
+
+function newerQuote(previous: LatestQuote | null, next: LatestQuote | null) {
+  if (!next || typeof next.asOf !== 'string' || !Number.isFinite(next.price) || next.price <= 0) return previous;
+  const time = quoteTime(next.asOf);
+  return Number.isFinite(time) && (!previous || time >= quoteTime(previous.asOf)) ? next : previous;
+}
+
 function InstrumentResearch({ overview, latestQuote }: InstrumentDetail) {
+  // Quotes belong to the instrument and can outlive a refresh of its daily snapshot.
+  const path = overview.marketMeta.source === 'demo' ? null : instrumentLivePath(overview.instrument.id);
+  const { data: liveQuote, status } = useLiveFeed<LatestQuote>(path, newerQuote);
+  const [initialQuote, setInitialQuote] = useState<LatestQuote | null>(null);
+  useEffect(() => {
+    if (!latestQuote) return;
+    let active = true;
+    void latestQuote.then((result) => {
+      if (active) setInitialQuote((previous) => newerQuote(previous, result));
+    });
+    return () => { active = false; };
+  }, [latestQuote]);
+  const quote = newerQuote(initialQuote, liveQuote);
   const [panel, setPanel] = useState<ResearchPanel>('news');
   // 数据刷新会重新挂载 StockOverview，刷新反馈跟随当前标的。
   const [refreshed, setRefreshed] = useState(false);
   return (
-    <StockOverview key={overview.snapshotId} overview={overview} latestQuote={latestQuote} panel={panel} onSelectPanel={setPanel}
+    <StockOverview key={overview.snapshotId} overview={overview} quote={quote} liveStatus={path ? status : null}
+      panel={panel} onSelectPanel={setPanel}
       refreshed={refreshed} setRefreshed={setRefreshed} />
   );
 }
 
 export function StockDetailPage() {
   const detail = useLoaderData<InstrumentDetail>();
-  return <InstrumentResearch key={detail.overview.instrument.id} {...detail} />;
+  const { instrument, marketMeta } = detail.overview;
+  return <InstrumentResearch key={`${instrument.id}:${marketMeta.source === 'demo'}`} {...detail} />;
 }

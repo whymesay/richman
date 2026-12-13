@@ -289,6 +289,55 @@ class PredictionMarketTest(TestCase):
         self.assertEqual(upstream.calls["/markets/keyset"], 1)
         self.assertEqual(upstream.calls["/v2/resolutions"], 1)
 
+    def test_live_quotes_skip_old_or_duplicate_events_per_asset_and_feed(self):
+        upstream = Upstream()
+        client = self.client(upstream)
+        market = FIXTURE["markets"]["station-a"]
+        condition = market["conditionId"]
+        yes, no = market["clobTokenIds"]
+
+        def event(kind, seconds, **fields):
+            payload = {"event_type": kind, "market": condition, **fields}
+            if seconds is not None:
+                payload["timestamp"] = str((int(upstream.now.timestamp()) + seconds) * 1000)
+            return parse_market_event(payload)
+
+        async def updates():
+            top = event("best_bid_ask", 5, asset_id=yes, best_bid="0.60", best_ask="0.64")
+            yield top
+            yield top
+            yield event("book", 2, asset_id=yes, bids=[{"price": "0.41", "size": "2"}],
+                        asks=[{"price": "0.45", "size": "2"}])
+            yield event("best_bid_ask", None, asset_id=yes, best_bid="0.40", best_ask="0.45")
+            yield event("price_change", 3, price_changes=[
+                {"asset_id": yes, "side": "BUY", "price": "0.40", "size": "1", "best_bid": "0.40"},
+                {"asset_id": no, "side": "SELL", "price": "0.40", "size": "1", "best_bid": "0.36", "best_ask": "0.40"},
+            ])
+            trade = event("last_trade_price", 4, asset_id=yes, side="BUY", price="0.61")
+            yield trade
+            yield trade
+            yield event("last_trade_price", 2, asset_id=yes, side="BUY", price="0.30")
+            yield event("last_trade_price", None, asset_id=yes, side="BUY", price="0.31")
+            yield event("best_bid_ask", 6, asset_id=yes, best_bid="0.50", best_ask="0.70")
+            yield event("market_resolved", 7, id="1", assets_ids=[yes, no], winning_asset_id=yes)
+
+        @asynccontextmanager
+        async def subscription():
+            yield updates()
+
+        with patch.object(AsyncPublicClient, "subscribe", return_value=subscription()):
+            with client.websocket_connect(f"{LIVE_ROOT}/{condition}") as socket:
+                first = socket.receive_json()["outcomes"]
+                self.assertEqual([row["price"] for row in first], [0.62])
+                both = socket.receive_json()["outcomes"]
+                self.assertEqual([row["price"] for row in both], [0.62, 0.38])
+                self.assertEqual(both[0]["bookAt"], "2026-12-01T12:00:05Z")
+                self.assertEqual(socket.receive_json()["outcomes"][0]["lastTradePrice"], 0.61)
+                wide = socket.receive_json()["outcomes"][0]
+                self.assertEqual((wide["method"], wide["price"], wide["tradeAt"]),
+                                 ("last_trade", 0.61, "2026-12-01T12:00:04Z"))
+                self.assertEqual(socket.receive_json()["type"], "resolved")
+
     def test_live_order_books_trades_and_resolution(self):
         upstream = Upstream()
         upstream.price_input(FIXTURE["cases"]["P01"]["input"])

@@ -28,14 +28,7 @@ jobs:
       - name: Check API and research contracts
         env:
           RICHMAN_RESEARCH_DB: ${{ runner.temp }}/richman-contracts.sqlite3
-        run: |
-          python -m unittest -v \
-            backend.tests.test_polymarket.PredictionMarketTest.test_offline_entry_points_and_openapi \
-            backend.tests.test_market_live \
-            backend.tests.test_research_backup \
-            backend.tests.test_research_recovery \
-            backend.tests.test_research_replay \
-            backend.tests.test_research_terminal
+        run: python -m unittest discover -s backend/tests -v
       - name: Build frontend
         run: npm --prefix frontend run build
       - name: Install Chromium

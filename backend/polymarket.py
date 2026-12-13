@@ -215,14 +215,27 @@ class _LiveOutcome:
     trade_lookup: Literal["pending", "done", "failed"] = "pending"
     quote: LiveOutcomeQuote | None = None
 
-    def top(self, bid: Decimal | None, ask: Decimal | None, timestamp: datetime | None) -> None:
-        # The CLOB uses 0 and 1 as the empty bid and ask in top-of-book updates.
-        self.book = Book(bid if bid != 0 else None, ask if ask != 1 else None, timestamp)
+    def set_book(self, book: Book) -> bool:
+        previous = self.book.observed_at if self.book else None
+        if previous is not None and (book.observed_at is None or book.observed_at < previous):
+            return False
+        if book == self.book:
+            return False
+        self.book = book
+        return True
 
-    def trade(self, price: Decimal | None, timestamp: datetime | None) -> None:
-        if valid_price(price):
-            self.last_trade = price
-            self.trade_at = timestamp
+    def top(self, bid: Decimal | None, ask: Decimal | None, timestamp: datetime | None) -> bool:
+        # The CLOB uses 0 and 1 as the empty bid and ask in top-of-book updates.
+        return self.set_book(Book(bid if bid != 0 else None, ask if ask != 1 else None, timestamp))
+
+    def trade(self, price: Decimal | None, timestamp: datetime | None) -> bool:
+        if self.trade_at is not None and (timestamp is None or timestamp < self.trade_at):
+            return False
+        if not valid_price(price) or (timestamp == self.trade_at and price == self.last_trade):
+            return False
+        self.last_trade = price
+        self.trade_at = timestamp
+        return True
 
     async def update(self, source: PublicPolymarket, now: Callable[[], datetime]) -> None:
         if self.book is None:
@@ -605,19 +618,22 @@ class PredictionMarkets:
                             prior_ask = outcome.book.ask if outcome.book else None
                             bid = change.best_bid if "best_bid" in fields else prior_bid
                             ask = change.best_ask if "best_ask" in fields else prior_ask
-                            outcome.top(bid, ask, payload.timestamp)
-                            changed.add(change.asset_id)
+                            if outcome.top(bid, ask, payload.timestamp):
+                                changed.add(change.asset_id)
                     elif (outcome := outcomes.get(payload.asset_id)) is not None:
                         if isinstance(event, MarketBookEvent):
                             bid = max((level.price for level in payload.bids if level.size > 0 and valid_price(level.price)), default=None)
                             ask = min((level.price for level in payload.asks if level.size > 0 and valid_price(level.price)), default=None)
-                            outcome.book = Book(bid, ask, payload.timestamp)
                             # The book snapshot can repeat one last trade price across both tokens.
+                            accepted = outcome.set_book(Book(bid, ask, payload.timestamp))
                         elif isinstance(event, MarketBestBidAskEvent):
-                            outcome.top(payload.best_bid, payload.best_ask, payload.timestamp)
+                            accepted = outcome.top(payload.best_bid, payload.best_ask, payload.timestamp)
                         elif isinstance(event, MarketLastTradePriceEvent):
-                            outcome.trade(payload.price, payload.timestamp)
-                        changed.add(payload.asset_id)
+                            accepted = outcome.trade(payload.price, payload.timestamp)
+                        else:
+                            continue
+                        if accepted:
+                            changed.add(payload.asset_id)
                     for asset_id in changed:
                         await outcomes[asset_id].update(source, vendor.now)
                     if any(outcomes[asset_id].quote is not None for asset_id in changed):

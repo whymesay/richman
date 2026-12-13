@@ -188,6 +188,31 @@ class ResearchReplayTest(TestCase):
             self.assertEqual(finding["sampleCount"], original["sampleCount"])
             self.assertIn("日线截至 2026-12-07", finding["text"])
 
+    def test_price_replay_applies_both_fees_and_compares_the_same_long_windows(self):
+        self.prices.update({date(2026, 12, day): close for day, close in ((4, 110), (7, 100), (8, 80))})
+        path = f"{ROOT}/lab/backtest"
+        params = {"instrument": QQQ, "lookback": 1, "horizon": 1}
+        with TestClient(self.app) as client:
+            self.collect(client, 4)
+            self.collect(client, 8)
+
+            replay = client.get(path, params={**params, "feeBpsPerSide": 100}).raise_for_status().json()
+            self.assertEqual((replay["feeBpsPerSide"], replay["lastSessionDate"]), (100, "2026-12-08"))
+            bearish = replay["samples"][-1]
+            self.assertEqual((bearish["direction"], bearish["retrospective"], bearish["hit"]), ("bearish", False, True))
+            self.assertAlmostEqual(bearish["feeRatio"], 0.018)
+            self.assertAlmostEqual(replay["pointInTime"]["meanDirectionalReturnRatio"], 0.2)
+            self.assertAlmostEqual(replay["pointInTime"]["meanNetDirectionalReturnRatio"], 0.182)
+            self.assertAlmostEqual(replay["pointInTime"]["meanNetLongReturnRatio"], -0.218)
+            self.assertAlmostEqual(replay["pointInTime"]["meanExcessReturnRatio"], 0.4)
+            self.assertEqual(replay["retrospective"]["sampleCount"], 2)
+            self.assertEqual(replay["retrospective"]["meanExcessReturnRatio"], 0)
+
+            default = client.get(path, params=params).raise_for_status().json()
+            self.assertEqual(default["feeBpsPerSide"], 0)
+            self.assertEqual(default["meanNetDirectionalReturnRatio"], default["meanDirectionalReturnRatio"])
+            self.assertEqual(client.get(path, params={**params, "feeBpsPerSide": -1}).status_code, 422)
+
     def test_price_replay_uses_archive_before_entry_in_api_workspace_and_mcp(self):
         self.prices[date(2026, 11, 30)] = 90
         with TestClient(self.app) as client:

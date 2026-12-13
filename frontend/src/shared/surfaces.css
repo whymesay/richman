@@ -2,7 +2,7 @@
 .ui-table-frame {
   min-inline-size: 0;
   max-inline-size: 100%;
-  border: 1px solid var(--rule);
+  border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--surface);
 }
@@ -18,23 +18,18 @@
 .ui-table-hint {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-block-size: 24px;
-  margin-block-end: 5px;
-  color: var(--secondary);
-  font-size: .73rem;
+  margin-block-end: 4px;
+  color: var(--muted);
+  font-size: .75rem;
 }
 .ui-table-hint-arrow {
-  display: inline-grid;
   flex: none;
-  inline-size: 21px;
-  block-size: 20px;
-  place-items: center;
-  border: 1px solid var(--accent-border);
-  border-radius: 5px;
-  color: var(--accent-ink);
-  background: var(--accent-soft);
-  font: 650 .85rem/1 var(--heading-font);
+  inline-size: 16px;
+  color: var(--secondary);
+  font: 500 1rem/1 var(--mono-font);
+  text-align: center;
 }
 .ui-table {
   --table-padding-x: 12px;
@@ -42,6 +37,7 @@
   inline-size: 100%;
   border-spacing: 0;
   font-size: .84rem;
+  font-variant-numeric: tabular-nums;
 }
 :where(.ui-table) :is(th, td) {
   padding: var(--table-padding-y) var(--table-padding-x);
@@ -52,22 +48,22 @@
   overflow-wrap: anywhere;
 }
 :where(.ui-table) thead th {
-  background: var(--surface-soft);
+  background: var(--surface-elevated);
   color: var(--secondary);
-  font-size: .74rem;
-  font-weight: 680;
+  font-size: .75rem;
+  font-weight: 600;
   line-height: 1.4;
 }
 :where(.ui-table) tbody tr { --table-row-background: var(--surface); }
 :where(.ui-table) tbody tr:nth-child(even) {
-  --table-row-background: color-mix(in srgb, var(--surface-elevated) 50%, var(--surface));
+  --table-row-background: color-mix(in srgb, var(--surface-elevated) 30%, var(--surface));
 }
 :where(.ui-table) tbody tr:is(:hover, :focus-within) { --table-row-background: var(--surface-soft); }
 :where(.ui-table) tbody :is(td, th) {
   background-color: var(--table-row-background);
   transition: background-color var(--motion-fast);
 }
-:where(.ui-table) tbody th { color: var(--ink); font-weight: 650; }
+:where(.ui-table) tbody th { color: var(--ink); font-weight: 500; }
 :where(.ui-table) tbody tr:last-child > :is(th, td) { border-block-end: 0; }
 :where(.ui-table) tbody time { white-space: nowrap; }
 :where(.ui-table[data-sticky='first']) tr > :is(th, td):first-child {
@@ -75,17 +71,16 @@
   z-index: 1;
   inset-inline-start: 0;
   min-inline-size: 6rem;
-  box-shadow: 1px 0 var(--rule);
+  box-shadow: 1px 0 var(--border);
   overflow-wrap: break-word;
 }
-:where(.ui-table) .table-number { text-align: end; font-family: var(--mono-font); white-space: nowrap; }
+:where(.ui-table) .table-number { text-align: end; white-space: nowrap; }
 
 html:has(.ui-dialog:modal) { overflow: hidden; }
 .ui-dialog {
   --dialog-pad: clamp(15px, 2.5vw, 24px);
   --dialog-offset-x: 0px;
-  --dialog-offset-y: 12px;
-  --dialog-initial-scale: .985;
+  --dialog-offset-y: 4px;
   position: fixed;
   inset: 0;
   inline-size: min(34rem, calc(100% - 32px));
@@ -94,11 +89,11 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   margin: auto;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--rule);
   border-radius: 16px;
+  box-shadow: var(--shadow-float);
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 24px 76px rgb(5 6 13 / 58%);
 }
 .ui-dialog[open] {
   display: flex;
@@ -106,19 +101,18 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   animation: ui-dialog-in var(--motion-surface) backwards;
 }
 .ui-dialog::backdrop {
-  background: rgb(6 8 15 / 73%);
-  backdrop-filter: blur(4px);
+  background: rgb(7 8 11 / 58%);
+  backdrop-filter: blur(6px);
 }
 .ui-dialog[open]::backdrop { animation: ui-backdrop-in var(--motion-enter) backwards; }
 .ui-dialog[data-placement='top'] {
-  --dialog-offset-y: -9px;
+  --dialog-offset-y: -4px;
   margin-block: min(10dvh, 75px) auto;
   max-block-size: min(46rem, 84dvh);
 }
 .ui-dialog[data-placement='start'],
 .ui-dialog[data-placement='end'] {
   --dialog-offset-y: 0px;
-  --dialog-initial-scale: 1;
   inline-size: min(100%, 36rem);
   block-size: 100dvh;
   max-block-size: 100dvh;
@@ -126,13 +120,13 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   border-block: 0;
 }
 .ui-dialog[data-placement='start'] {
-  --dialog-offset-x: -24px;
+  --dialog-offset-x: -8px;
   inset-inline-end: auto;
   border-inline-start: 0;
   border-radius: 0 16px 16px 0;
 }
 .ui-dialog[data-placement='end'] {
-  --dialog-offset-x: 24px;
+  --dialog-offset-x: 8px;
   inset-inline-start: auto;
   border-inline-end: 0;
   border-radius: 16px 0 0 16px;
@@ -164,60 +158,47 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   border-block-start: 1px solid var(--border);
 }
 @keyframes ui-dialog-in {
-  from { opacity: 0; transform: translate(var(--dialog-offset-x), var(--dialog-offset-y)) scale(var(--dialog-initial-scale)); }
+  from { opacity: 0; transform: translate(var(--dialog-offset-x), var(--dialog-offset-y)); }
 }
 @keyframes ui-backdrop-in { from { opacity: 0; } }
 
 .ui-notice {
   --notice-accent: var(--info);
-  --notice-fill: var(--info-bg);
-  --notice-glyph: 'i';
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
-  gap: 9px;
+  gap: 8px;
   margin-block: 8px;
-  padding: 9px 11px;
-  border: 1px solid color-mix(in srgb, var(--notice-accent) 30%, var(--border));
-  border-radius: var(--radius-control);
-  background: var(--notice-fill);
-  color: var(--ink);
-  font-size: .85rem;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-inline-start: 2px solid var(--notice-accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--notice-accent) 6%, var(--surface));
+  color: var(--secondary);
+  font-size: .875rem;
   line-height: 1.55;
 }
-.ui-notice[data-tone='success'] { --notice-accent: var(--up); --notice-fill: var(--up-bg); --notice-glyph: '✓'; }
-.ui-notice[data-tone='warning'] { --notice-accent: var(--warn); --notice-fill: var(--warn-bg); --notice-glyph: '!'; }
-.ui-notice[data-tone='error'] { --notice-accent: var(--down); --notice-fill: var(--down-bg); --notice-glyph: '×'; }
-.ui-notice:is([role='status'], [role='alert']) { animation: ui-notice-in var(--motion-enter) backwards; }
-.ui-notice-icon {
-  display: inline-grid;
-  inline-size: 21px;
-  block-size: 21px;
-  place-items: center;
-  border: 1px solid color-mix(in srgb, var(--notice-accent) 48%, transparent);
-  border-radius: 6px;
-  color: var(--notice-accent);
-  font: 700 .83rem/1 var(--heading-font);
-}
-.ui-notice-icon::before { content: var(--notice-glyph); }
+.ui-notice[data-tone='success'] { --notice-accent: var(--up); }
+.ui-notice[data-tone='warning'] { --notice-accent: var(--warn); }
+.ui-notice[data-tone='error'] { --notice-accent: var(--down); }
+.ui-notice-icon { margin-block-start: 3px; color: var(--notice-accent); }
 .ui-notice-copy { min-inline-size: 0; overflow-wrap: anywhere; }
-.ui-notice-copy p + p { margin-block-start: 6px; }
+.ui-notice-copy strong { color: var(--ink); }
+.ui-notice-copy p + p { margin-block-start: 8px; }
 .ui-notice-copy a { text-underline-offset: 3px; }
-@keyframes ui-notice-in { from { opacity: .7; translate: 0 4px; } }
 
 @media (max-width: 720px) {
-  .ui-table { --table-padding-x: 9px; --table-padding-y: 10px; }
+  .ui-table { --table-padding-x: 8px; --table-padding-y: 8px; }
   .ui-dialog:not([data-placement='top'], [data-placement='start']) {
     --dialog-offset-x: 0px;
-    --dialog-offset-y: 22px;
-    --dialog-initial-scale: 1;
-    inset: auto 0 0;
+    --dialog-offset-y: 8px;
+      inset: auto 0 0;
     inline-size: 100%;
     block-size: fit-content;
     max-block-size: 88dvh;
     margin: 0;
     padding-block-end: env(safe-area-inset-bottom, 0px);
-    border: 1px solid var(--control-border);
+    border: 1px solid var(--rule);
     border-block-end: 0;
     border-radius: 16px 16px 0 0;
   }
@@ -227,11 +208,10 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ui-dialog[open], .ui-dialog[open]::backdrop,
-  .ui-notice:is([role='status'], [role='alert']) { animation: none; }
+  .ui-dialog[open], .ui-dialog[open]::backdrop { animation: none; }
 }
 
 @media (forced-colors: active) {
-  .ui-dialog, .ui-table-frame, .ui-notice, .ui-notice-icon { border-color: CanvasText; }
+  .ui-dialog, .ui-table-frame, .ui-notice { border-color: CanvasText; }
   :where(.ui-table[data-sticky='first']) tr > :is(th, td):first-child { background: Canvas; }
 }

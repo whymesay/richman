@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.credentials import ApiCredential, CredentialStore
+from backend.crypto import CryptoMarketProvider
 from backend.demo import DemoUsEquityProvider
 from backend.models import News
 
@@ -170,6 +171,23 @@ def news_projection(article):
             "title": article["title"]}
 
 
+def demo_projection(overview):
+    bar = overview["bars"][-1]
+    values = overview["indicators"][-1]
+    news = {article["id"]: article for article in overview["news"]}
+    expected = []
+    for evidence in overview["evidence"]:
+        if evidence["kind"] == "bar" and evidence["sessionDate"] == bar["sessionDate"]:
+            expected.append(({"kind": "bar", "sessionDate": bar["sessionDate"], "close": bar["close"]}, evidence["id"]))
+        elif evidence["kind"] == "indicator":
+            metric = evidence["metric"]
+            expected.append(({"kind": "indicator", "sessionDate": values["sessionDate"],
+                              "metric": metric, "value": values[metric]}, evidence["id"]))
+        elif evidence["kind"] == "news":
+            expected.append((news_projection(news[evidence["newsId"]]), evidence["id"]))
+    return expected
+
+
 class CloudAcceptanceTest(TestCase):
     def overview(self, client):
         response = client.get(f"{ROUTE}/overview")
@@ -233,19 +251,7 @@ class CloudAcceptanceTest(TestCase):
                 TestClient(create_app(credentials=credentials)) as client,
             ):
                 overview = self.overview(client)
-                bar = overview["bars"][-1]
-                values = overview["indicators"][-1]
-                news = {article["id"]: article for article in overview["news"]}
-                expected = []
-                for evidence in overview["evidence"]:
-                    if evidence["kind"] == "bar" and evidence["sessionDate"] == bar["sessionDate"]:
-                        expected.append(({"kind": "bar", "sessionDate": bar["sessionDate"], "close": bar["close"]}, evidence["id"]))
-                    elif evidence["kind"] == "indicator":
-                        metric = evidence["metric"]
-                        expected.append(({"kind": "indicator", "sessionDate": values["sessionDate"],
-                                          "metric": metric, "value": values[metric]}, evidence["id"]))
-                    elif evidence["kind"] == "news":
-                        expected.append((news_projection(news[evidence["newsId"]]), evidence["id"]))
+                expected = demo_projection(overview)
 
                 server.replies.append(model_brief)
                 brief = self.brief(client, overview)
@@ -315,5 +321,24 @@ class CloudAcceptanceTest(TestCase):
                                    "qa-local-market", allowed.url, local_news_ids[blocked.id], local_news_ids[allowed.id],
                                    overview["snapshotId"]):
                         self.assertNotIn(marker, request.raw)
+            self.assertTrue(attempts)
+            self.assertEqual(denied, [])
+
+    def test_demo_crypto_indicators_resolve_to_the_displayed_snapshot(self):
+        route = "/api/v1/instruments/CRYPTO:BTC-USD"
+        with capture_responses() as server, cloud_environment(server, FAKE_KEY) as credentials:
+            with (
+                observe_network(server.server_address) as (attempts, denied),
+                TestClient(create_app(credentials=credentials, crypto_provider=CryptoMarketProvider())) as client,
+            ):
+                overview = client.get(f"{route}/overview").raise_for_status().json()
+                expected = demo_projection(overview)
+                self.assertTrue({"relativeVolume20", "rsi14", "atr14"} <= {row.get("metric") for row, _ in expected})
+                server.replies.append(model_brief)
+                brief = client.post(f"{route}/brief", json={"snapshotId": overview["snapshotId"]})
+                self.assertEqual(len(server.requests), 1, brief.text)
+                aliases, targets = self.assert_outbound(server.requests[0], expected)
+                self.assertTrue(set(aliases).isdisjoint(targets))
+                self.assert_resolved_brief(brief, overview, targets)
             self.assertTrue(attempts)
             self.assertEqual(denied, [])

@@ -1,0 +1,8 @@
+.screener-trend {
+  display: block;
+  inline-size: 68px;
+  margin: 2px 0 0 auto;
+  color: var(--secondary);
+}
+.screener-trend[data-direction='up'] { color: var(--up); }
+.screener-trend[data-direction='down'] { color: var(--down); }

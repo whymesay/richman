@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { ArrowRight, ChevronRight, X } from 'lucide-react';
 import { Link, useLoaderData, useLocation, useNavigate, useNavigation, useNavigationType, useSearchParams } from 'react-router';
-import { PageArt, PageHero } from '../shared/page-art';
+import { PageHeading } from '../shared/page-heading';
 import { SearchField } from '../shared/search-field';
 import { StatePanel } from '../shared/states';
 import { marketDetailPath } from './contract';
@@ -103,18 +104,18 @@ export function MarketListPage() {
 
   return (
     <div className="market-list">
-      <PageHero theme="polymarket" title="Polymarket 预测市场" description="查阅二元市场的交易状态、报价和判定规则。">
+      <PageHeading title="Polymarket 预测市场" description="查看二元市场的隐含概率、结算规则与兑付结果。">
         {isFixture && <FixtureBadge />}
-      </PageHero>
+      </PageHeading>
 
-      <div className="research-panel list-toolbar">
+      <div className="list-toolbar">
         <div className="market-filter-row">
           <form className="market-search" role="search" aria-label="预测市场搜索" onSubmit={submitSearch}>
-            <label className="market-control-label" htmlFor={searchInputId}>搜索市场、事件或条件 ID</label>
+            <label className="sr-only" htmlFor={searchInputId}>搜索市场、事件或条件 ID</label>
             <SearchField
               id={searchInputId}
               ref={searchInput}
-              placeholder="输入关键词或完整条件 ID"
+              placeholder="搜索市场、事件或条件 ID"
               aria-describedby="market-search-scope"
               autoCapitalize="off"
               spellCheck={false}
@@ -128,30 +129,27 @@ export function MarketListPage() {
               }}
             />
           </form>
-          <div className="market-filter-status">
-            <span className="market-control-label" aria-hidden="true">交易状态</span>
-            <div className="market-filters segmented-control" role="group" aria-label="交易状态筛选">
-              {filters.map((filter) => (
-                <button
-                  key={filter.value}
-                  className="segmented-option"
-                  type="button"
-                  aria-pressed={status === filter.value}
-                  aria-label={filter.label}
-                  aria-describedby={`market-filter-${filter.value}-count`}
-                  onClick={() => updateFilters({ status: filter.value })}
-                >
-                  {filter.label} <span className="market-filter-count" id={`market-filter-${filter.value}-count`}>
-                    {filterCounts[filter.value]}<span className="sr-only"> 个市场</span>
-                  </span>
-                </button>
-              ))}
-            </div>
+          <div className="market-filters segmented-control" role="group" aria-label="交易状态筛选">
+            {filters.map((filter) => (
+              <button
+                key={filter.value}
+                className="segmented-option"
+                type="button"
+                aria-pressed={status === filter.value}
+                aria-label={filter.label}
+                aria-describedby={`market-filter-${filter.value}-count`}
+                onClick={() => updateFilters({ status: filter.value })}
+              >
+                {filter.label} <span className="market-filter-count" id={`market-filter-${filter.value}-count`}>
+                  {filterCounts[filter.value]}<span className="sr-only"> 个市场</span>
+                </span>
+              </button>
+            ))}
           </div>
         </div>
         <div className="market-filter-note">
           <p id="market-search-scope" className="market-search-scope">
-            {isFixture ? '输入完整条件 ID 可直达详情。' : '列表收录部分交易中的二元市场。输入完整条件 ID 可打开其他市场。'}
+            {isFixture ? '输入完整条件 ID 可直达详情' : '列表收录部分交易中的二元市场，可用完整条件 ID 查找其他市场'}
           </p>
           {conditionPath && (
             <Link id={conditionLinkId} className="research-ghost-link market-id-link" to={conditionPath}
@@ -160,7 +158,7 @@ export function MarketListPage() {
               onClick={(event) => {
                 if (openingCondition && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) event.preventDefault();
               }}>
-              {openingCondition ? '正在打开详情…' : <>按条件 ID 打开详情 <span aria-hidden="true">→</span></>}
+              {openingCondition ? '正在打开详情…' : <>按条件 ID 打开详情 <ArrowRight size={15} aria-hidden="true" /></>}
             </Link>
           )}
         </div>
@@ -171,6 +169,9 @@ export function MarketListPage() {
         <div className="market-count" role="status">
           <strong>{visibleMarkets.length}</strong> 个市场{hasFilters && <> · 已载入 {markets.length} 个</>}
         </div>
+        {hasFilters && visibleMarkets.length > 0 && <button className="button-quiet market-reset" type="button" onClick={clearFilters}>
+          <X size={14} aria-hidden="true" />清除筛选
+        </button>}
       </div>
       {visibleMarkets.length > 0 ? (
         <div className="market-table-wrap ui-table-frame">
@@ -196,22 +197,20 @@ export function MarketListPage() {
                   <tr role="row" key={market.conditionId}>
                     <td role="cell" className="market-cell-title">
                       <Link id={linkId} className="market-link" to={marketDetailPath(market.conditionId)} state={detailState(linkId)}>
-                        <span>{market.question}</span><span className="market-arrow" aria-hidden="true">→</span>
+                        <span>{market.question}</span><ChevronRight className="market-arrow" size={16} aria-hidden="true" />
                       </Link>
-                      {market.eventTitle && <div className="market-context">{market.eventTitle}</div>}
+                      {market.eventTitle && market.eventTitle !== market.question && <div className="market-context">{market.eventTitle}</div>}
                     </td>
                     <td role="cell" className="market-cell-outcomes">
-                      <span className="market-field-label" aria-hidden="true">结果选项</span>
                       <div className="market-values">
-                        {market.outcomeLabels.map((label) => <span key={label}>{label}</span>)}
+                        {market.outcomeLabels.map((label) => <span key={label} data-outcome={label}>{label}</span>)}
                       </div>
                     </td>
                     <td role="cell" className="market-cell-status">
-                      <span className="market-field-label" aria-hidden="true">交易状态</span>
                       <StatusBadge status={market.tradingStatus} />
                     </td>
                     <td role="cell" className="market-cell-date">
-                      <span className="market-field-label" aria-hidden="true">市场结束时间</span>
+                      <span className="market-field-label" aria-hidden="true">结束时间</span>
                       <MarketTime value={market.marketEndUtc} />
                     </td>
                   </tr>
@@ -222,7 +221,6 @@ export function MarketListPage() {
         </div>
       ) : (
         <StatePanel layout="compact"
-          illustration={<PageArt theme="polymarket" kind="empty" />}
           title={hasFilters ? '当前列表没有匹配项' : '暂无二元市场'}
           description={hasFilters ? '试试其他关键词，或输入完整条件 ID。' : '当前数据源没有返回可展示的二元市场。'}
           actions={hasFilters && (

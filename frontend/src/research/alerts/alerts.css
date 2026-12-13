@@ -1,0 +1,29 @@
+.alerts-layout {
+  grid-template-columns: minmax(17rem, .8fr) minmax(0, 1.5fr);
+}
+.alerts-page .research-form p {
+  line-height: 1.6;
+}
+.alerts-page .research-form > .research-primary {
+  width: 100%;
+}
+.alerts-page .alert-rule + .alert-rule {
+  padding-block-start: 14px;
+}
+.alerts-page .research-meta strong {
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.alerts-page .research-tag[data-state='matched'] {
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.alerts-page .alert-delete {
+  color: var(--down);
+}
+@media (max-width: 860px) {
+  .alerts-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

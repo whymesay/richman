@@ -3,8 +3,9 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { loadInstruments } from '../stocks/api';
 import type {
-  Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio,
-  PredictionRecord, Report, ReportClaimRef, ReportSummary, ResearchStatus, Run, Settings, Thesis, WorkspaceResult,
+  AnswerPage, Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, EarningsCalendar, EarningsSurpriseStudy,
+  Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio, PredictionRecord, Report, ReportClaimRef, ReportSummary,
+  ResearchStatus, Run, Screener, Settings, Thesis, WorkspaceResult,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
@@ -41,9 +42,30 @@ export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
   return { settings, instruments };
 }
 export const workspacePath = '/workspace';
-export const loadWorkspace = ({ params, request }: LoaderFunctionArgs) => params.answerId
-  ? readResearch<WorkspaceResult>(`${workspacePath}/${encodeURIComponent(params.answerId)}`, request)
-  : null;
+export async function loadWorkspace({ params, request }: LoaderFunctionArgs) {
+  if (params.answerId) {
+    const result = await readResearch<WorkspaceResult>(`${workspacePath}/${encodeURIComponent(params.answerId)}`, request);
+    return { result, recent: [] };
+  }
+  const recent = await readResearch<AnswerPage>(`${workspacePath}?limit=4`, request);
+  return { result: null, recent: recent.items };
+}
+
+export async function loadAnswers({ request }: LoaderFunctionArgs) {
+  const params = new URL(request.url).searchParams;
+  const offset = Number(params.get('offset'));
+  const query = {
+    q: (params.get('q') ?? '').trim().slice(0, 240),
+    favorites: params.get('favorites') === 'true' ? 'true' : 'false',
+    offset: Number.isSafeInteger(offset) && offset >= 0 ? String(offset) : '0',
+    limit: '20',
+  };
+  const answers = await readResearch<AnswerPage>(`${workspacePath}?${new URLSearchParams(query)}`, request);
+  return { ...answers, offset: Number(query.offset), limit: Number(query.limit), q: query.q, favorites: query.favorites === 'true' };
+}
+
+export const saveFavorite = (id: string, favorite: boolean) =>
+  writeResearch(`${workspacePath}/${encodeURIComponent(id)}/favorite`, { favorite }, 'PUT');
 
 export async function submitWorkspace({ request }: ActionFunctionArgs) {
   const question = (await request.formData()).get('question');
@@ -143,8 +165,33 @@ export const readResearchStatus = (period: Period | null, options: ResearchReadO
   readResearch<ResearchStatus>(`/status${periodQuery(period)}`, options);
 
 export async function loadRadar({ request }: LoaderFunctionArgs) {
-  return { report: await readOverview(null, request) };
+  const reportId = new URL(request.url).searchParams.get('reportId');
+  if (reportId === null) return { report: await readOverview(null, request), archived: false };
+  if (!reportId.trim()) throw new Response(null, { status: 404 });
+  return { report: await readReport(reportId, request), archived: true };
 }
+
+export function readScreener(reportId: string | null, options: ResearchReadOptions) {
+  const search = reportId === null ? '' : `?${new URLSearchParams({ reportId })}`;
+  return readResearch<Screener>(`/screener${search}`, options);
+}
+
+export function loadScreener({ request }: LoaderFunctionArgs) {
+  return readScreener(new URL(request.url).searchParams.get('reportId'), request);
+}
+
+export async function loadEarnings(args: LoaderFunctionArgs) {
+  const query = new URL(args.request.url).searchParams;
+  const filters = new URLSearchParams([...query].filter(([key, value]) => value && ['start', 'end', 'instrument'].includes(key)));
+  const [calendar, instruments] = await Promise.all([
+    readResearch<EarningsCalendar>(`/earnings?${filters}`, args.request), loadInstruments(args),
+  ]);
+  return { calendar, instruments: instruments.filter((instrument) => instrument.assetClass !== 'crypto') };
+}
+
+export const refreshEarnings = () => writeResearch<EarningsCalendar>('/earnings/refresh');
+export const readEarningsStudy = (query: URLSearchParams, signal: AbortSignal) =>
+  readResearch<EarningsSurpriseStudy>(`/earnings/study?${query}`, { signal, cache: 'no-store' });
 
 export async function loadOverview(args: LoaderFunctionArgs) {
   const period = new URL(args.request.url).searchParams.get('period') as Period | null;

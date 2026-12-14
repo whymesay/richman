@@ -1,4 +1,4 @@
-import { Bitcoin, ChartCandlestick, CircleDollarSign, CircleDot, Landmark, Newspaper } from 'lucide-react';
+import { Bitcoin, ChartCandlestick, CircleDollarSign, CircleDot, FileChartColumn, Landmark, Newspaper } from 'lucide-react';
 import type { CredentialProvider } from './contract';
 
 export const markets = [
@@ -8,6 +8,7 @@ export const markets = [
   ['news', '标的新闻', Newspaper],
   ['fx', '美元汇率', CircleDollarSign],
   ['macro', '宏观指标', Landmark],
+  ['filings', '公司披露', FileChartColumn],
   ['prediction', '预测市场', CircleDot],
 ] as const;
 
@@ -47,12 +48,12 @@ export const providers: Record<CredentialProvider, Provider> = {
   },
   gdelt_cloud: {
     name: 'GDELT Cloud', purpose: '宏观指标与公司披露', access: '分模块授权',
-    description: '需在部署配置中启用宏观或财报来源，并有对应模块权限。公司披露与宏观数据的调用顺序独立设置。',
+    description: '在数据源优先级中加入 GDELT Cloud，并确认对应模块的访问权限。公司披露与宏观指标的顺序可独立设置。',
     url: 'https://docs.gdeltcloud.com/API_DOCUMENTATION_GUIDE',
   },
   skewtape: {
     name: 'SkewTape', purpose: '预测市场备选数据', access: '需供应商授权',
-    description: '默认使用 Polymarket 公开接口。需在部署配置中添加 SkewTape 才会尝试该来源。交易和盘口覆盖范围取决于套餐。',
+    description: '默认使用 Polymarket 公开接口。在预测市场的数据源优先级中加入 SkewTape 后，重启后端生效。交易和盘口覆盖范围取决于套餐。',
   },
   openai: {
     name: 'OpenAI', purpose: '单标的云端解读', access: '按用量计费',
@@ -61,7 +62,7 @@ export const providers: Record<CredentialProvider, Provider> = {
   },
   local_model: {
     name: '自部署模型', purpose: '研究报告与工作台解读', access: '按部署设置',
-    description: '请先在部署环境指定模型服务地址与模型名称。仅当该服务要求鉴权时才需要填写密钥。',
+    description: '在研究模型中填写服务地址与模型名称。仅当该服务要求鉴权时才需要填写密钥。',
   },
 };
 

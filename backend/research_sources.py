@@ -1,5 +1,5 @@
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -9,7 +9,7 @@ from hashlib import sha256
 from io import StringIO
 from ipaddress import ip_address
 from itertools import islice
-from os import getenv
+from os import environ
 from time import monotonic
 from typing import Annotated, Literal, Self
 from urllib.parse import parse_qsl, urlsplit
@@ -112,6 +112,8 @@ _FRED_WEB = "https://fred.stlouisfed.org"
 _ALFRED_CSV = "https://alfred.stlouisfed.org/graph/alfredgraph.csv"
 _FRED_TIMEZONE = ZoneInfo("America/Chicago")
 _GDELT_API = "https://gdeltcloud.com/api/v2"
+MACRO_VENDORS = ("fred", "gdelt_cloud")
+FILING_VENDORS = ("sec_edgar", "gdelt_cloud")
 GDELT_MACRO_SOURCE = "gdelt_cloud:macro:"
 GDELT_FILINGS_SOURCE = "gdelt_cloud:filings:"
 _MAX_GDELT_PAGES = 4
@@ -286,6 +288,28 @@ def _configured_feeds[T: _FeedLocation](raw: str, kind: str, model: type[T], lim
         except ValueError:
             errors.append(source)
     return feeds, errors
+
+
+def _valid_sec_agent(agent: str) -> bool:
+    return len(agent) <= 200 and agent.isascii() and agent.isprintable()
+
+
+def validate_source_setting(variable: str, value: str) -> None:
+    """Reject a partial or private source configuration before saving it in settings."""
+    if variable == "RICHMAN_SEC_USER_AGENT":
+        if _valid_sec_agent(value):
+            return
+    elif variable == "RICHMAN_SEC_CIKS":
+        _, invalid = _sec_companies(value)
+        if not invalid:
+            return
+    elif variable == "RICHMAN_RESEARCH_RSS":
+        feeds, errors = _configured_feeds(value, "rss", _Feed, _MAX_RSS_FEEDS)
+        if not errors:
+            for _, feed in feeds:
+                _source_url(str(feed.url), original=True)
+            return
+    raise ValueError("Invalid research source setting")
 
 
 def _client() -> httpx.Client:
@@ -778,25 +802,31 @@ class ResearchSources:
     macro_vendors: tuple[str, ...]
     filing_vendors: tuple[str, ...]
 
+    @property
+    def has_rss_feeds(self) -> bool:
+        return bool(self._feeds)
+
     @classmethod
     def from_env(
         cls, *, fred_key: str = "", gdelt_key: str = "",
         calendars: Callable[[], Sequence[CalendarSubscription]] | None = None,
+        macro_order: tuple[str, ...] = (), filing_order: tuple[str, ...] = (),
+        config: Mapping[str, str] = environ,
     ) -> Self:
-        macro_order = vendor_order("RICHMAN_MACRO_VENDORS", ("fred", "gdelt_cloud"))
+        macro_order = macro_order or vendor_order("RICHMAN_MACRO_VENDORS", MACRO_VENDORS)
         public_fred = not demo_data_enabled()
-        filing_order = vendor_order("RICHMAN_FILINGS_VENDORS", ("sec_edgar", "gdelt_cloud"))
+        filing_order = filing_order or vendor_order("RICHMAN_FILINGS_VENDORS", FILING_VENDORS)
         fred_key = fred_key.strip()
-        sec_agent = getenv("RICHMAN_SEC_USER_AGENT", "").strip()
-        raw_ciks = getenv("RICHMAN_SEC_CIKS", "").strip()
+        sec_agent = config.get("RICHMAN_SEC_USER_AGENT", "").strip()
+        raw_ciks = config.get("RICHMAN_SEC_CIKS", "").strip()
         gdelt_key = gdelt_key.strip()
-        feeds, errors = _configured_feeds(getenv("RICHMAN_RESEARCH_RSS", "").strip(), "rss", _Feed, _MAX_RSS_FEEDS)
+        feeds, errors = _configured_feeds(config.get("RICHMAN_RESEARCH_RSS", "").strip(), "rss", _Feed, _MAX_RSS_FEEDS)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", fred_key):
             if ("fred" in macro_order and (fred_key or not public_fred)) or (not macro_order and fred_key):
                 errors.append("fred:config")
             fred_key = ""
         use_sec = not filing_order or "sec_edgar" in filing_order
-        sec_invalid = bool(sec_agent) and (len(sec_agent) > 200 or not sec_agent.isascii() or not sec_agent.isprintable())
+        sec_invalid = bool(sec_agent) and not _valid_sec_agent(sec_agent)
         if sec_invalid:
             sec_agent = ""
         if (use_sec and sec_agent) or "gdelt_cloud" in filing_order:

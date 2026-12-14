@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowUpRight, ChartNoAxesCombined, History, Landmark, Layers, Plus, Send, TrendingUpDown } from 'lucide-react';
+import {
+  ArrowUpRight, BellRing, Bot, CalendarDays, ChartNoAxesCombined, CircleDot, History, KeyRound, Landmark,
+  Layers, Newspaper, Plus, Send, Server, SlidersHorizontal, Timer, TrendingUpDown,
+} from 'lucide-react';
 import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { canTrackMarket, marketDetailPath } from '../prediction-markets/contract';
@@ -19,11 +22,13 @@ import { AnswerList } from './AnswerHistory';
 import { MacroCalendar, MacroDetailsButton, MacroExplorer } from './MacroExplorer';
 import { RefreshReport } from './boards/RefreshReport';
 import { CredentialEditor } from './CredentialEditor';
+import { DeploymentReference, IntegrationEditor } from './IntegrationEditor';
+import './settings.css';
 import { FeedRoutes } from './FeedRoutes';
 import { EventFeed } from './EventFeed';
 import type {
   CalendarSubscription, CounterEvidenceDecision, CpiSync, Evidence, FinancialEvent, Hypothesis, MacroSeries,
-  ModelDiagnostic, Monitor, MonitorDraft, Period,
+  Monitor, MonitorDraft, Period,
   Report, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel, macroUnit } from './macroSources';
@@ -32,7 +37,7 @@ import type { EvidenceLinkFor } from './ui';
 import {
   ArchiveForm, ArchivePager, ArchivedClaim, Claims, CounterEvidenceActions, DataTable, EvidenceLinks,
   EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel, NewResearchNotice, Panel, SourcesTable,
-  ThesisReviewDetails, archiveClearPath, formatNumber, modelDiagnosticLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel,
+  ThesisReviewDetails, archiveClearPath, formatNumber, periodLabel, sourceLabel, thesisLabel, triggerLabel,
   useResearchAction,
 } from './ui';
 import { useVisibleResearch } from './useVisibleResearch';
@@ -533,7 +538,7 @@ export function MacroPage() {
         <details className="macro-details"><MacroDetailsButton />{observationsTable}</details>
       </> : observationsTable}
       <div className="research-grid macro-utilities">
-        <Panel title="经济事件日历" action={<Link className="text-link" to="/settings">管理订阅</Link>}>
+        <Panel title="经济事件日历" action={<Link className="text-link" to="/settings?section=subscriptions">管理订阅</Link>}>
           <MacroCalendar releases={source.calendar} />
         </Panel>
         <Panel title="历史版本回查"><form className="research-form" onChange={task.clearProblem} onSubmit={(event) => {
@@ -893,48 +898,47 @@ function CalendarEditor({ subscriptions, revision }: { subscriptions: CalendarSu
   </Panel>;
 }
 
+const settingsSections = [
+  ['credentials', 'API 凭据', KeyRound],
+  ['sources', '数据源优先级', SlidersHorizontal],
+  ['models', '研究模型', Bot],
+  ['news', '新闻与披露', Newspaper],
+  ['prediction', '预测市场', CircleDot],
+  ['notifications', '通知渠道', BellRing],
+  ['research', '研究与调度', Timer],
+  ['subscriptions', '关注与日历', CalendarDays],
+  ['deployment', '部署环境', Server],
+] as const;
+
 export function SettingsPage() {
-  const { settings, instruments } = useLoaderData<typeof loadInstrumentSettings>();
-  const [modelTest, setModelTest] = useState<ModelDiagnostic | null>(null);
-  const task = useResearchAction();
-  return <><PageHeading title="系统设置" description="管理关注标的、日历订阅、供应商凭据与自部署研究模型。">
+  const { settings, instruments, integrations } = useLoaderData<typeof loadInstrumentSettings>();
+  const [query] = useSearchParams();
+  const section = settingsSections.find(([id]) => query.get('section') === id)?.[0] ?? 'credentials';
+  const mode = settings.dataMode === 'live' ? '真实行情' : '本地样例';
+  return <><PageHeading title="系统设置"
+    description={`${mode} · 后台调度${settings.automatic ? '已启用' : '已暂停'} · 研究通知${settings.notify ? '已配置' : '未配置'}`}>
+    <Link className="research-ghost-link" to="/agents">管理自动研究任务</Link>
     <Link className="research-ghost-link" to="/sources">查看数据源</Link>
   </PageHeading>
-    <div className="research-stack">
-      <Panel title="运行配置" action={<Link className="text-link" to="/agents">管理自动研究任务</Link>}>
-        <dl className="research-metrics settings-metrics">
-          <div><dt>数据模式</dt><dd>{settings.dataMode === 'live' ? '真实行情' : settings.dataMode === 'demo' ? '本地样例' : '未提供'}</dd></div>
-          <div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
-          <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
-        </dl>
-        <p className="research-meta">个人账本保存在本机。行情和预测市场仅供查阅，任何操作都不会向券商或交易所下单。</p>
-      </Panel>
-      <div className="research-grid">
-        <div className="research-stack">
-          <WatchlistPanel settings={settings} instruments={instruments} />
-          <CalendarEditor subscriptions={settings.calendarSubscriptions} revision={settings.calendarSubscriptionsRevision} />
-        </div>
-        <div className="research-stack">
-          <Panel title="API 凭据" headingId="api-credentials">
-            <p className="research-note">公开行情无需密钥。可选密钥保存在本机，页面不会回显。后台采集也会使用供应商额度。<Link to="/sources" className="text-link">查看调用顺序</Link></p>
-            <CredentialEditor settings={settings} />
-          </Panel>
-          <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" aria-busy={task.busy} disabled={task.busy}
-            onClick={() => void task.execute(async () => {
-              setModelTest(null);
-              setModelTest(await writeResearch<ModelDiagnostic>('/settings/model-test'));
-            })}>{task.busy ? '正在测试…' : '测试连接与输出'}</button>}>
-            <dl className="research-facts">
-              <div><dt>自部署模型</dt><dd>{settings.localModel ?? (settings.modelConfigError
-                ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</>
-                : '未配置，使用本地规则。')}</dd></div>
-            </dl>
-            <p className="research-note">通过环境变量 <code>RICHMAN_LOCAL_MODEL_URL</code> 和 <code>RICHMAN_LOCAL_MODEL</code> 启用研究报告和工作台的模型解读。
-              如需信任额外主机，请设置 <code>RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS</code>。在上方填写自部署模型的 API 密钥（如需鉴权）。OpenAI 凭据用于单标的云端解读。</p>
-            {modelTest && <Notice tone={modelTest.status === 'ok' ? 'success' : 'warning'} announce="polite">{modelDiagnosticLabel(modelTest)}</Notice>}
-            <Feedback {...task} />
-          </Panel>
-        </div>
+    <div className="settings-layout">
+      <nav className="settings-nav" aria-label="设置分类">
+        {settingsSections.map(([id, label, Icon]) => <Link key={id} aria-current={section === id ? 'page' : undefined}
+          to={id === 'credentials' ? '/settings' : `/settings?section=${id}`} preventScrollReset>
+          <Icon size={17} aria-hidden="true" />{label}
+        </Link>)}
+      </nav>
+      <div className="research-stack">
+        {section === 'credentials' ? <Panel title="API 凭据" headingId="api-credentials"
+          action={<span className="research-tag">已配置 {settings.credentials.length} 家</span>}>
+          <p className="research-note">公开行情无需密钥。密钥保存在本机，页面不会回显。后台采集也会使用供应商额度。</p>
+          <CredentialEditor settings={settings} />
+        </Panel> : section === 'sources' ? <FeedRoutes settings={settings} prioritiesOnly /> :
+          section === 'subscriptions' ? <>
+            <WatchlistPanel settings={settings} instruments={instruments} />
+            <CalendarEditor subscriptions={settings.calendarSubscriptions} revision={settings.calendarSubscriptionsRevision} />
+          </> : section === 'deployment' ? <DeploymentReference integrations={integrations} /> :
+            <IntegrationEditor key={section} section={section} integrations={integrations} settings={settings} />}
+        <p className="research-muted settings-footnote">个人账本保存在本机。行情和预测市场仅供查阅，任何操作都不会向券商或交易所下单。</p>
       </div>
     </div>
   </>;

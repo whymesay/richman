@@ -140,6 +140,20 @@ export interface Run {
 export type CredentialProvider = 'alpaca' | 'massive' | 'alpha_vantage' | 'finnhub' | 'fred' | 'gdelt_cloud' | 'skewtape' | 'openai' | 'local_model';
 export interface CalendarSubscription { name: string; url: string; instruments: string[] }
 export interface FeedOrderEdit { vendors: string[] | null; previous: string[] | null }
+export interface IntegrationField {
+  env: string;
+  value: string | null;
+  source: 'default' | 'settings' | 'environment';
+  secret: boolean;
+}
+export interface Integrations {
+  revision: string;
+  fields: Record<string, IntegrationField>;
+}
+export interface IntegrationEdit {
+  revision: string;
+  changes: Record<string, string | null>;
+}
 export interface Settings {
   dataMode: 'demo' | 'live';
   feedRoutes: Record<string, string[]>;

@@ -1,7 +1,8 @@
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
+from os import environ
 from threading import Lock
 
 from exchange_calendars import get_calendar
@@ -181,7 +182,7 @@ class NewsVendors:
 def equity_and_news_from_env(
     *, alpaca_key_id: str = "", alpaca_secret_key: str = "", massive_key: str = "", alpha_key: str = "",
     finnhub_key: str = "", equity_order: tuple[str, ...] = (), news_order: tuple[str, ...] = (),
-    catalog: EquityCatalog | None = None,
+    catalog: EquityCatalog | None = None, config: Mapping[str, str] = environ,
 ) -> tuple[MarketDataProvider | None, NewsVendors | None]:
     catalog = catalog or EquityCatalog()
     equity_order = equity_order or vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
@@ -222,4 +223,4 @@ def equity_and_news_from_env(
         remote["alpha_vantage"] = alpha.news
     if finnhub is not None and "finnhub" in news_order:
         remote["finnhub"] = finnhub.news
-    return equity, NewsVendors(news_order, remote, massive, AIHotNews.from_env() if "aihot" in news_order else None)
+    return equity, NewsVendors(news_order, remote, massive, AIHotNews.available(config) if "aihot" in news_order else None)

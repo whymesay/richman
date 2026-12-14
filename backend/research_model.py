@@ -2,10 +2,10 @@ import asyncio
 import ipaddress
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from itertools import chain, islice
 from math import isfinite
-from os import getenv
+from os import environ, getenv
 from typing import Annotated, Self
 from unicodedata import normalize
 
@@ -96,29 +96,14 @@ class LocalResearchModel:
         self.max_tokens = max_tokens
 
     @classmethod
-    def from_env(cls, *, api_key: str = "") -> tuple[Self | None, str | None]:
-        url = getenv("RICHMAN_LOCAL_MODEL_URL", "").strip()
-        name = getenv("RICHMAN_LOCAL_MODEL", "").strip()
+    def from_env(cls, *, api_key: str = "", config: Mapping[str, str] = environ) -> tuple[Self | None, str | None]:
+        url = config.get("RICHMAN_LOCAL_MODEL_URL", "").strip()
+        name = config.get("RICHMAN_LOCAL_MODEL", "").strip()
         api_key = api_key.strip()
+        # Only the operator can expand the set of hosts eligible to receive evidence and credentials.
         hosts = getenv("RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS", "").strip()
-        timeout_setting = getenv("RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS", "").strip()
-        tokens_setting = getenv("RICHMAN_LOCAL_MODEL_MAX_TOKENS", "").strip()
-        if not any((url, name, api_key, hosts, timeout_setting, tokens_setting)):
-            return None, None
-        trusted_hosts = {host.strip().lower() for host in hosts.split(",")}
-        try:
-            endpoint = httpx.URL(url)
-            if (endpoint.scheme not in {"http", "https"} or not endpoint.host or endpoint.userinfo
-                    or any(char in url for char in "?#\\") or endpoint.port is not None and not 1 <= endpoint.port <= 65_535
-                    or not (_local_host(endpoint.host) or endpoint.host in trusted_hosts)):
-                return None, "RICHMAN_LOCAL_MODEL_URL"
-            endpoint = endpoint.copy_with(raw_path=endpoint.raw_path.rstrip(b"/") + b"/chat/completions")
-        except (httpx.InvalidURL, ValueError):
-            return None, "RICHMAN_LOCAL_MODEL_URL"
-        if not name or len(name) > 120:
-            return None, "RICHMAN_LOCAL_MODEL"
-        if any(not "!" <= char <= "~" for char in api_key):
-            return None, "invalid_credentials"
+        timeout_setting = config.get("RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS", "").strip()
+        tokens_setting = config.get("RICHMAN_LOCAL_MODEL_MAX_TOKENS", "").strip()
         try:
             timeout = float(timeout_setting) if timeout_setting else DEFAULT_TIMEOUT
         except ValueError:
@@ -131,6 +116,23 @@ class LocalResearchModel:
             return None, "RICHMAN_LOCAL_MODEL_MAX_TOKENS"
         if max_tokens <= 0:
             return None, "RICHMAN_LOCAL_MODEL_MAX_TOKENS"
+        if not url and not name:
+            return None, None
+        trusted_hosts = {host.strip().lower() for host in hosts.split(",")}
+        try:
+            endpoint = httpx.URL(url)
+            if (endpoint.scheme not in {"http", "https"} or not endpoint.host or endpoint.userinfo
+                    or not url.isprintable() or any(char.isspace() or char in "?#\\" for char in url)
+                    or endpoint.port is not None and not 1 <= endpoint.port <= 65_535
+                    or not (_local_host(endpoint.host) or endpoint.host in trusted_hosts)):
+                return None, "RICHMAN_LOCAL_MODEL_URL"
+            endpoint = endpoint.copy_with(raw_path=endpoint.raw_path.rstrip(b"/") + b"/chat/completions")
+        except (httpx.InvalidURL, ValueError):
+            return None, "RICHMAN_LOCAL_MODEL_URL"
+        if not name or len(name) > 120:
+            return None, "RICHMAN_LOCAL_MODEL"
+        if any(not "!" <= char <= "~" for char in api_key):
+            return None, "invalid_credentials"
         return cls(endpoint, name, api_key=api_key, timeout=timeout, max_tokens=max_tokens), None
 
     async def read(

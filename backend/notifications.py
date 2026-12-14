@@ -1,6 +1,7 @@
 import logging
+from collections.abc import Mapping
 from hashlib import sha256
-from os import getenv
+from os import environ, getenv
 from urllib.parse import urlsplit
 
 from apprise import Apprise, AppriseResultStatus
@@ -11,13 +12,27 @@ from .research_models import ResearchReport, Signal
 
 logger = logging.getLogger("uvicorn.error.richman.notifications")
 
+# The deployment environment may enable other Apprise plugins. Browser edits
+# must not enable plugins that execute commands or write local files.
+_REMOTE_CHANNELS = {
+    "tgram", "feishu", "lark", "discord", "slack", "json", "jsons", "mailto", "mailtos", "bark", "barks",
+    "dingtalk", "wechat", "wecombot", "ntfy", "ntfys", "pover", "gotify", "gotifys", "pushplus", "wxpusher",
+}
 
-def brief_notifier_from_env() -> Apprise | None:
-    return notifier_from_env("RICHMAN_BRIEF_NOTIFICATION_URLS")
+
+def validate_notification_urls(value: str) -> None:
+    urls = value.split()
+    logging.getLogger("apprise").disabled = True
+    if not urls or len(urls) > 32:
+        raise ValueError("Invalid channel count")
+    for url in urls:
+        scheme, _, target = url.partition("://")
+        if not target or scheme not in _REMOTE_CHANNELS or not Apprise().add([url]):
+            raise ValueError("Invalid notification URL")
 
 
-def notifier_from_env(variable: str) -> Apprise | None:
-    urls = getenv(variable, "").split()
+def brief_notifier_from_env(config: Mapping[str, str] = environ) -> Apprise | None:
+    urls = config.get("RICHMAN_BRIEF_NOTIFICATION_URLS", "").split()
     if not urls:
         return None
 
@@ -30,8 +45,8 @@ def notifier_from_env(variable: str) -> Apprise | None:
     return notifier if notifier else None
 
 
-def research_notifiers_from_env() -> dict[str, Apprise]:
-    urls = getenv("RICHMAN_RESEARCH_NOTIFICATION_URLS", "").split()
+def research_notifiers_from_env(config: Mapping[str, str] = environ) -> dict[str, Apprise]:
+    urls = config.get("RICHMAN_RESEARCH_NOTIFICATION_URLS", "").split()
     if urls:
         logging.getLogger("apprise").disabled = True
     channels = {}
@@ -44,12 +59,16 @@ def research_notifiers_from_env() -> dict[str, Apprise]:
     return channels
 
 
-def research_report_base_url() -> str:
-    url = getenv("RICHMAN_RESEARCH_APP_URL", "").strip().rstrip("/") or "http://localhost:5173"
+def research_report_base_url(config: Mapping[str, str] = environ) -> str:
+    port = getenv("RICHMAN_PORT", "")
+    if not port.isascii() or not port.isdigit() or len(port) > 5 or not 1 <= int(port) <= 65535:
+        port = "5173"
+    url = (config.get("RICHMAN_RESEARCH_APP_URL", "").strip() or f"http://localhost:{port}").rstrip("/")
     try:
         parts = urlsplit(url)
         if (parts.scheme in ("http", "https") and parts.hostname and parts.username is None
-                and not parts.query and not parts.fragment and not any(char.isspace() for char in url)):
+                and parts.port != 0 and not parts.query and not parts.fragment and "\\" not in url
+                and url.isprintable() and not any(char.isspace() for char in url)):
             return url
     except ValueError:
         pass

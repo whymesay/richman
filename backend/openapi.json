@@ -2331,6 +2331,79 @@
         }
       }
     },
+    "/api/v1/research/settings/integrations": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Integrations",
+        "operationId": "integrations_api_v1_research_settings_integrations_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Save Integrations",
+        "operationId": "save_integrations_api_v1_research_settings_integrations_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Settings changed (integrations_changed) or locked (integration_locked).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid integration edit (invalid_integration or invalid_<field>).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Integration storage unavailable (integration_storage_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/settings/model-test": {
       "post": {
         "tags": [
@@ -10369,6 +10442,103 @@
           "timezone"
         ],
         "title": "Instrument"
+      },
+      "IntegrationEdit": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Revision"
+          },
+          "changes": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "password",
+                  "writeOnly": true
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "maxProperties": 20,
+            "minProperties": 1,
+            "title": "Changes",
+            "description": "Only submit changed fields. Null restores the default. Omit unchanged secrets."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "changes"
+        ],
+        "title": "IntegrationEdit"
+      },
+      "IntegrationField": {
+        "properties": {
+          "env": {
+            "type": "string",
+            "title": "Env"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "default",
+              "settings",
+              "environment"
+            ],
+            "title": "Source"
+          },
+          "secret": {
+            "type": "boolean",
+            "title": "Secret"
+          }
+        },
+        "type": "object",
+        "required": [
+          "env",
+          "value",
+          "source",
+          "secret"
+        ],
+        "title": "IntegrationField"
+      },
+      "IntegrationView": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/IntegrationField"
+            },
+            "type": "object",
+            "title": "Fields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "fields"
+        ],
+        "title": "IntegrationView"
       },
       "Lab": {
         "properties": {

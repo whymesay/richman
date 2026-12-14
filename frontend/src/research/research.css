@@ -302,11 +302,6 @@
 @media (max-width: 420px) {
   .research-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 480px) {
-  .settings-metrics { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .settings-metrics > div { grid-template: auto / minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 10px 12px; }
-  .settings-metrics dd { font-size: 1rem; text-align: end; }
-}
 @media (max-width: 370px) {
   .research-date-fields { grid-template-columns: minmax(0, 1fr); }
 }

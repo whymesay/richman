@@ -1,0 +1,193 @@
+"""Application-local integrations. Only the named options below are writable from the UI."""
+
+from collections.abc import Collection, Mapping
+from os import getenv
+from typing import Literal
+
+import httpx
+from pydantic import BaseModel, Field, SecretStr, TypeAdapter
+
+from .aihot import AIHotNews, InvalidAIHotUrl
+from .cloud import DEFAULT_MODEL
+from .credentials import CredentialStore
+from .notifications import research_report_base_url, validate_notification_urls
+from .research_model import DEFAULT_MAX_TOKENS, DEFAULT_TIMEOUT, LocalResearchModel
+from .research_models import ConditionId, Input, PolymarketAssociation
+from .research_sources import validate_source_setting
+from .research_store import ResearchConflict
+
+
+_VARIABLES = {
+    "localModelUrl": "RICHMAN_LOCAL_MODEL_URL",
+    "localModel": "RICHMAN_LOCAL_MODEL",
+    "localModelTimeoutSeconds": "RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS",
+    "localModelMaxTokens": "RICHMAN_LOCAL_MODEL_MAX_TOKENS",
+    "openaiModel": "OPENAI_MODEL",
+    "aihotUrl": "RICHMAN_AIHOT_URL",
+    "aihotQueries": "RICHMAN_AIHOT_QUERIES",
+    "secUserAgent": "RICHMAN_SEC_USER_AGENT",
+    "secCiks": "RICHMAN_SEC_CIKS",
+    "researchRss": "RICHMAN_RESEARCH_RSS",
+    "researchInstruments": "RICHMAN_RESEARCH_INSTRUMENTS",
+    "researchDerivatives": "RICHMAN_RESEARCH_DERIVATIVES",
+    "researchPolymarketCondition": "RICHMAN_RESEARCH_POLYMARKET_CONDITION",
+    "researchPolymarketAssociations": "RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS",
+    "researchNotificationUrls": "RICHMAN_RESEARCH_NOTIFICATION_URLS",
+    "briefNotificationUrls": "RICHMAN_BRIEF_NOTIFICATION_URLS",
+    "researchAppUrl": "RICHMAN_RESEARCH_APP_URL",
+    "polymarketWebhookUrl": "RICHMAN_POLYMARKET_WEBHOOK_URL",
+    "researchAuto": "RICHMAN_RESEARCH_AUTO",
+    "equityDirectory": "RICHMAN_EQUITY_DIRECTORY",
+}
+_SECRETS = {"researchNotificationUrls", "briefNotificationUrls", "polymarketWebhookUrl"}
+# Legacy deployment inputs can contain private links or contact details, even if malformed.
+_HIDE_ENV = {"localModelUrl", "aihotUrl", "researchRss", "secUserAgent", "researchAppUrl"}
+_ASSOCIATIONS = TypeAdapter(dict[ConditionId, PolymarketAssociation])
+
+
+class InvalidIntegration(ValueError):
+    """An input error with a stable field code, never the submitted value."""
+
+
+class IntegrationField(BaseModel):
+    env: str
+    value: str | None
+    source: Literal["default", "settings", "environment"]
+    secret: bool
+
+
+class IntegrationView(BaseModel):
+    revision: str
+    fields: dict[str, IntegrationField]
+
+
+class IntegrationEdit(Input):
+    revision: str = Field(min_length=1, max_length=64)
+    changes: dict[str, SecretStr | None] = Field(
+        min_length=1, max_length=len(_VARIABLES),
+        description="Only submit changed fields. Null restores the default. Omit unchanged secrets.",
+    )
+
+
+def associations_for(config: Mapping[str, str], instruments: Collection[str]) -> dict[str, PolymarketAssociation]:
+    try:
+        result = _ASSOCIATIONS.validate_json(config.get("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS") or "{}")
+    except ValueError:
+        raise ValueError("Invalid RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS") from None
+    if any(asset not in instruments for item in result.values() for asset in item.instruments):
+        raise ValueError("RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS contains an unknown instrument ID")
+    return result
+
+
+def _validate(key: str, value: str, config: dict[str, str], instruments: Collection[str]) -> None:
+    if not value or len(value) > 65_536 or "\x00" in value:
+        raise ValueError
+    if key in ("researchAuto", "equityDirectory"):
+        if value not in ("0", "1"):
+            raise ValueError
+    elif key in ("openaiModel", "localModel"):
+        if len(value) > 120 or not value.isprintable():
+            raise ValueError
+    elif key in ("secUserAgent", "secCiks", "researchRss"):
+        validate_source_setting(_VARIABLES[key], value)
+    elif key == "researchInstruments":
+        assets = [item.strip() for item in value.split(",")]
+        if any(item not in instruments for item in assets) or len(assets) != len(set(assets)):
+            raise ValueError
+    elif key == "researchDerivatives":
+        if value != "binance":
+            raise ValueError
+    elif key == "researchPolymarketCondition":
+        TypeAdapter(ConditionId).validate_python(value)
+    elif key == "researchPolymarketAssociations":
+        associations_for(config, instruments)
+    elif key in ("briefNotificationUrls", "researchNotificationUrls"):
+        validate_notification_urls(value)
+    elif key == "researchAppUrl":
+        research_report_base_url(config)
+    elif key == "polymarketWebhookUrl":
+        url = httpx.URL(value)
+        if (url.scheme not in ("http", "https") or not url.host or url.userinfo or url.fragment
+                or url.port is not None and not 1 <= url.port <= 65535 or "\\" in value
+                or not value.isprintable() or any(char.isspace() for char in value)):
+            raise ValueError
+
+
+def _validate_pairs(changed: Collection[str], config: dict[str, str], instruments: Collection[str]) -> None:
+    if "aihotUrl" in changed or "aihotQueries" in changed:
+        try:
+            news = AIHotNews.from_env(config)
+            if news and any(asset not in instruments for asset in news.queries):
+                raise ValueError
+        except InvalidAIHotUrl:
+            raise InvalidIntegration("invalid_aihotUrl") from None
+        except ValueError:
+            raise InvalidIntegration("invalid_aihotQueries") from None
+    if any(key.startswith("localModel") for key in changed):
+        _, error = LocalResearchModel.from_env(config=config)
+        if error:
+            key = next(key for key, variable in _VARIABLES.items() if variable == error)
+            raise InvalidIntegration(f"invalid_{key}")
+
+
+class Integrations:
+    def __init__(self, credentials: CredentialStore, *, automatic: bool = True):
+        self._store = credentials
+        self._environment = {name: value for name in _VARIABLES.values() if (value := getenv(name, "").strip())}
+        self._defaults = {
+            "localModelTimeoutSeconds": f"{DEFAULT_TIMEOUT:g}", "localModelMaxTokens": str(DEFAULT_MAX_TOKENS),
+            "openaiModel": DEFAULT_MODEL, "researchAppUrl": research_report_base_url({}),
+            "researchAuto": "1" if automatic else "0", "equityDirectory": "1",
+        }
+        self._reload()
+
+    def _reload(self) -> None:
+        self._revision, self._saved = self._store.integrations()
+        self.values = self._saved | self._environment
+
+    def view(self, default_assets: list[str]) -> IntegrationView:
+        fields = {}
+        for key, name in _VARIABLES.items():
+            locked = name in self._environment
+            hidden = key in _SECRETS or (locked and key in _HIDE_ENV)
+            value = self.values.get(name, self._defaults.get(key))
+            if key == "researchInstruments" and value is None:
+                value = ",".join(default_assets)
+            if key in ("researchAuto", "equityDirectory"):
+                value = "1" if value == "1" else "0"
+            if key == "researchDerivatives":
+                value = "binance" if value and value.lower() == "binance" else None
+            fields[key] = IntegrationField(
+                env=name, secret=key in _SECRETS,
+                source="environment" if locked else "settings" if name in self._saved else "default",
+                value=None if hidden else value,
+            )
+        return IntegrationView(revision=self._revision, fields=fields)
+
+    def save(self, edit: IntegrationEdit, instruments: Collection[str]) -> None:
+        if edit.revision != self._revision:
+            raise ResearchConflict("integrations_changed")
+        if not edit.changes.keys() <= _VARIABLES.keys():
+            raise InvalidIntegration("invalid_integration")
+        saved = self._saved.copy()
+        for key, change in edit.changes.items():
+            name = _VARIABLES[key]
+            if name in self._environment:
+                raise ResearchConflict("integration_locked")
+            if change is None:
+                saved.pop(name, None)
+            else:
+                saved[name] = change.get_secret_value().strip()
+        values = saved | self._environment
+        for key, change in edit.changes.items():
+            if change is not None:
+                try:
+                    _validate(key, values[_VARIABLES[key]], values, instruments)
+                except (ValueError, httpx.InvalidURL):
+                    raise InvalidIntegration(f"invalid_{key}") from None
+        _validate_pairs(edit.changes.keys(), values, instruments)
+        revision = self._store.save_integrations(self._revision, saved)
+        if revision is None:
+            self._reload()
+            raise ResearchConflict("integrations_changed")
+        self._revision, self._saved, self.values = revision, saved, values

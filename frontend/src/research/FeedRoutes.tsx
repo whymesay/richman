@@ -18,8 +18,8 @@ function access(vendor: string, settings: Settings) {
   if (publicVendors.has(vendor) || (settings.dataMode === 'live' && vendor === 'fred')) {
     return { label: '公开', state: 'public' };
   }
-  if (vendor === 'aihot') return settings.configured.includes('AIHOT')
-    ? { label: '已配置', state: 'key' } : { label: '待配置', state: 'off' };
+  if (vendor === 'aihot' || vendor === 'sec_edgar') return settings.configured.includes(sourceLabel[vendor])
+    ? { label: '已配置', state: 'key' } : { label: '待启用', state: 'off' };
   return { label: '缺密钥', state: 'off' };
 }
 
@@ -40,8 +40,9 @@ function FeedEditor({ feed, title, settings }: { feed: string; title: string; se
   const saved = settings.feedRoutes[feed] ?? [];
   const name = `调整${title}优先级`;
   const available = options.filter(vendor => !draft.includes(vendor));
-  const publicOnly = [...draft, ...available].filter(vendor => publicVendors.has(vendor));
-  const ready = draft.some(vendor => access(vendor, settings).state !== 'off');
+  const publicOnly = [...draft, ...available].filter(vendor =>
+    publicVendors.has(vendor) || (settings.dataMode === 'live' && vendor === 'fred'));
+  const ready = draft.some(vendor => access(vendor, settings).state !== 'off' || vendor === 'aihot' || vendor === 'sec_edgar');
 
   function open() {
     task.clearFeedback();
@@ -109,7 +110,8 @@ function FeedEditor({ feed, title, settings }: { feed: string; title: string; se
             </button>)}
           </div>
         </>}
-        <p className="research-muted">保存后对新请求生效。已生成的报告和已打开的推送连接保留原来源。</p>
+        <p className="research-muted">{feed === 'prediction' ? '保存后需重启后端，预测市场才会使用新的顺序。' :
+          '保存后对新请求生效。已生成的报告和已打开的推送连接保留原来源。'}</p>
         <Feedback {...task} />
       </div>
       <footer className="ui-dialog-actions">
@@ -123,18 +125,18 @@ function FeedEditor({ feed, title, settings }: { feed: string; title: string; se
   </>;
 }
 
-export function FeedRoutes({ settings }: { settings: Settings }) {
+export function FeedRoutes({ settings, prioritiesOnly = false }: { settings: Settings; prioritiesOnly?: boolean }) {
   if (!settings.feedRoutes || !settings.feedChoices || !settings.feedOverrides || !settings.dataMode) {
     return <p className="research-muted">当前服务未提供数据源顺序。更新后端后即可调整。</p>;
   }
   const demo = settings.dataMode === 'demo';
-  return <div className="source-routes">
+  return <div className={prioritiesOnly ? 'source-routes priorities-only' : 'source-routes'}>
     <section className="research-panel route-priorities" aria-labelledby="route-title">
       <header className="research-panel-heading">
         <h2 id="route-title">数据源优先级</h2>
         <span className="research-tag" data-state={demo ? 'empty' : 'fresh'}>{demo ? '样例模式' : '真实数据模式'}</span>
       </header>
-      <p className="research-note">{demo ? '样例模式下保留部署配置。启用真实数据模式后，可在此调整日线、新闻和汇率来源。'
+      <p className="research-note">{demo ? '样例模式下保留部署配置。启用真实数据模式后，可在此调整各类来源。'
         : '从左到右依次尝试，跳过未配置的来源。默认优先使用无需密钥的公开接口，日线按整组切换。'}</p>
       <ul className="route-list">
         {markets.map(([feed, title, Icon]) => {
@@ -151,10 +153,11 @@ export function FeedRoutes({ settings }: { settings: Settings }) {
         })}
       </ul>
       <p className="research-muted route-explain">
-        <LockKeyhole size={13} aria-hidden="true" />锁定项由部署配置管理。密钥状态仅表示已保存，实际可用性请查看采集记录。
+        <LockKeyhole size={13} aria-hidden="true" />锁定项由部署配置管理。预测市场顺序重启后端后生效。密钥状态仅表示已保存。
       </p>
+      <p className="research-muted">在<Link className="text-link" to="/settings?section=news">新闻与披露</Link>配置 AIHOT 和 SEC EDGAR。</p>
     </section>
-    <section className="research-panel optional-feeds" aria-labelledby="optional-title">
+    {!prioritiesOnly && <section className="research-panel optional-feeds" aria-labelledby="optional-title">
       <header className="research-panel-heading">
         <h2 id="optional-title">可选 API</h2>
         <Link to="/settings#api-credentials" className="text-link">管理凭据<ArrowUpRight size={14} aria-hidden="true" /></Link>
@@ -169,6 +172,6 @@ export function FeedRoutes({ settings }: { settings: Settings }) {
           <ChevronRight size={15} aria-hidden="true" />
         </Link>
       </li>)}</ul>
-    </section>
+    </section>}
   </div>;
 }

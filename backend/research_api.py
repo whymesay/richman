@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from .credentials import ApiCredential, CredentialProvider
 from .exchange_rates import FxCurrency, FxReference
+from .integrations import IntegrationEdit, IntegrationView, InvalidIntegration
 from .market import DISPLAY_SESSIONS, NEW_YORK
 from .market_live import equity_hours
 from .models import ApiError, DailyBar, Overview, SourceMeta, UtcDatetime
@@ -526,6 +527,11 @@ class CredentialInput(Input):
 
 
 class _CredentialRoute(APIRoute):
+    """Keep sensitive request bodies out of FastAPI validation errors."""
+
+    invalid_input = "invalid_credentials"
+    storage_error = "credential_storage_unavailable"
+
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
         handle = super().get_route_handler()
 
@@ -533,9 +539,9 @@ class _CredentialRoute(APIRoute):
             try:
                 return await handle(request)
             except RequestValidationError:
-                raise HTTPException(422, "invalid_credentials") from None
+                raise HTTPException(422, self.invalid_input) from None
             except (OSError, sqlite3.Error):
-                raise HTTPException(503, "credential_storage_unavailable") from None
+                raise HTTPException(503, self.storage_error) from None
 
         return redact_errors
 
@@ -565,6 +571,37 @@ def clear_credential(provider: CredentialProvider, engine: Engine) -> None:
 
 
 router.include_router(credential_router)
+
+
+@router.get("/settings/integrations")
+def integrations(engine: Engine, response: Response) -> IntegrationView:
+    response.headers["Cache-Control"] = "no-store"
+    return engine.integration_settings()
+
+
+class _IntegrationRoute(_CredentialRoute):
+    invalid_input = "invalid_integration"
+    storage_error = "integration_storage_unavailable"
+
+
+integration_router = APIRouter(route_class=_IntegrationRoute)
+
+
+@integration_router.put("/settings/integrations", status_code=204, responses={
+    409: {"model": ApiError, "description": "Settings changed (integrations_changed) or locked (integration_locked)."},
+    422: {"model": ApiError, "description": "Invalid integration edit (invalid_integration or invalid_<field>)."},
+    503: {"model": ApiError, "description": "Integration storage unavailable (integration_storage_unavailable)."},
+})
+def save_integrations(edit: IntegrationEdit, engine: Engine) -> None:
+    try:
+        engine.save_integrations(edit)
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
+    except InvalidIntegration as error:
+        raise HTTPException(422, str(error)) from None
+
+
+router.include_router(integration_router)
 
 
 @router.post("/settings/model-test")

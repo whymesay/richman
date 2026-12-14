@@ -1,6 +1,7 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from os import getenv
+from os import environ
 from typing import Annotated, Self
 
 import httpx
@@ -21,29 +22,42 @@ class _Article(News):
         return f"aihot:{value}"
 
 
+class InvalidAIHotUrl(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class AIHotNews:
     items_url: str
     queries: dict[str, str]
 
     @classmethod
-    def from_env(cls) -> Self | None:
-        url = getenv("RICHMAN_AIHOT_URL", "").strip()
-        raw_queries = getenv("RICHMAN_AIHOT_QUERIES", "").strip()
+    def available(cls, config: Mapping[str, str]) -> Self | None:
+        # A partial deployment override must not disable unrelated market data or the settings UI.
+        try:
+            return cls.from_env(config)
+        except ValueError:
+            return None
+
+    @classmethod
+    def from_env(cls, config: Mapping[str, str] = environ) -> Self | None:
+        url = config.get("RICHMAN_AIHOT_URL", "").strip()
+        raw_queries = config.get("RICHMAN_AIHOT_QUERIES", "").strip()
         if not url and not raw_queries:
             return None
         try:
             base_url = HttpUrl(url)
+        except ValidationError:
+            raise InvalidAIHotUrl("RICHMAN_AIHOT_URL must be an HTTP(S) base URL.") from None
+        if (any(part is not None for part in (base_url.username, base_url.password, base_url.query, base_url.fragment))
+                or not url.isprintable() or any(char.isspace() or char == "\\" for char in url)):
+            raise InvalidAIHotUrl("RICHMAN_AIHOT_URL must omit credentials, query parameters and fragments.")
+        try:
             queries = TypeAdapter(
                 dict[str, Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]],
             ).validate_json(raw_queries)
         except ValidationError:
-            raise ValueError(
-                "Set RICHMAN_AIHOT_URL to an HTTP(S) base URL and RICHMAN_AIHOT_QUERIES "
-                "to a JSON map of instrument IDs to search terms (2–200 characters)."
-            ) from None
-        if any(part is not None for part in (base_url.username, base_url.password, base_url.query, base_url.fragment)):
-            raise ValueError("RICHMAN_AIHOT_URL must omit credentials, query parameters and fragments.")
+            raise ValueError("RICHMAN_AIHOT_QUERIES must map instrument IDs to search terms (2–200 characters).") from None
         if not queries:
             raise ValueError("RICHMAN_AIHOT_QUERIES must define at least one instrument query.")
         return cls(f"{str(base_url).rstrip('/')}/api/v1/items", queries)

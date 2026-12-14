@@ -3,6 +3,7 @@ import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
@@ -19,6 +20,9 @@ from .polymarket_source import PublicPolymarket, UpstreamUnavailable
 
 
 LOGGER = logging.getLogger(__name__)
+# HTTPX logs the full request URL, including any webhook token in the path.
+_POSTING_WEBHOOK = ContextVar("posting_polymarket_webhook", default=False)
+logging.getLogger("httpx").addFilter(lambda _: not _POSTING_WEBHOOK.get())
 EVENT_LOOKBACK = timedelta(hours=1)
 MAX_BOOK_AGE = timedelta(minutes=2)
 POLL_SECONDS = 60
@@ -250,6 +254,7 @@ class OpportunityMonitor:
             "eventCreatedAt": created.isoformat(),
             **signal,
         }
+        token = _POSTING_WEBHOOK.set(True)
         try:
             async with asyncio.timeout(POST_TIMEOUT):
                 response = await self.client.post(
@@ -260,11 +265,13 @@ class OpportunityMonitor:
             LOGGER.warning("Polymarket opportunity notification failed for event %s", event.id)
         else:
             await asyncio.to_thread(self.history.delivered, event.id, until)
+        finally:
+            _POSTING_WEBHOOK.reset(token)
 
 
 @asynccontextmanager
-async def watch_opportunities(source: PublicPolymarket):
-    url = environ.get("RICHMAN_POLYMARKET_WEBHOOK_URL")
+async def watch_opportunities(source: PublicPolymarket, url: str = ""):
+    url = url or environ.get("RICHMAN_POLYMARKET_WEBHOOK_URL", "").strip()
     if not url:
         yield
         return

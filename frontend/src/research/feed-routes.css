@@ -5,6 +5,7 @@
   margin-bottom: clamp(12px, 1.25vw, 20px);
 }
 .source-routes .research-panel-heading { margin-bottom: 7px; }
+.source-routes.priorities-only { grid-template-columns: minmax(0, 1fr); margin-bottom: 0; }
 .source-routes :is(.research-note,.research-muted) { font-size: .8125rem; }
 .source-routes ul, .feed-order { margin: 0; padding: 0; list-style: none; }
 .route-list > li, .optional-feeds li { border-top: 1px solid var(--border); }

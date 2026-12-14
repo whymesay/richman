@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowUpRight } from 'lucide-react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { safeSourceUrl } from '../shared/display';
 import { writeResearch } from './api';
 import type { CredentialProvider, Settings } from './contract';
@@ -21,10 +21,12 @@ function Guide({ provider, settings }: { provider: CredentialProvider; settings:
       {url && <a className="text-link" href={url} target="_blank" rel="noreferrer">
         官方说明<ArrowUpRight size={14} aria-hidden="true" /></a>}
     </div>
-    <p>{guide.description}</p>
+    <p>{guide.description}{' '}{provider === 'openai' || provider === 'local_model' ?
+      <Link className="text-link" to="/settings?section=models">设置模型</Link> :
+      <Link className="text-link" to="/settings?section=sources">查看调用顺序</Link>}</p>
     {settings.dataMode === 'demo' ? <small>当前为样例模式，请勿输入真实密钥。</small> :
       routes.length ? <small>当前顺序 · {routes.join('、')}</small> :
-      adjustable && <small>尚未加入调用顺序，可在数据源管理中添加。</small>}
+      adjustable && <small>尚未加入调用顺序，可在数据源优先级中添加。</small>}
   </section>;
 }
 

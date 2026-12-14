@@ -195,7 +195,7 @@ export function WatchlistPage() {
         {rows.map(row => <WatchItem key={row.instrumentId} board={board} row={row} />)}
       </div> : <StatePanel layout="compact" title={text || asset ? '没有匹配的自选标的' : '暂无关注标的'}
         actions={(text || asset) && <Link className="secondary-button" to="/watchlist">清除筛选</Link>} />}
-      <p className="research-muted">涨跌幅按连续收盘价计算。美股按交易日，加密货币按完整 UTC 日。默认研究标的由部署配置管理。</p>
+      <p className="research-muted">涨跌幅按连续收盘价计算。美股按交易日，加密货币按完整 UTC 日。可在<Link to="/settings?section=research" className="text-link">系统设置</Link>调整基础关注列表。</p>
     </div>
   </>;
 }

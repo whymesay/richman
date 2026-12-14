@@ -767,10 +767,14 @@ class PredictionMarkets:
 
 @asynccontextmanager
 async def prediction_lifespan(app: FastAPI):
-    order = vendor_order("RICHMAN_PREDICTION_VENDORS", PREDICTION_VENDORS)
+    engine = app.state.research
+    preferences = engine.feed_preferences
+    order = preferences.orders.get("prediction", ()) if preferences else ()
+    order = order or vendor_order("RICHMAN_PREDICTION_VENDORS", PREDICTION_VENDORS)
     if not order:
         mode = environ.get("RICHMAN_POLYMARKET_MODE", "demo")
         if mode == "demo":
+            engine.active_prediction_order = ("demo",)
             app.state.prediction_markets = PredictionMarkets(DemoPolymarket())
             yield
             return
@@ -778,6 +782,7 @@ async def prediction_lifespan(app: FastAPI):
             raise ValueError("RICHMAN_POLYMARKET_MODE must be demo or live")
         order = ("polymarket",)
 
+    engine.active_prediction_order = order
     async with AsyncExitStack() as stack:
         sources: list[PredictionSource | _SkewtapeVendor] = []
         for vendor in order:
@@ -786,7 +791,8 @@ async def prediction_lifespan(app: FastAPI):
                 gamma = await stack.enter_async_context(httpx.AsyncClient(base_url="https://gamma-api.polymarket.com", timeout=5))
                 official = PublicPolymarket(gamma, sdk)
                 sources.append(official)
-                await stack.enter_async_context(watch_opportunities(official))
+                webhook = engine.integrations.values.get("RICHMAN_POLYMARKET_WEBHOOK_URL", "")
+                await stack.enter_async_context(watch_opportunities(official, webhook))
             else:
                 client = await stack.enter_async_context(httpx.AsyncClient(base_url="https://api.skewtape.com", timeout=5))
                 sources.append(_SkewtapeVendor(client, lambda: app.state.credentials.get("skewtape")))

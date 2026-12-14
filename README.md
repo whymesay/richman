@@ -30,7 +30,7 @@ npm --prefix frontend ci
 - **整理资产。** 在「个人持仓」录入数量和可选的单位成本，在「净资产」补充现金、存款、其他资产和负债。负债填正数，系统扣减一次。已有持仓会自动计入。持仓表默认按币种与行情类别分别排列，组内市值从大到小。可切换到按盈亏率、单日贡献或代码排序，导出沿用当前筛选和顺序。支持人民币、美元、港币、欧元、日元和英镑。眼睛按钮在同一站点的各页面和标签页同步遮挡金额，收起编辑框与导出入口。先保存未提交的编辑。遮挡仅影响界面，数据库和已导出的文件仍含原始金额。
 - **对比净资产。** 「记录快照」保留当时的余额、完整日线价格和汇率。同一币种按 UTC 日期保留每日最后一笔用于绘图，最多展示 366 个记录日。净资产变化包含出入金、手动调整及汇率影响，不能当作投资回报率。缺少报价、数据过期、混用真实与演示行情或持有暂不折算的 USDT 时，页面标明未计入的项目并暂停合计和快照。
 - **记账。** 从财务首页点「记一笔」，或进入「月度收支」按本地日期记录收入和支出、设置当月预算。点击趋势图切换月份，点分类看明细。账本按原币种独立汇总，不会增减净资产中的余额。请勿在备注中填写卡号、密码等敏感信息。
-- **接入数据源。** 「数据源管理」展示实际尝试顺序与最近采集情况。「系统设置」可保存密钥。公开来源无需购买订阅。保存密钥后，后台任务也可能使用套餐额度。查看[供应商和回退顺序](#数据供应商和回退顺序)。
+- **接入数据源。** 在[系统设置](#系统设置)中配置第三方服务、密钥和研究参数，在「数据源管理」查看实际尝试顺序与最近采集情况。公开来源无需购买订阅。保存密钥后，后台任务也可能使用套餐额度。查看[供应商和回退顺序](#数据供应商和回退顺序)。
 
 ### 导出资产和持仓
 
@@ -68,7 +68,7 @@ docker compose up --build --wait
 curl -fsS http://127.0.0.1:5173/api/v1/research/status
 ```
 
-可在仓库根目录创建 `.env` 或导出同名环境变量，再运行同一个启动命令。
+日常配置可直接在[系统设置](#系统设置)中修改。要在部署时指定端口、存储路径或锁定某项配置，可在仓库根目录创建 `.env` 或导出同名环境变量，再运行同一个启动命令。
 
 | 变量 | 用途 |
 | --- | --- |
@@ -76,7 +76,7 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/status
 | `RICHMAN_EQUITY_DIRECTORY` | 默认 `1`。设为 `0` 后停用美股目录搜索，已保存的标的仍可访问。 |
 | `RICHMAN_MASSIVE_CACHE` | Massive 缓存，容器内默认 `/var/cache/richman/massive-stocks.sqlite3`。 |
 | `RICHMAN_CRYPTO_SOURCES` | 逗号分隔的加密货币行情源，配置值见下文。 |
-| `RICHMAN_POLYMARKET_WEBHOOK_URL` | 机会通知地址，留空时不发送。 |
+| `RICHMAN_POLYMARKET_WEBHOOK_URL` | 机会通知地址，默认不发送。 |
 | `RICHMAN_POLYMARKET_ALERTS_DB` | 通知去重库，容器内默认 `/var/cache/richman/polymarket-alerts.sqlite3`。自定义时使用 `/var/cache/richman/` 下的绝对路径以保留去重状态。 |
 | `RICHMAN_AIHOT_URL` | 可选的 AIHOT 实例地址，需与查询词一起配置。 |
 | `RICHMAN_AIHOT_QUERIES` | JSON 对象，将标的 ID 映射到 AIHOT 搜索词。 |
@@ -111,21 +111,36 @@ RICHMAN_RESEARCH_DB=/var/cache/richman/research-restored.sqlite3 \
 
 直接运行后端时，可在仓库根目录运行 `.venv/bin/python -m backend.research_backup backup 备份路径 --source 研究库路径` 和 `.venv/bin/python -m backend.research_backup restore 备份路径 新库路径`。目标目录需要已存在并支持硬链接。命令会拒绝覆盖现有文件。
 
-## API 凭据
+## 系统设置
+
+在「系统设置 → 部署环境」中按变量名或用途搜索，可直接跳转到对应设置。
+
+打开「系统设置」即可管理 API 凭据、OpenAI 和自部署模型、AIHOT 新闻、SEC 与 RSS、宏观及财报来源、预测市场、通知、自动研究、美股目录、基础关注列表和币安衍生品。发布日历和手动添加的关注标的也在这里管理。
+
+同一项配置按 **非空环境变量 → 页面保存值 → 内置默认值** 的顺序读取。环境变量锁定对应项，移除变量或设为空并重启后端后，原有页面设置会重新生效。Compose 修改 `.env` 后运行 `docker compose up --wait` 以更新容器环境。API 密钥只从「API 凭据」读取，旧版密钥环境变量已停用。
+
+| 页面操作 | 生效时间 |
+| --- | --- |
+| 修改自动研究、美股目录、预测市场供应商顺序或 Polymarket Webhook | 保存后重启后端。Compose 可运行 `docker compose restart backend`。 |
+| 修改其他第三方服务或研究参数 | 下一次请求或研究使用新值。已归档的报告和证据保持原样。 |
+
+API 凭据和第三方服务设置保存在研究库旁的 `<研究库文件名>.credentials` 文件中，权限为 `0600`。Compose 默认路径为 `/var/cache/richman/research-live.sqlite3.credentials`，随 `massive-cache` 卷持久化。研究归档备份不包含该文件，迁移时请单独妥善保管。页面不会回显已保存的 API 密钥、Apprise 地址和 Webhook 地址。供应商顺序、发布日历和手动添加的关注项保存在研究库中，随归档一起备份。
+
+数据模式（`RICHMAN_DATA_MODE`、`RICHMAN_POLYMARKET_MODE`）、数据库与缓存路径、端口和前端代理由部署环境决定。额外的模型受信任主机（`RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS`）、[CPI 本地文件与授权](docs/cpi-evidence.md)（`RICHMAN_CPI_LIVE_FILE`、`RICHMAN_CPI_LIVE_PROVIDER`、`RICHMAN_CPI_LIVE_AUTHORIZED`）和[只读 MCP 的真实数据权限](#只读-mcp)（`RICHMAN_MCP_LOCAL_DATA`）也只能在对应进程中配置。
+
+### API 凭据
 
 打开「系统设置 → API 凭据」，选择供应商后保存、更新或清除密钥。Alpaca 同时填写 Key ID 和 Secret Key。页面只显示配置状态和用途，可在选择供应商后查看它在当前调用顺序中的位置。升级旧版部署时，将此前在环境中配置的密钥在此处重新录入一次。
 
 可先使用免密接口，需要其他覆盖范围时再核对账户权限。[Alpaca Basic](https://docs.alpaca.markets/docs/about-market-data-api) 的实时美股数据覆盖 IEX。[Alpha Vantage 复权日线](https://www.alphavantage.co/documentation/#dailyadj)和 [Finnhub 美股历史日线](https://finnhub.io/docs/api/stock-candles)需要相应的付费权限。[Massive](https://massive.com/pricing) 按产品授权，具体额度以供应商的账户页面为准。
 
-凭据保存在研究库旁的 `<研究库文件名>.credentials` 文件中，文件权限为 `0600`。Compose 默认路径为 `/var/cache/richman/research-live.sqlite3.credentials`，随 `massive-cache` 卷持久化。未锁定的供应商顺序可以在「数据源管理」调整。模型地址和通知渠道由部署配置管理。
-
 Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业率、2 年期和 10 年期国债收益率、10 年期减 2 年期利差及广义美元指数。宏观页可按日期查询历史版本，利差以百分点显示。保存 FRED 凭据后，服务通过 FRED API 读取观测和发布日历。[ALFRED 历史版本](https://alfred.stlouisfed.org/help/downloaddata) · [2 年期收益率](https://fred.stlouisfed.org/series/DGS2) · [10 年减 2 年利差](https://fred.stlouisfed.org/series/T10Y2Y)
 
-公开日历会尝试读取 CPI、就业报告、[GDP](https://fred.stlouisfed.org/release?rid=53)、[个人收入与支出](https://fred.stlouisfed.org/release?rid=54)和[每周失业救济申请](https://fred.stlouisfed.org/release?rid=180)的发布日期。只显示上游确实公布的条目，只有日期的事件保留到当天结束。在「系统设置 → 发布日历」添加 BEA 的公开 ICS 地址，即可订阅 GDP、个人收入与支出等官方日程。订阅保存在研究库中，下一轮研究会采集日程。选填关联标的时，条目进入相关持仓的风险日历。多个页面同时修改订阅时，过期的提交会提示冲突并保留草稿。[FRED 发布日历](https://fred.stlouisfed.org/releases/calendar) · [BEA 日历订阅](https://www.bea.gov/news/schedule/icalendar)
+公开日历会尝试读取 CPI、就业报告、[GDP](https://fred.stlouisfed.org/release?rid=53)、[个人收入与支出](https://fred.stlouisfed.org/release?rid=54)和[每周失业救济申请](https://fred.stlouisfed.org/release?rid=180)的发布日期。只显示上游确实公布的条目，只有日期的事件保留到当天结束。在「系统设置 → 关注与日历 → 发布日历」添加 BEA 的公开 ICS 地址，即可订阅 GDP、个人收入与支出等官方日程。订阅保存在研究库中，下一轮研究会采集日程。选填关联标的时，条目进入相关持仓的风险日历。多个页面同时修改订阅时，过期的提交会提示冲突并保留草稿。[FRED 发布日历](https://fred.stlouisfed.org/releases/calendar) · [BEA 日历订阅](https://www.bea.gov/news/schedule/icalendar)
 
 ## 数据供应商和回退顺序
 
-在「数据源管理」中调整美股日线、标的新闻、加密货币 USD 和 USDT 日线、参考汇率的顺序。保存后，后续请求读取新设置，旧报告保留原始证据。可恢复默认值。Compose 的 `.env` 或后端进程中**非空**的供应商变量优先，锁定对应设置，修改部署配置后需重启。服务逐个尝试适用于该标的且具备所需凭据的来源。上游全部失败时保留可用的部分数据，并标明缺失或过期状态。
+真实数据模式下，在「系统设置」或「数据源管理」中调整美股日线、标的新闻、加密货币 USD 和 USDT 日线、参考汇率、宏观指标、财报和预测市场的来源顺序，也可恢复默认值。预测市场顺序需重启后端，其他顺序对后续请求生效。服务逐个尝试适用于该标的且具备所需凭据的来源。上游全部失败时保留可用的部分数据，并标明缺失或过期状态。
 
 正式版与 Compose 的默认顺序如下。
 
@@ -169,11 +184,11 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 | --- | --- |
 | `RICHMAN_RESEARCH_DB` | 研究 SQLite 文件。Compose 默认使用独立的正式库 `/var/cache/richman/research-live.sqlite3`。自定义正式归档时使用命名卷内的真实数据归档路径。本机正式库默认为 `~/.cache/richman/research-live.sqlite3`，直接启动演示后端时为 `~/.cache/richman/research.sqlite3`。快速启动的两种演示使用临时库。 |
 | `RICHMAN_RESEARCH_AUTO` | 默认 `1`，设为 `0` 时由用户手动发起研究。 |
-| `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的基础关注列表。留空时默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。设置页新增的关注项由 SQLite 保存。主题、持仓、待评估预测和任务也可纳入标的。 |
+| `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的基础关注列表。默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。手动添加的关注项另存在研究库中。主题、持仓、待评估预测和任务也可纳入标的。 |
 | `RICHMAN_RESEARCH_POLYMARKET_CONDITION` | 实时模式下研究报告使用的完整二元市场条件 ID。个别监控任务可指定市场和 Yes／No 结果。 |
 | `RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS` | 按完整条件 ID 索引的 JSON 对象。每项填写 `instruments`（已注册的标的 ID）、`reason`、`status`（`confirmed` 或 `candidate`），可选填 `topic`。只有已确认且未到市场截止时间的配置给信号关联标的。未配置的市场仍可按条件 ID 监控概率。 |
 | `RICHMAN_RESEARCH_NOTIFICATION_URLS` | 以空白分隔的研究通知 Apprise 地址，每个地址独立记录投递结果。 |
-| `RICHMAN_RESEARCH_APP_URL` | 通知中研究报告的访问地址，默认 `http://localhost:5173`，Compose 沿用 `RICHMAN_PORT`。在其他设备阅读通知时，设置为接收者能访问的 Richman 地址。 |
+| `RICHMAN_RESEARCH_APP_URL` | 通知中的报告访问地址，默认 `http://localhost:5173`。Compose 沿用 `RICHMAN_PORT`，快速启动脚本使用实际前端端口。在其他设备阅读通知时，设置为接收者能访问的 Richman 地址。 |
 | `RICHMAN_RESEARCH_DERIVATIVES` | 设为 `binance` 后读取 BTC、ETH 的 USDⓈ-M 永续标记价格、资金费率和未平仓量。 |
 | `RICHMAN_SEC_USER_AGENT`、`RICHMAN_SEC_CIKS` | 启用 SEC EDGAR。用带联系邮箱的 User-Agent。CIK 为标的 ID 到 SEC CIK 的 JSON 对象，例如 `{"XNAS:MU":"723125"}`。省略映射时使用 AAPL 和 MU。 |
 | `RICHMAN_RESEARCH_RSS` | JSON 数组，每项包含 `name`、`url`、`nature`，可带 `instruments`。`nature` 取 `official`、`report` 或 `rumor`，用于标记官方 IR、媒体和传闻来源。 |
@@ -181,7 +196,7 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 | `RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS` | 额外受信任的主机名或 IP，以逗号分隔，填写主机部分。使用 `http://ollama:11434/v1`、`http://10.10.10.20:11434/v1` 或 `https://models.internal/llm/v1` 时，将对应的 `ollama`、`10.10.10.20` 或 `models.internal` 加入列表。 |
 | `RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS`、`RICHMAN_LOCAL_MODEL_MAX_TOKENS` | 可选。请求总超时（正数秒，默认 25）和生成上限（正整数 token，默认 1400）。 |
 
-在「系统设置 → 关注标的」中按代码、名称或完整 ID 搜索注册目录。目录包括 AMD、MRVL、ARM 和 ALAB。添加时用当前行情源核对最新完整日线，成功后从下一轮研究起生效，重启后仍可用。设置页会列出基础关注列表中的未注册 ID。配置有误时，已注册的关注项仍可采集。
+在「系统设置 → 关注与日历 → 关注标的」中按代码、名称或完整 ID 搜索注册目录。目录包括 AMD、MRVL、ARM 和 ALAB。添加时用当前行情源核对最新完整日线，成功后从下一轮研究起生效，重启后仍可用。设置页会列出基础关注列表中的未注册 ID。配置有误时，已注册的关注项仍可采集。
 
 ### 每日研究与提醒
 
@@ -191,7 +206,7 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 | 净资产 `/wealth` | 手工余额、负债、自动汇总的持仓、币种换算、资产结构与历史快照。 |
 | 月度收支 `/cashflow` | 按月和币种独立的预算、结余、支出构成、近六个月趋势和 [CSV 导入导出](#收支表格)。收入为零时不计算结余率。 |
 | 个人持仓 `/portfolio` | 数量、成本、持仓盈亏、权重、买卖记录、CSV 导入和风险日历。 |
-| 自选看板 `/watchlist` | 关注标的的收盘价、涨跌幅、20 日走势、量比、RSI、均线位置、最新事件和启用中的条件。可添加关注或移除手动添加的标的，移除时保留持仓、提醒和历史记录。基础列表由 `RICHMAN_RESEARCH_INSTRUMENTS` 管理。 |
+| 自选看板 `/watchlist` | 关注标的的收盘价、涨跌幅、20 日走势、量比、RSI、均线位置、最新事件和启用中的条件。可添加关注或移除手动添加的标的，移除时保留持仓、提醒和历史记录。基础列表在「系统设置」中管理。 |
 | 每日摘要 `/daily` | 美东当天的财报、隔夜事件、下一批宏观日程、最近完整行情、当前持仓风险和最近一份报告的判断。点击证据可回到原报告。 |
 | AI 研究历史 `/workspace/history` | 用问题、回答文字或标的搜索，可收藏和只看收藏。工作台首页列出最近四条问答。收藏状态单独保存，重新打开问答时仍使用原来的证据。 |
 | 提醒中心 `/alerts` | 管理价格、成交量、财报、宏观指标和预测市场条件。可暂停、重新启用和删除，触发历史保留在本机。 |
@@ -231,7 +246,7 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 自动任务失败后每 5 分钟重试，最多重试 3 次，且每次重试都安排在下一次例行运行前。任务页分别显示最近成功、计划重试和通知状态。通知包含标的、信号变化与关注理由、相关主题以及原报告链接。公告和主题通知根据报告中的证据列出已披露的本期值、对照值及假设的支持或挑战线索。失败渠道每 5 分钟按首发正文补发，服务重启后从 SQLite 接续。通知接收端已收到但本地未能确认时，重试可能产生重复消息。
 
-研究模型向配置的服务发送本轮证据。连接仅接受 HTTP(S)，默认信任回环和 Docker 宿主机别名。额外主机由部署者显式信任。研究模型的可选密钥通过系统设置填写，以 Bearer 凭据发送，HTTPS 网关校验服务端证书。OpenAI 凭据用于单标的云端解读，其合成证据限制见下文。启用实际来源前应核对用途许可、本机存储和模型访问权限。
+研究模型向配置的服务发送本轮证据。连接仅接受 HTTP(S)，默认信任回环和 Docker 宿主机别名。额外主机由部署者显式信任。研究模型的可选密钥通过系统设置填写，以 Bearer 凭据发送，HTTPS 网关校验服务端证书。切换模型地址前请核对或清除旧密钥，避免将其发送给新服务。OpenAI 凭据用于单标的云端解读，其合成证据限制见下文。启用实际来源前应核对用途许可、本机存储和模型访问权限。
 
 模型配置完成后，可在「系统设置」中用合成样例测试连接、结构化输出和引用。无模型配置或模型请求失败时，本轮报告使用本地规则，首页显示该报告的解读方式和回退原因。
 
@@ -312,12 +327,14 @@ richman_demo_dir=$(mktemp -d)
 env -u RICHMAN_CRYPTO_SOURCES \
   -u RICHMAN_EQUITY_VENDORS -u RICHMAN_CRYPTO_VENDORS -u RICHMAN_NEWS_VENDORS -u RICHMAN_FX_VENDORS \
   -u RICHMAN_FILINGS_VENDORS -u RICHMAN_MACRO_VENDORS -u RICHMAN_PREDICTION_VENDORS \
-  -u RICHMAN_AIHOT_URL -u RICHMAN_SEC_USER_AGENT -u RICHMAN_RESEARCH_RSS \
+  -u RICHMAN_AIHOT_URL -u RICHMAN_AIHOT_QUERIES -u RICHMAN_SEC_USER_AGENT -u RICHMAN_SEC_CIKS -u RICHMAN_RESEARCH_RSS \
   -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL -u RICHMAN_LOCAL_MODEL \
   -u RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS \
   -u RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS -u RICHMAN_LOCAL_MODEL_MAX_TOKENS \
-  -u RICHMAN_BRIEF_NOTIFICATION_URLS -u RICHMAN_RESEARCH_NOTIFICATION_URLS \
-  RICHMAN_DATA_MODE=demo RICHMAN_POLYMARKET_MODE=demo RICHMAN_RESEARCH_AUTO=1 \
+  -u RICHMAN_BRIEF_NOTIFICATION_URLS -u RICHMAN_RESEARCH_NOTIFICATION_URLS -u RICHMAN_RESEARCH_APP_URL \
+  -u RICHMAN_POLYMARKET_WEBHOOK_URL -u RICHMAN_RESEARCH_POLYMARKET_CONDITION -u RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS \
+  -u RICHMAN_RESEARCH_AUTO -u RICHMAN_RESEARCH_INSTRUMENTS -u RICHMAN_EQUITY_DIRECTORY -u RICHMAN_PORT -u OPENAI_MODEL \
+  RICHMAN_DATA_MODE=demo RICHMAN_POLYMARKET_MODE=demo \
   RICHMAN_RESEARCH_DB="$richman_demo_dir/research.sqlite3" \
   .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
@@ -365,7 +382,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
 
 ## 解读完成通知
 
-后端通过 Apprise 直接向渠道推送。部署成本是一项 Python 依赖和到目标服务的 HTTPS 出站访问。将目标地址写入本机 `.env`（Compose）或后端进程环境（直接启动），多个地址以空格分隔。地址包含凭据，应通过私有配置管理。 [Apprise](https://github.com/caronc/apprise)
+在「系统设置 → 通知渠道」分别填写解读完成通知和研究通知的 [Apprise](https://github.com/caronc/apprise) 地址，多个地址以空格分隔。地址包含凭据，保存后只显示配置状态。页面允许常用远程渠道，包括下表三种渠道、Slack、邮件和 JSON Webhook。其他 Apprise 插件由部署端管理。后端需能访问目标服务。也可在部署时使用 `RICHMAN_BRIEF_NOTIFICATION_URLS` 和 `RICHMAN_RESEARCH_NOTIFICATION_URLS` 锁定对应渠道。
 
 | 渠道 | Apprise 地址 | 渠道侧准备 |
 | --- | --- | --- |
@@ -377,7 +394,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
 RICHMAN_BRIEF_NOTIFICATION_URLS='tgram://BOT_TOKEN/CHAT_ID feishu://WEBHOOK_TOKEN discord://WEBHOOK_ID/WEBHOOK_TOKEN'
 ```
 
-替换为测试目标的实际地址并重启后端。在 AAPL 点击「生成解读」，也可调用上面的 `POST /api/v1/instruments/XNAS:AAPL/brief`。启用后，每次成功生成解读都会触发通知。接口先返回解读，后台随后尝试发送标的 ID 和完成状态，并在服务端日志记录各渠道结果。试发时到目标会话核对内容。进程中断时待发通知可能丢失。清空变量并重启即可关闭。
+在页面保存测试目标的实际地址后，在 AAPL 点击「生成解读」，也可调用上面的 `POST /api/v1/instruments/XNAS:AAPL/brief`。启用后，每次成功生成解读都会触发通知。接口先返回解读，后台随后尝试发送标的 ID 和完成状态，并在服务端日志记录各渠道结果。试发时到目标会话核对内容。进程中断时待发通知可能丢失。清除页面保存的地址即可停止后续通知。若渠道由环境变量锁定，先移除变量并重启后端，再检查页面是否还有保存的地址。
 
 ## 美股行情来源
 
@@ -444,14 +461,14 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 
 在独立的 AIHOT 实例中启用采集和模型处理，配置所需信源并将参与方式设为 `editorial`。richman 读取 AIHOT 公开 API 中已进入「全部动态」搜索范围的文章。信源格式见 [AIHOT 信源文档](https://github.com/KKKKhazix/AIHOT/blob/a4af5ac64660284ed91c29a45bc66125fadf2b98/docs/sources.md)。
 
-同时设置以下变量并重启 richman 后端。使用 Docker Compose 时可把两项写入 `.env`。实例地址需能从 backend 容器访问，例如 Docker Desktop 上宿主机的 `http://host.docker.internal:3000`。
+在「系统设置 → 新闻与披露」中一起保存 AIHOT 实例地址和标的搜索词映射。使用 Docker Compose 时，实例地址需能从 backend 容器访问，例如 Docker Desktop 上宿主机的 `http://host.docker.internal:3000`。若要在部署时锁定这两项，可按以下示例配置环境变量并重启后端。
 
 ```sh
 export RICHMAN_AIHOT_URL=http://127.0.0.1:3000
 export RICHMAN_AIHOT_QUERIES='{"XNAS:AAPL":"Apple","CRYPTO:BTC-USD":"Bitcoin"}'
 ```
 
-`RICHMAN_NEWS_VENDORS` 留空时，映射中的标的使用 AIHOT 新闻。也可将 `aihot` 写入有序新闻链。每次请求读取最近七天按原始发布时间排序的首批最多 100 条搜索结果，去重后展示最多 20 条。使用 AIHOT 时，`newsMeta.source` 为 `aihot`，新闻包含标题、发布方、发布时间和原文链接。
+正式版默认在 Yahoo Finance 之后尝试 AIHOT。需要优先读取 AIHOT 时，在标的新闻调用顺序中将它移到首位。每次请求读取最近七天按原始发布时间排序的首批最多 100 条搜索结果，去重后展示最多 20 条。使用 AIHOT 时，`newsMeta.source` 为 `aihot`，新闻包含标题、发布方、发布时间和原文链接。
 
 复验时可用一条标题含 `Apple`、`pubDate` 在七天内的 RSS 新闻。使用本机 RSS 服务时，在 AIHOT 的 `PRIVATE_FEED_HOSTS` 加入该服务的主机名。采集并处理后，先确认 AIHOT 公开接口能搜到条目，再确认 richman 概览中的新闻和证据引用。
 
@@ -480,7 +497,7 @@ Docker 默认读取 Polymarket 官方公共 API。直接启动后端时，可将
 
 ### 新事件机会通知
 
-在实时模式下设置 `RICHMAN_POLYMARKET_WEBHOOK_URL` 为获准接收行情摘要的 HTTP(S) Webhook，再启动后端。服务启动时扫描一次，每轮结束 60 秒后再次检查，按创建时间翻页覆盖最近一小时内仍开放的事件。
+在实时模式下启用 Polymarket 官方来源，在「系统设置」中保存获准接收行情摘要的 HTTP(S) Webhook 地址，再重启后端。也可通过 `RICHMAN_POLYMARKET_WEBHOOK_URL` 锁定该地址。服务启动时扫描一次，每轮结束 60 秒后再次检查，按创建时间翻页覆盖最近一小时内仍开放的事件。
 
 同一二元市场的两种结果各买至少 10 份，同时满足盘口的最小订单份数和每边 1 美元的最低买入额。按两边的卖盘逐档计算买入成本和市场适用的 taker 手续费。只有两边都能买足，且每对 1 美元的兑付扣除成本和手续费后仍为正，才发送通知。超过两分钟的盘口、未知费率及不支持的费率曲线会被跳过。
 
@@ -488,7 +505,7 @@ Webhook 接收 JSON，包含事件链接、子市场条件 ID、每边成交均�
 
 ## 云端解读
 
-按「本地联调」启动离线样例，再在「系统设置 → API 凭据」保存 OpenAI 密钥。`OPENAI_MODEL` 默认为 `gpt-4.1-mini`，可换成支持 Responses API 结构化输出的模型。无 OpenAI 凭据时，解读使用本地规则。
+按「本地联调」启动离线样例，再在「系统设置 → API 凭据」保存 OpenAI 密钥。默认模型为 `gpt-4.1-mini`，可在「系统设置」中换成支持 Responses API 结构化输出的模型，也可通过 `OPENAI_MODEL` 锁定。无 OpenAI 凭据时，解读使用本地规则。
 
 在「美股」选择 AAPL，点击「生成解读」，核对结果中的「云端解读基于自造样例」提示以及行情、指标和新闻引用。也可用上面的 `overview` 和 `brief` 命令发起同一次验收。
 

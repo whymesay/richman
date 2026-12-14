@@ -184,13 +184,12 @@ def serve(api_port: int, port: int, mode: str, landing: str = "/") -> None:
 
     backend = f"http://{HOST}:{api_port}"
     web = f"http://{HOST}:{port}"
-    os.environ.setdefault("RICHMAN_RESEARCH_APP_URL", web)
     processes = []
     try:
         processes.append(subprocess.Popen([
             sys.executable, "-m", "uvicorn", "backend.app:app", "--host", HOST, "--port", str(api_port),
             "--log-level", "warning",
-        ], cwd=ROOT))
+        ], cwd=ROOT, env={**os.environ, "RICHMAN_PORT": str(port)}))
         wait_for(f"{backend}/api/v1/research/status", processes)
         processes.append(subprocess.Popen([
             node, str(vite), "--host", HOST, "--port", str(port), "--strictPort", "--logLevel", "warn",
@@ -224,11 +223,12 @@ def main() -> None:
             if key.startswith(("RICHMAN_", "OPENAI_")):
                 del os.environ[key]
         os.environ.update(RICHMAN_DATA_MODE="demo", RICHMAN_POLYMARKET_MODE="demo",
-                          RICHMAN_RESEARCH_AUTO="0", RICHMAN_RESEARCH_DB=str(Path(temp) / "research.sqlite3"))
+                          RICHMAN_RESEARCH_DB=str(Path(temp) / "research.sqlite3"))
         if args.sample:
             sys.path.insert(0, str(ROOT))
+            os.environ["RICHMAN_RESEARCH_AUTO"] = "0"
             seed_sample(Path(temp))
-        os.environ["RICHMAN_RESEARCH_AUTO"] = "1"
+            del os.environ["RICHMAN_RESEARCH_AUTO"]
         serve(api_port, port, "离线样例 · 退出后不保存", "/?view=wealth" if args.sample else "/")
 
 

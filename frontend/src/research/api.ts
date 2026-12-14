@@ -5,7 +5,7 @@ import { loadInstruments } from '../stocks/api';
 import type {
   AnswerPage, ArchivedChart, Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, EarningsCalendar, EarningsSurpriseStudy,
   Evidence, FeedOrderEdit, FinancialEvent, FxCurrency, FxReference, Lab, MacroData, MarketSession, Monitor, Period, Portfolio, Position, PositionImportPreview, PredictionRecord, Report, ReportClaimRef, ReportSummary,
-  ResearchStatus, Run, Screener, Settings, Thesis, WorkspaceResult,
+  IntegrationEdit, Integrations, ResearchStatus, Run, Screener, Settings, Thesis, WorkspaceResult,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
@@ -49,9 +49,13 @@ export const savePositionImport = (csv: string, revision: number) =>
   writeResearch<Position[]>(`/portfolio/import?revision=${revision}`, { csv });
 export const saveFeedOrder = (feed: string, edit: FeedOrderEdit) =>
   writeResearch<void>(`/settings/feeds/${encodeURIComponent(feed)}`, edit, 'PUT');
+export const saveIntegrations = (edit: IntegrationEdit) =>
+  writeResearch<void>('/settings/integrations', edit, 'PUT');
 export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
-  const [settings, instruments] = await Promise.all([loadSettings(args), loadInstruments(args)]);
-  return { settings, instruments };
+  const [settings, instruments, integrations] = await Promise.all([
+    loadSettings(args), loadInstruments(args), readResearch<Integrations>('/settings/integrations', args.request),
+  ]);
+  return { settings, instruments, integrations };
 }
 export const workspacePath = '/workspace';
 export async function loadWorkspace({ params, request }: LoaderFunctionArgs) {

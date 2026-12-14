@@ -3,7 +3,6 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from functools import lru_cache
 from logging import LogRecord, getLogger
-from os import getenv
 from threading import Lock
 from typing import Any
 
@@ -20,6 +19,7 @@ from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
 from .credentials import ApiCredential, CredentialStore
 from .equity_directory import DirectoryResults, DirectoryUnavailable, EquityDirectory, ListingSelection
 from .feed_preferences import FeedPreferences
+from .integrations import Integrations
 from .crypto import CryptoMarketProvider
 from .demo import DemoUsEquityProvider, demo_brief
 from .live import FeedInactive, relay_live
@@ -56,7 +56,6 @@ class _InstrumentProviders:
         self.equity = equity
         self.crypto = crypto
         self.news = news
-        self.aihot = AIHotNews.from_env() if news is None else None
 
     @property
     def instruments(self) -> dict[str, tuple[Instrument, MarketDataProvider]]:
@@ -74,6 +73,7 @@ def create_app(
     research_automatic: bool = False,
     news_vendors: NewsVendors | None = None,
     credentials: CredentialStore | None = None,
+    integrations: Integrations | None = None,
     market_services: Callable[[], _InstrumentProviders] | None = None,
     feed_preferences: FeedPreferences | None = None,
     directory: EquityDirectory | None = None,
@@ -94,6 +94,7 @@ def create_app(
     )
     store = research_store if research_store is not None else ResearchStore()
     credential_store = credentials if credentials is not None else CredentialStore(store.path)
+    integrations = integrations or Integrations(credential_store, automatic=research_automatic)
     app.state.credentials = credential_store
     if market_services is None:
         fixed = _InstrumentProviders(provider, crypto_provider, news_vendors)
@@ -128,8 +129,8 @@ def create_app(
                 data = feed.snapshot(instrument_id)
             return overview_for(instrument, market.news.apply(instrument, data))
         data = feed.snapshot(instrument_id)
-        if market.aihot is not None:
-            data = market.aihot.apply(instrument_id, data)
+        if aihot := AIHotNews.available(integrations.values):
+            data = aihot.apply(instrument_id, data)
         return overview_for(instrument, data)
 
     def overview_from(instrument_id: str, vendor: str) -> Overview | None:
@@ -237,7 +238,9 @@ def create_app(
         if request.snapshotId != overview.snapshotId:
             raise HTTPException(status_code=409, detail="snapshot_changed")
         evidence_ids = {evidence.id for evidence in overview.evidence}
-        interpreter = interpret if interpret is not None else OpenAIBrief.from_env(credential_store.get("openai").key) or demo_brief
+        interpreter = interpret if interpret is not None else OpenAIBrief.from_env(
+            credential_store.get("openai").key, config=integrations.values,
+        ) or demo_brief
         try:
             content = BriefContent.model_validate(interpreter(overview))
         except InvalidCloudEvidence:
@@ -250,8 +253,9 @@ def create_app(
             if not evidence_ids.issuperset(item.evidenceIds):
                 raise HTTPException(status_code=502, detail="invalid_evidence")
         brief = Brief(snapshotId=overview.snapshotId, **content.model_dump())
-        if brief_notifier is not None:
-            background_tasks.add_task(notify_brief, brief_notifier, overview.instrument.id)
+        notifier = brief_notifier if brief_notifier is not None else brief_notifier_from_env(integrations.values)
+        if notifier is not None:
+            background_tasks.add_task(notify_brief, notifier, overview.instrument.id)
         return brief
 
     @app.get(
@@ -280,7 +284,7 @@ def create_app(
     app.state.research = ResearchEngine(
         store, {item.id: item for item, _ in initial_market.instruments.values()}, current_overview,
         automatic=research_automatic, intraday=intraday, overview_from=overview_from,
-        minute_closes=minute_closes, credentials=credential_store, feed_preferences=feed_preferences,
+        minute_closes=minute_closes, credentials=credential_store, feed_preferences=feed_preferences, integrations=integrations,
     )
     app.include_router(prediction_router)
     app.include_router(research_router)
@@ -295,35 +299,40 @@ def create_app(
 def create_app_from_env(*, credentials: CredentialStore | None = None) -> FastAPI:
     path = research_database_path()
     credential_store = credentials if credentials is not None else CredentialStore(path)
+    integrations = Integrations(credential_store)
     store = ResearchStore(path)
     preferences = FeedPreferences(store)
     catalog = EquityCatalog(store.added_instruments() if not demo_data_enabled() and path.exists() else ())
-    directory = EquityDirectory(catalog) if not demo_data_enabled() and getenv("RICHMAN_EQUITY_DIRECTORY", "1") == "1" else None
+    directory_enabled = integrations.values.get("RICHMAN_EQUITY_DIRECTORY", "1") == "1"
+    directory = EquityDirectory(catalog) if not demo_data_enabled() and directory_enabled else None
 
     @lru_cache(maxsize=1)
     def configure_market(alpaca: ApiCredential, massive_key: str, alpha_key: str, finnhub_key: str,
                          equity_order: tuple[str, ...], news_order: tuple[str, ...],
-                         crypto_order: tuple[str, ...]) -> _InstrumentProviders:
+                         crypto_order: tuple[str, ...], aihot_url: str, aihot_queries: str) -> _InstrumentProviders:
         provider, news = equity_and_news_from_env(
             alpaca_key_id=alpaca.key, alpaca_secret_key=alpaca.secret, massive_key=massive_key, alpha_key=alpha_key,
             finnhub_key=finnhub_key, equity_order=equity_order, news_order=news_order, catalog=catalog,
+            config={"RICHMAN_AIHOT_URL": aihot_url, "RICHMAN_AIHOT_QUERIES": aihot_queries},
         )
         crypto = CryptoMarketProvider.from_env(massive_key=massive_key, alpha_key=alpha_key, order=crypto_order)
         return _InstrumentProviders(provider, crypto, news)
 
     def market_services() -> _InstrumentProviders:
+        config = integrations.values
         return configure_market(credential_store.get("alpaca"), credential_store.get("massive").key,
                                 credential_store.get("alpha_vantage").key, credential_store.get("finnhub").key,
-                                *preferences.market_orders())
+                                *preferences.market_orders(), config.get("RICHMAN_AIHOT_URL", ""),
+                                config.get("RICHMAN_AIHOT_QUERIES", ""))
 
     return create_app(
         credentials=credential_store,
         market_services=market_services,
         directory=directory,
-        brief_notifier=brief_notifier_from_env(),
+        integrations=integrations,
         research_store=store,
         feed_preferences=preferences,
-        research_automatic=getenv("RICHMAN_RESEARCH_AUTO", "1") == "1",
+        research_automatic=integrations.values.get("RICHMAN_RESEARCH_AUTO", "1") == "1",
     )
 
 

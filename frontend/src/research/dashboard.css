@@ -5,11 +5,8 @@
   gap: 12px;
 }
 .dash-heading .heading-line { gap: 12px; }
-.dash-view { display: inline-flex; align-items: center; gap: 5px; position: relative; }
-.dash-view svg { color: var(--muted); }
-.dash-view select { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
-.dash-view:hover svg { color: var(--accent-ink); }
-.dash-view:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 5px; }
+.dash-view { display: inline-flex; align-items: center; gap: 5px; }
+.dash-view:has(select:focus-visible) { outline: var(--control-focus); outline-offset: 3px; border-radius: 5px; }
 .dash-heading .research-periods { margin: 0; }
 .dash-status-strip, .dash-tools {
   display: flex;

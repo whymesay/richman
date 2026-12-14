@@ -51,7 +51,8 @@
 .flow-month-picker button:disabled { opacity: .34; }
 .flow-month-picker button:enabled:hover { background: var(--surface-soft); color: var(--ink); }
 .flow-month-picker label { font-size: .845rem; position: relative; color: var(--ink); height: 100%; }
-.flow-month-picker label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.flow-month-picker label:focus-within { outline: var(--control-focus); outline-offset: -2px; border-radius: 6px; }
+.flow-month-picker input:focus { outline: none; }
 .flow-month-picker label > svg { color: var(--muted); }
 .flow-month-picker label input { background: transparent; width: 8.5rem; font-size: .85rem; border: 0; }
 .flow-month-picker label > :is(span, svg) { display: none; }

@@ -562,7 +562,7 @@ export function OverviewPage() {
   const sample = sampleCount > 0 ? realCount > 0 ? <span className="fixture-badge">含 {sampleCount} 项样例</span>
     : <FixtureBadge /> : settings.dataMode === 'demo' && <FixtureBadge />;
   const heading = <div className="heading-line">
-    <div className="dash-view">
+    <div className="ui-select-trigger dash-view">
       <h1 tabIndex={-1}>{views[priority]}</h1><ChevronDown size={17} aria-hidden="true" />
       <select aria-label="切换首页视图" title="临时切换首页视图。可在自定义看板中保存默认选择。" value={priority}
         onChange={event => {

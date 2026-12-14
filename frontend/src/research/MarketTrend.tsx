@@ -86,7 +86,7 @@ export function MarketTrend({ reportId, rows, failed, retry }: ReturnType<typeof
       actions={<button type="button" className="button-quiet" onClick={retry}>重新加载走势</button>} /> :
       row ? <>
         <div className="trend-heading">
-          <label className="trend-choice">
+          <label className="ui-select-trigger trend-choice">
             <AssetIcon symbol={row.symbol} size={32} />
             <strong>{row.symbol}</strong><ChevronDown size={16} aria-hidden="true" />
             <select aria-label="走势标的" value={row.instrumentId} onChange={event => setInstrument(event.target.value)}>

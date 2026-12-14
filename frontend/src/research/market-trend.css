@@ -11,27 +11,13 @@
 }
 .trend-heading { order: -2; min-width: 0; gap: 10px; }
 .trend-choice {
-  position: relative;
   color: var(--ink);
   min-width: 0;
   padding-inline-end: 2px;
   border-radius: var(--radius-control);
 }
 .trend-choice > strong { font-size: 1.0625rem; font-weight: 640; letter-spacing: -.02em; }
-.trend-choice > svg { color: var(--muted); flex: none; }
-.trend-choice:is(:hover,:focus-within) > svg { color: var(--accent); }
-.trend-choice:focus-within { outline: 2px solid var(--accent); outline-offset: 4px; }
-.trend-choice select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  max-width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
-  color: var(--ink);
-  background: var(--surface);
-}
+.trend-choice:has(select:focus-visible) { outline: var(--control-focus); outline-offset: 3px; }
 .trend-name { font-size: .8125rem; color: var(--muted); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .trend-controls { gap: 3px; margin-inline-start: auto; }
 .trend-types { border-radius: 9px; background: var(--chrome); padding: 3px; gap: 1px; margin-inline-end: 6px; }

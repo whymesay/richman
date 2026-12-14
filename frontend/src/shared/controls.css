@@ -4,7 +4,8 @@
   --radius-control: 9px;
   --field-surface: color-mix(in srgb, var(--paper) 50%, var(--surface));
   --field-hover: var(--surface);
-  --control-focus: 0 0 0 3px var(--accent-soft);
+  --control-focus: 2px solid var(--accent);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23808b9b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
 }
 
 :is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet) {
@@ -153,21 +154,20 @@
 }
 
 :is(.research-field input, .research-field textarea, .field-control)::placeholder { color: var(--muted); opacity: 1; }
-:is(.research-field input, .research-field select, .research-field textarea, .field-control):hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--control-border));
-}
-:is(.research-field input, .research-field select, .research-field textarea, .field-control):focus:not([type='checkbox'], [type='radio']) {
-  border-color: var(--accent);
+:is(.research-field input, .research-field select, .research-field textarea, .field-control):hover:where(:enabled) {
+  border-color: var(--control-border);
   background-color: var(--field-hover);
-  box-shadow: var(--control-focus);
-  outline-offset: 1px;
+}
+/* Paint the focus indicator over the field edge without changing its size. */
+:is(.research-field input, .research-field select, .research-field textarea, .field-control):is(:focus, :open):where(:not([type='checkbox'], [type='radio'])) {
+  border-color: transparent;
+  background-color: var(--field-hover);
+  outline: var(--control-focus);
+  outline-offset: -2px;
 }
 :is(.research-field input, .research-field select, .research-field textarea, .field-control):is(:user-invalid, [aria-invalid='true']) {
   border-color: var(--down);
-}
-:is(.research-field input, .research-field select, .research-field textarea, .field-control):is(:user-invalid, [aria-invalid='true']):focus {
   outline-color: var(--down);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--down) 20%, transparent);
 }
 :is(.research-field input, .research-field select, .research-field textarea, .field-control):disabled:not([type='checkbox'], [type='radio']) {
   border-color: var(--border);
@@ -210,80 +210,120 @@ input:is([type='checkbox'], [type='radio']) { accent-color: var(--accent); }
   margin: 0;
 }
 
-:is(.research-field select, select.field-control):not([multiple], [size]) {
-  appearance: none;
-  padding-inline-end: 32px;
-  background-image: linear-gradient(45deg, transparent 50%, var(--secondary) 50%), linear-gradient(135deg, var(--secondary) 50%, transparent 50%);
-  background-position: right 16px center, right 11px center;
-  background-size: 5px 5px;
-  background-repeat: no-repeat;
+/* Keep the native select as the hit target for titles and icon labels. */
+.ui-select-trigger { position: relative; }
+.ui-select-trigger > select {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  opacity: 0;
+  background: var(--surface);
+  color: var(--ink);
 }
-:is(.research-field select, select.field-control):not([multiple], [size], :disabled) { cursor: pointer; }
+.ui-select-trigger > svg {
+  flex: none;
+  color: var(--muted);
+  transition: transform var(--motion), color var(--motion-fast);
+}
+.ui-select-trigger:is(:hover, :focus-within, :has(> select:open)) > svg { color: var(--accent); }
+.ui-select-trigger:has(> select:open) > svg { transform: rotate(180deg); }
+
+select:enabled:not([multiple], [size]) { cursor: pointer; }
+:where(.research-field select, select.field-control):not([multiple], [size]) { appearance: none; }
+:is(.research-field select, select.field-control):not([multiple], [size]) {
+  padding-inline-end: 34px;
+  background-image: var(--select-chevron);
+  background-position: right 10px center;
+  background-size: 16px 16px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
 
 @supports (appearance: base-select) and selector(::picker(select)) {
-  @media (min-width: 721px) and (pointer: fine) {
-    :is(.research-field select, select.field-control):not([multiple], [size]) {
+  @media (pointer: fine) and (forced-colors: none) {
+    select:not([multiple], [size]), select:not([multiple], [size])::picker(select) {
       appearance: base-select;
+    }
+    :is(.research-field select, select.field-control):not([multiple], [size]) {
       display: flex;
       align-items: center;
-      padding-inline-end: 12px;
+      padding-inline-end: 10px;
       background-image: none;
-      gap: 8px;
+      gap: 6px;
     }
-    :is(.research-field select, select.field-control):not([multiple], [size])::picker-icon {
+    select:not([multiple], [size])::picker-icon {
       content: '';
-      inline-size: 7px;
-      block-size: 7px;
-      align-self: center;
+      flex: none;
+      inline-size: 16px;
+      block-size: 16px;
       margin-inline-start: auto;
-      margin-inline-end: 2px;
-      border-inline-end: 1.5px solid var(--secondary);
-      border-block-end: 1.5px solid var(--secondary);
-      transform: translateY(-2px) rotate(45deg);
-      transition: transform var(--motion);
+      mask: var(--select-chevron) center / contain no-repeat;
+      background-color: var(--muted);
+      transition: transform var(--motion), background-color var(--motion-fast);
     }
-    :is(.research-field select, select.field-control):not([multiple], [size]):open::picker-icon {
-      transform: translateY(2px) rotate(225deg);
+    select:hover:where(:enabled)::picker-icon { background-color: var(--ink); }
+    select:open::picker-icon {
+      transform: rotate(180deg);
+      background-color: var(--accent);
     }
-    :is(.research-field select, select.field-control):not([multiple], [size])::picker(select) {
-      appearance: base-select;
+    select:not([multiple], [size])::picker(select) {
+      min-inline-size: max(anchor-size(width), 9.5rem);
+      max-inline-size: min(32rem, 100vi - 16px);
       max-block-size: min(21rem, 55dvh);
-      margin-block: 4px;
-      padding: 4px;
-      border: 1px solid var(--control-border);
+      margin-block: 6px;
+      padding: 5px;
+      border: 1px solid var(--rule);
       border-radius: calc(var(--radius-control) + 2px);
-      background: var(--surface-elevated);
+      background: light-dark(white, var(--surface-elevated));
       color: var(--ink);
+      font: 500 .875rem/1.45 var(--heading-font);
       box-shadow: var(--shadow-float);
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: var(--control-border) transparent;
     }
     @media (prefers-reduced-motion: no-preference) {
-      :is(.research-field select, select.field-control):not([multiple], [size]):open::picker(select) {
+      select:open::picker(select) {
         animation: control-picker-in var(--motion) backwards;
       }
     }
-    :is(.research-field select, select.field-control):not([multiple], [size]) option {
+    select:not([multiple], [size]) option {
       min-block-size: 36px;
       align-items: center;
-      gap: 8px;
-      padding: 4px 8px;
-      border: 1px solid transparent;
-      border-radius: 6px;
+      gap: 12px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      color: var(--secondary);
+      background: transparent;
       white-space: normal;
       overflow-wrap: anywhere;
+      cursor: pointer;
     }
-    :is(.research-field select, select.field-control):not([multiple], [size]) option:checked {
-      border-color: var(--accent-border);
+    select:not([multiple], [size]) option + option { margin-block-start: 2px; }
+    select:not([multiple], [size]) option:checked {
       background: var(--accent-soft);
       color: var(--accent-ink);
+      font-weight: 600;
     }
-    :is(.research-field select, select.field-control):not([multiple], [size]) option:is(:hover, :focus-visible):not(:disabled) {
+    select:not([multiple], [size]) option:is(:hover, :focus-visible):not(:disabled, :checked) {
       background: var(--surface-soft);
-      outline-offset: -2px;
+      color: var(--ink);
     }
-    :is(.research-field select, select.field-control):not([multiple], [size]) option:disabled { color: var(--muted); }
-    :is(.research-field select, select.field-control):not([multiple], [size]) option::checkmark {
+    select:not([multiple], [size]) option:focus-visible {
+      outline: none;
+      box-shadow: inset 3px 0 var(--accent);
+    }
+    select:not([multiple], [size]) option:disabled { color: var(--muted); cursor: default; }
+    select:not([multiple], [size]) option::checkmark {
+      content: '';
       order: 1;
+      flex: none;
       margin-inline-start: auto;
+      inline-size: 16px;
+      block-size: 16px;
+      background-color: var(--accent);
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8 3.5 3.5L13 5'/%3E%3C/svg%3E") center / contain no-repeat;
     }
   }
 }
@@ -302,7 +342,9 @@ input:is([type='checkbox'], [type='radio']) { accent-color: var(--accent); }
 }
 
 @media (forced-colors: active) {
+  :root { --control-focus: 2px solid Highlight; }
   :is(.research-primary, .stock-primary-button, .secondary-button, .research-ghost-link, .button-quiet) { border-color: ButtonText; }
   :is(.segmented-control > .segmented-option, .research-periods > button):is([aria-pressed='true'], [aria-selected='true']) { border-color: Highlight; }
-  :is(.research-field select, select.field-control):not([multiple], [size]) { appearance: auto; background-image: none; }
+  select:not([multiple], [size]) { appearance: auto; }
+  :is(.research-field select, select.field-control):not([multiple], [size]) { background-image: none; }
 }

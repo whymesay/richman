@@ -89,7 +89,7 @@ function approximate(amount: number, unit: string, sample: boolean, rate?: FxRef
 }
 
 function QuoteSelect({ fx }: { fx: Fx }) {
-  return <label className="money-code money-code-select">
+  return <label className="ui-select-trigger money-code money-code-select">
     {fx.quote}<ChevronDown size={14} aria-hidden="true" />
     <select value={fx.quote} aria-label="换算币种" onChange={event => fx.select(event.target.value as FxCurrency)}>
       {Object.entries(currencies).map(([code, title]) =>
@@ -196,7 +196,7 @@ function PositionEstimate({ report, rate }: { report: Report; rate?: FxReference
     </header>
     <div className="estimate-inner">
       <div className="estimate-fields">
-        <label className="estimate-instrument">
+        <label className="ui-select-trigger estimate-instrument">
           <AssetIcon symbol={mark.name} size={25} />
           <strong>{mark.name}</strong><ChevronDown size={15} aria-hidden="true" />
           <select aria-label="试算标的" value={mark.id} onChange={event => setChoice(event.target.value)}>

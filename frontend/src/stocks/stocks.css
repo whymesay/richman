@@ -346,7 +346,7 @@
   .stock-chart-tools > button { flex: 1 1 auto; justify-content: center; }
   .stock-date-controls select.field-control:not([multiple]) {
     padding-inline: 6px 20px;
-    background-position: right 10px center, right 5px center;
+    background-position: right 3px center;
   }
 }
 

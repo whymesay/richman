@@ -70,9 +70,13 @@
 }
 .money-field { flex-direction: column; align-items: stretch; gap: 5px; padding-block: 9px; }
 .money-field:hover, .estimate-instrument:hover, .estimate-quantity:hover { border-color: var(--control-border); }
-.money-field:focus-within, .estimate-instrument:focus-within, .estimate-quantity:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+:is(.money-field, .estimate-instrument, .estimate-quantity):is(:focus-within, :has(select:open)) {
+  outline: var(--control-focus);
+  outline-offset: -2px;
+}
+:is(.money-field, .estimate-quantity):has(input[aria-invalid='true']) {
+  border-color: var(--down);
+  outline-color: var(--down);
 }
 .finance-panel :is(.money-field, .estimate-fields) :is(input, select):focus-visible { outline: none; }
 .finance-panel .money-field input, .money-field output, .estimate-quantity input {
@@ -99,19 +103,11 @@
   font-size: .775rem;
   font-weight: 550;
 }
-.money-code-select, .estimate-instrument { position: relative; color: var(--secondary); }
-.money-code-select { justify-content: space-between; }
-.money-code-select select, .estimate-instrument select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  background: var(--surface);
-  color: var(--ink);
-  cursor: pointer;
-}
-.money-code-select:is(:hover,:focus-within), .estimate-instrument:is(:hover,:focus-within) svg { color: var(--accent); }
+.money-code-select { justify-content: space-between; color: var(--secondary); }
+.money-code-select:is(:hover, :focus-within) { color: var(--accent); }
+/* Place the currency menu outside the whole field so the amount stays visible. */
+.money-field:has(.money-code-select) { anchor-name: --fx-amount; anchor-scope: --fx-amount; }
+.money-code-select select::picker(select) { position-anchor: --fx-amount; }
 .fx-switch { color: var(--accent); }
 .estimate-inner, .glance-content {
   display: grid;
@@ -123,7 +119,7 @@
 .estimate-fields { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .estimate-instrument { color: var(--ink); gap: 10px; }
 .estimate-instrument strong { font-weight: 600; }
-.estimate-instrument > svg { margin-inline-start: auto; color: var(--muted); }
+.estimate-instrument > svg { margin-inline-start: auto; }
 .estimate-result { border-left: 1px solid var(--border); padding-left: clamp(16px, 4cqi, 30px); }
 .finance-number {
   display: block;

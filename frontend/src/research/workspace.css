@@ -4,9 +4,9 @@
   border: 1px solid var(--control-border);
   border-radius: var(--radius);
   background: var(--field-surface);
-  transition: border-color var(--motion), box-shadow var(--motion);
+  transition: border-color var(--motion);
 }
-.workspace-input:has(textarea:focus) { border-color: var(--accent); box-shadow: var(--control-focus); }
+.workspace-input:has(textarea:focus) { outline: var(--control-focus); outline-offset: -2px; }
 .workspace-input textarea {
   display: block;
   width: 100%;
@@ -75,7 +75,4 @@
 @container (width < 25rem) {
   .workspace-templates { grid-template-columns: minmax(0, 1fr); }
   .workspace-composer-actions kbd { display: none; }
-}
-@media (forced-colors: active) {
-  .workspace-input:has(textarea:focus) { outline: 2px solid Highlight; }
 }

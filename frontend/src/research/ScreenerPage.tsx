@@ -1,5 +1,6 @@
 import { Link, useLoaderData, useRevalidator, useSearchParams } from 'react-router';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChartLine, RefreshCw } from 'lucide-react';
+import { AssetIcon, instrumentNames } from '../shared/AssetIcon';
 import { BrandIcon } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
@@ -33,7 +34,7 @@ const filters = [
     read: (row: ScreenerRow) => row.assetClass },
   { key: 'status', label: '数据时效', options: { '': '全部时效', fresh: '可用', stale: '已过期', unavailable: '暂不可用' },
     read: (row: ScreenerRow) => row.status },
-  { key: 'trend', label: 'SMA50 趋势', options: { '': '全部趋势', above: '高于均线', below: '低于或等于均线' },
+  { key: 'trend', label: 'SMA50 趋势', options: { '': '全部趋势', above: '高于均线', below: '不高于均线' },
     read: (row: ScreenerRow) => row.aboveSma50 === null ? null : row.aboveSma50 ? 'above' : 'below' },
   { key: 'relative', label: '20 期相对收益',
     options: { '': '全部表现', ahead: '跑赢基准', behind: '跑输基准', flat: '与基准持平', missing: '无可比数据' },
@@ -78,7 +79,7 @@ export function ScreenerPage() {
       else next.delete(key);
     }
     if (next.toString() !== query.toString()) {
-      setQuery(next, { preventScrollReset: true, replace, flushSync: 'compare' in updates });
+      setQuery(next, { preventScrollReset: true, replace, flushSync: 'compare' in updates || 'q' in updates });
     }
   }
 
@@ -104,7 +105,7 @@ export function ScreenerPage() {
       </div>}>
         <div className="screener-filters" role="group" aria-label="筛选条件">
           <div className="research-field screener-search"><label htmlFor="screener-search">搜索标的</label>
-            <SearchField id="screener-search" placeholder="代码、名称或交易对" value={text} spellCheck={false}
+            <SearchField id="screener-search" placeholder="代码、中文名或交易对" value={text} spellCheck={false}
               onValueChange={(value) => changeQuery({ q: value }, true)} clearLabel="清除标的搜索" />
           </div>
           {fields.map(({ key, label, options, value }) => <label key={key} className="research-field"><span>{label}</span>
@@ -147,11 +148,12 @@ export function ScreenerPage() {
                     <input type="checkbox" aria-label={`对比 ${row.symbol}`} checked={checked} disabled={!checked && !!reason}
                       onChange={() => toggle(row.instrumentId)} />
                   </label>
+                  <AssetIcon symbol={row.symbol} size={27} />
                   <div><Link className="text-link" to={stockPath(row.instrumentId)}>{row.symbol}</Link>
                     {!demoOnly && row.source === 'demo' && <> <FixtureBadge /></>}
                     {row.status !== 'fresh' && <span className="research-tag" data-state={row.status}>{sourceLabel[row.status]}</span>}
                     <small className="research-muted screener-cell-note screener-name" title={row.name}>
-                      {row.name === row.symbol ? (row.assetClass === 'crypto' ? '加密货币' : '美股') : row.name}
+                      {instrumentNames[row.symbol] ?? (row.name === row.symbol ? (row.assetClass === 'crypto' ? '加密货币' : '美股') : row.name)}
                     </small>
                   </div>
                 </div></th>
@@ -169,7 +171,7 @@ export function ScreenerPage() {
                 </td>
                 <td className="table-number">{row.relativeVolume20 === null ? '—' : `${formatNumber(row.relativeVolume20)}×`}</td>
                 <td className="table-number">{formatNumber(row.rsi14)}</td>
-                <td>{row.aboveSma50 === null ? '—' : row.aboveSma50 ? '高于均线' : '低于或等于均线'}</td>
+                <td>{row.aboveSma50 === null ? '—' : row.aboveSma50 ? '高于均线' : '不高于均线'}</td>
                 <td>{row.sessionDate ? <time dateTime={row.sessionDate}>{row.sessionDate}</time> : '—'}
                   <small className="research-muted screener-cell-note">
                     {row.source === 'demo' ? (demoOnly && <FixtureBadge />) : row.source && (sourceLabel[row.source] ?? row.source)}

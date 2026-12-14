@@ -1,3 +1,4 @@
+import { instrumentNames } from '../shared/AssetIcon';
 import type { Instrument } from './contract';
 
 type Searchable = Pick<Instrument, 'symbol' | 'name' | 'assetClass'> & ({ id: string } | { instrumentId: string });
@@ -11,8 +12,10 @@ export function instrumentMatch(item: Searchable, query: string) {
   const symbol = item.symbol.toLowerCase();
   const id = ('id' in item ? item.id : item.instrumentId).toLowerCase();
   const pair = item.assetClass === 'crypto' ? compactPair(term) : '';
-  if (id === term || symbol === term || (pair && compactPair(symbol) === pair)) return 'exact';
+  const equityTerm = item.assetClass === 'crypto' ? term : term.replace(/-([a-z])$/, '.$1');
+  if (id === equityTerm || symbol === equityTerm || (pair && compactPair(symbol) === pair)) return 'exact';
   if (symbol.includes(term) || id.includes(term) || item.name.toLowerCase().includes(term)
+    || instrumentNames[item.symbol]?.toLowerCase().includes(term)
     || (pair && compactPair(symbol).includes(pair))) return 'partial';
   return null;
 }

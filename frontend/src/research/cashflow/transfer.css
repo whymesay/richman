@@ -1,0 +1,38 @@
+.flow-transfer { display: grid; gap: 18px; font-size: .87rem; line-height: 1.6; overflow-wrap: anywhere; }
+.flow-transfer > * { min-width: 0; }
+.flow-transfer h3 { margin: 0; font-size: .97rem; line-height: 1.45; }
+.flow-transfer p { margin: 4px 0 0; color: var(--secondary); }
+.flow-transfer-export, .flow-transfer-preview li, .flow-transfer-preview label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.flow-transfer-export { flex-wrap: wrap; border-bottom: 1px solid var(--rule); padding-bottom: 18px; }
+.flow-transfer details { font-size: .82rem; border-radius: 10px; background: var(--surface-soft); padding: 10px 13px; }
+.flow-transfer summary { cursor: pointer; color: var(--ink); font-weight: 550; }
+.flow-transfer details p { margin-top: 10px; }
+.flow-transfer .research-actions > .text-link { margin-right: auto; }
+.flow-transfer-preview ul {
+  max-height: min(20rem, 38dvh);
+  padding: 0;
+  margin: 14px 0 0;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  overscroll-behavior: contain;
+}
+.flow-transfer-preview [role='alert'] { color: var(--down); }
+.flow-transfer-preview li { flex-wrap: wrap; padding: 10px 12px; font-size: .815rem; }
+.flow-transfer-preview li + li { border-top: 1px solid var(--rule); }
+.flow-transfer-preview li > div { flex: 1 1 8rem; }
+.flow-transfer-preview small { display: block; color: var(--muted); font-size: .74rem; }
+.flow-transfer-preview strong[data-kind='income'] { color: var(--up); }
+.flow-transfer-preview li[data-skip='true'] { background: var(--surface-soft); color: var(--secondary); }
+.flow-transfer-preview li[data-skip='true'] small { color: var(--accent); }
+.flow-transfer-preview label { justify-content: flex-start; margin-top: 12px; cursor: pointer; }
+.flow-transfer-preview input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; flex: none; }
+@media (max-width: 400px) {
+  .flow-transfer .research-actions button { --button-pad: 9px; font-size: .8rem; }
+}

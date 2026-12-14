@@ -66,6 +66,38 @@ class PositionLedger(BaseModel):
     realizedByCurrency: dict[str, float]
 
 
+class PositionImportRow(BaseModel):
+    before: PortfolioPosition | None
+    after: PortfolioPosition
+    currency: str
+    action: Literal["add", "update", "unchanged"]
+
+
+class PositionImportPreview(BaseModel):
+    revision: int
+    rows: list[PositionImportRow]
+
+
+def merge_import(before: PortfolioPosition | None, item: PortfolioPosition) -> PortfolioPosition:
+    # Omitted columns retain the existing value. Explicitly empty cells reset it.
+    return before.model_copy(update=item.model_dump(exclude_unset=True)) if before else item
+
+
+def preview_import(
+    current: PositionLedger, items: list[PortfolioPosition], currencies: dict[str, str],
+) -> PositionImportPreview:
+    existing = {row.instrumentId: row for row in current.positions}
+    rows = []
+    for item in items:
+        before = existing.get(item.instrumentId)
+        after = merge_import(before, item)
+        rows.append(PositionImportRow(
+            before=before, after=after, currency=currencies[item.instrumentId],
+            action="add" if before is None else "unchanged" if before == after else "update",
+        ))
+    return PositionImportPreview(revision=current.revision, rows=rows)
+
+
 def operations(db: sqlite3.Connection, before: int | None = None, limit: int = 20) -> OperationPage:
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'portfolio_operation'").fetchone():
         return OperationPage(items=[], nextCursor=None)
@@ -142,8 +174,8 @@ def save_positions(
         before = _position(db, key)
         if before is not None and create_only:
             raise PositionConflict("position_already_exists")
-        if before is not None and importing:
-            item = before.model_copy(update=item.model_dump(exclude_unset=True))
+        if importing:
+            item = merge_import(before, item)
         if before != item:
             kind = "import" if importing else "edit" if before else "create"
             _record(db, now, kind, key, currencies[key], before, item)

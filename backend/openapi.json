@@ -31,6 +31,129 @@
         }
       }
     },
+    "/api/v1/instruments/directory": {
+      "get": {
+        "tags": [
+          "Research"
+        ],
+        "summary": "Find additional US listings by ticker or name",
+        "operationId": "search_directory_api_v1_instruments_directory_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryResults"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "US symbol directory unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Research"
+        ],
+        "summary": "Save a verified listing in the local catalog",
+        "operationId": "add_instrument_api_v1_instruments_directory_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListingSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Instrument"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown instrument (instrument_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Directory disabled or listing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "US symbol directory unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/instruments/{id}/overview": {
       "get": {
         "tags": [
@@ -294,16 +417,39 @@
         ],
         "summary": "List binary prediction markets",
         "operationId": "list_prediction_markets_api_v1_prediction_markets_get",
+        "parameters": [
+          {
+            "name": "topic",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "finance",
+                    "economy",
+                    "crypto"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Topic"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/PredictionMarket"
-                  },
                   "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ListedMarket"
+                  },
                   "title": "Response List Prediction Markets Api V1 Prediction Markets Get"
                 }
               }
@@ -315,6 +461,106 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/{conditionId}/history": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Read historical prices for one binary outcome",
+        "operationId": "prediction_history_api_v1_prediction_markets__conditionId__history_get",
+        "parameters": [
+          {
+            "name": "conditionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{64}$",
+              "title": "Conditionid"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1,
+              "minimum": 0,
+              "default": 0,
+              "title": "Outcome"
+            }
+          },
+          {
+            "name": "interval",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1d",
+                "1w",
+                "1m"
+              ],
+              "type": "string",
+              "default": "1w",
+              "title": "Interval"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketHistory"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No official market or outcome token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Price history unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -486,6 +732,128 @@
                     }
                   ],
                   "title": "Response Overview Api V1 Research Overview Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/session": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "US equity regular trading session and next open",
+        "operationId": "market_session_api_v1_research_session_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketSession"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/fx": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Reference rates per US dollar, for display only",
+        "operationId": "exchange_rates_api_v1_research_fx_get",
+        "parameters": [
+          {
+            "name": "quote",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "CNY",
+                "HKD",
+                "EUR",
+                "JPY",
+                "GBP"
+              ],
+              "type": "string",
+              "default": "CNY",
+              "title": "Quote"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FxReference"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/chart/{instrument_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Completed daily bars from one archived research report",
+        "operationId": "archived_chart_api_v1_research_chart__instrument_id__get",
+        "parameters": [
+          {
+            "name": "instrument_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument Id"
+            }
+          },
+          {
+            "name": "reportId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Reportid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchivedChart"
                 }
               }
             }
@@ -1717,6 +2085,71 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SourceSettings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/settings/feeds/{feed}": {
+      "put": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Save Feed Order",
+        "operationId": "save_feed_order_api_v1_research_settings_feeds__feed__put",
+        "parameters": [
+          {
+            "name": "feed",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Feed"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedOrderEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Order unavailable (feed_order_locked) or superseded (feed_order_changed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid order for this market (invalid_feed_order).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Preference storage unavailable (feed_storage_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2996,6 +3429,48 @@
         }
       }
     },
+    "/api/v1/research/portfolio/import/preview": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Preview Positions",
+        "description": "Validate a local CSV against one ledger revision without modifying the portfolio.",
+        "operationId": "preview_positions_api_v1_research_portfolio_import_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortfolioCSV"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionImportPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/portfolio/import": {
       "post": {
         "tags": [
@@ -3267,6 +3742,615 @@
             "schema": {
               "type": "string",
               "title": "Rule Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/wealth": {
+      "get": {
+        "tags": [
+          "Personal wealth"
+        ],
+        "summary": "Overview",
+        "operationId": "overview_api_v1_research_wealth_get",
+        "parameters": [
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "USD",
+                "CNY",
+                "HKD",
+                "EUR",
+                "JPY",
+                "GBP"
+              ],
+              "type": "string",
+              "default": "CNY",
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WealthOverview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/wealth/balances": {
+      "post": {
+        "tags": [
+          "Personal wealth"
+        ],
+        "summary": "Add Balance",
+        "operationId": "add_balance_api_v1_research_wealth_balances_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BalanceEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/wealth/balances/{balance_id}": {
+      "put": {
+        "tags": [
+          "Personal wealth"
+        ],
+        "summary": "Edit Balance",
+        "operationId": "edit_balance_api_v1_research_wealth_balances__balance_id__put",
+        "parameters": [
+          {
+            "name": "balance_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Balance Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BalanceEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Personal wealth"
+        ],
+        "summary": "Remove Balance",
+        "operationId": "remove_balance_api_v1_research_wealth_balances__balance_id__delete",
+        "parameters": [
+          {
+            "name": "balance_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Balance Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/wealth/snapshots": {
+      "post": {
+        "tags": [
+          "Personal wealth"
+        ],
+        "summary": "Record Wealth",
+        "operationId": "record_wealth_api_v1_research_wealth_snapshots_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureWealth"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WealthSnapshot"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/wealth/snapshots/{snapshot_id}": {
+      "get": {
+        "tags": [
+          "Personal wealth"
+        ],
+        "summary": "Snapshot",
+        "operationId": "snapshot_api_v1_research_wealth_snapshots__snapshot_id__get",
+        "parameters": [
+          {
+            "name": "snapshot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Snapshot Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WealthSnapshot"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/cashflow": {
+      "get": {
+        "tags": [
+          "Personal cashflow"
+        ],
+        "summary": "Overview",
+        "operationId": "overview_api_v1_research_cashflow_get",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+              "title": "Month"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "USD",
+                "CNY",
+                "HKD",
+                "EUR",
+                "JPY",
+                "GBP"
+              ],
+              "type": "string",
+              "default": "CNY",
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashflowOverview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/cashflow/summary": {
+      "get": {
+        "tags": [
+          "Personal cashflow"
+        ],
+        "summary": "Summary",
+        "operationId": "summary_api_v1_research_cashflow_summary_get",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+              "title": "Month"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "USD",
+                "CNY",
+                "HKD",
+                "EUR",
+                "JPY",
+                "GBP"
+              ],
+              "type": "string",
+              "default": "CNY",
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashflowSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/cashflow/import/preview": {
+      "post": {
+        "tags": [
+          "Personal cashflow"
+        ],
+        "summary": "Preview",
+        "operationId": "preview_api_v1_research_cashflow_import_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CashflowSheet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashflowPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/cashflow/import": {
+      "post": {
+        "tags": [
+          "Personal cashflow"
+        ],
+        "summary": "Commit",
+        "operationId": "commit_api_v1_research_cashflow_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CashflowImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/cashflow/budget": {
+      "put": {
+        "tags": [
+          "Personal cashflow"
+        ],
+        "summary": "Budget",
+        "operationId": "budget_api_v1_research_cashflow_budget_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/cashflow/entries": {
+      "post": {
+        "tags": [
+          "Personal cashflow"
+        ],
+        "summary": "Add Entry",
+        "operationId": "add_entry_api_v1_research_cashflow_entries_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntryEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/cashflow/entries/{entry_id}": {
+      "put": {
+        "tags": [
+          "Personal cashflow"
+        ],
+        "summary": "Update Entry",
+        "operationId": "update_entry_api_v1_research_cashflow_entries__entry_id__put",
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntryEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Personal cashflow"
+        ],
+        "summary": "Delete Entry",
+        "operationId": "delete_entry_api_v1_research_cashflow_entries__entry_id__delete",
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "title": "Revision"
             }
           }
         ],
@@ -4025,6 +5109,42 @@
         ],
         "title": "ApiError"
       },
+      "ArchivedChart": {
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "title": "Reportid"
+          },
+          "snapshotId": {
+            "type": "string",
+            "title": "Snapshotid"
+          },
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "bars": {
+            "items": {
+              "$ref": "#/components/schemas/DailyBar"
+            },
+            "type": "array",
+            "title": "Bars"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reportId",
+          "snapshotId",
+          "instrumentId",
+          "source",
+          "bars"
+        ],
+        "title": "ArchivedChart"
+      },
       "BacktestResult": {
         "properties": {
           "sampleCount": {
@@ -4293,6 +5413,59 @@
         ],
         "title": "BacktestSample"
       },
+      "BalanceEdit": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 42,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "cash",
+              "deposit",
+              "other",
+              "liability"
+            ],
+            "title": "Category"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "amount": {
+            "type": "number",
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Amount"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "category",
+          "currency",
+          "amount",
+          "revision"
+        ],
+        "title": "BalanceEdit"
+      },
       "BarEvidence": {
         "properties": {
           "id": {
@@ -4442,6 +5615,54 @@
           "snapshotId"
         ],
         "title": "BriefRequest"
+      },
+      "BudgetEdit": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "month",
+          "currency",
+          "amount",
+          "revision"
+        ],
+        "title": "BudgetEdit"
       },
       "CalculationSample": {
         "properties": {
@@ -4787,6 +6008,314 @@
           "hitRate"
         ],
         "title": "CalibrationBucket"
+      },
+      "CaptureWealth": {
+        "properties": {
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "currency",
+          "version"
+        ],
+        "title": "CaptureWealth"
+      },
+      "CashflowEntry": {
+        "properties": {
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "expense",
+              "income"
+            ],
+            "title": "Kind"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "salary",
+                  "bonus",
+                  "interest",
+                  "other_income"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "food",
+                  "transport",
+                  "housing",
+                  "shopping",
+                  "health",
+                  "education",
+                  "leisure",
+                  "bills",
+                  "other_expense"
+                ]
+              }
+            ],
+            "title": "Category"
+          },
+          "amount": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Note",
+            "default": ""
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updatedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "currency",
+          "kind",
+          "category",
+          "amount",
+          "day",
+          "id",
+          "updatedAt"
+        ],
+        "title": "CashflowEntry"
+      },
+      "CashflowImport": {
+        "properties": {
+          "csv": {
+            "type": "string",
+            "maxLength": 131072,
+            "title": "Csv"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "includeDuplicates": {
+            "type": "boolean",
+            "title": "Includeduplicates",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "csv",
+          "revision"
+        ],
+        "title": "CashflowImport"
+      },
+      "CashflowOverview": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "months": {
+            "items": {
+              "$ref": "#/components/schemas/MonthSummary"
+            },
+            "type": "array",
+            "title": "Months"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/CashflowEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "month",
+          "currency",
+          "demo",
+          "revision",
+          "months",
+          "entries"
+        ],
+        "title": "CashflowOverview"
+      },
+      "CashflowPreview": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ImportRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/ImportIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "rows",
+          "issues"
+        ],
+        "title": "CashflowPreview"
+      },
+      "CashflowSheet": {
+        "properties": {
+          "csv": {
+            "type": "string",
+            "maxLength": 131072,
+            "title": "Csv"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "csv"
+        ],
+        "title": "CashflowSheet"
+      },
+      "CashflowSummary": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "income": {
+            "type": "number",
+            "title": "Income"
+          },
+          "expenses": {
+            "type": "number",
+            "title": "Expenses"
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "month",
+          "count",
+          "income",
+          "expenses",
+          "budget",
+          "currency",
+          "demo",
+          "revision"
+        ],
+        "title": "CashflowSummary"
       },
       "Change": {
         "properties": {
@@ -6277,6 +7806,13 @@
           "earnings": {
             "$ref": "#/components/schemas/EarningsCalendar"
           },
+          "upcomingMacro": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarRelease"
+            },
+            "type": "array",
+            "title": "Upcomingmacro"
+          },
           "pendingJudgments": {
             "items": {
               "$ref": "#/components/schemas/Claim"
@@ -6324,6 +7860,7 @@
           "unavailable",
           "positions",
           "earnings",
+          "upcomingMacro",
           "pendingJudgments",
           "risks",
           "nextChecks",
@@ -6433,6 +7970,44 @@
           "atr14"
         ],
         "title": "DailyIndicators"
+      },
+      "DirectoryResults": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "nasdaq_trader",
+              "none"
+            ],
+            "title": "Source"
+          },
+          "asOf": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asof"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/Instrument"
+            },
+            "type": "array",
+            "title": "Matches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "asOf",
+          "matches"
+        ],
+        "title": "DirectoryResults"
       },
       "EarningsCalendar": {
         "properties": {
@@ -7392,6 +8967,91 @@
         ],
         "title": "EarningsWindow"
       },
+      "EntryEdit": {
+        "properties": {
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "expense",
+              "income"
+            ],
+            "title": "Kind"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "salary",
+                  "bonus",
+                  "interest",
+                  "other_income"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "food",
+                  "transport",
+                  "housing",
+                  "shopping",
+                  "health",
+                  "education",
+                  "leisure",
+                  "bills",
+                  "other_expense"
+                ]
+              }
+            ],
+            "title": "Category"
+          },
+          "amount": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Note",
+            "default": ""
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "currency",
+          "kind",
+          "category",
+          "amount",
+          "day",
+          "revision"
+        ],
+        "title": "EntryEdit"
+      },
       "EquityPoint": {
         "properties": {
           "sessionDate": {
@@ -7846,6 +9506,45 @@
         ],
         "title": "EvidenceItem"
       },
+      "FeedOrderEdit": {
+        "properties": {
+          "vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendors"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "vendors",
+          "previous"
+        ],
+        "title": "FeedOrderEdit"
+      },
       "FilingReference": {
         "properties": {
           "field": {
@@ -8217,6 +9916,97 @@
         ],
         "title": "FundamentalFact"
       },
+      "FxPoint": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "rate": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Rate",
+            "description": "Quote currency units per USD."
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "rate"
+        ],
+        "title": "FxPoint"
+      },
+      "FxReference": {
+        "properties": {
+          "base": {
+            "type": "string",
+            "const": "USD",
+            "title": "Base",
+            "default": "USD"
+          },
+          "quote": {
+            "type": "string",
+            "enum": [
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Quote"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "frankfurter",
+              "alpha_vantage",
+              "demo",
+              "none"
+            ],
+            "title": "Source"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "fetchedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetchedat"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/FxPoint"
+            },
+            "type": "array",
+            "maxItems": 31,
+            "title": "Points",
+            "description": "Daily references, oldest first. No interpolation."
+          }
+        },
+        "type": "object",
+        "required": [
+          "quote",
+          "source",
+          "status",
+          "fetchedAt",
+          "points"
+        ],
+        "title": "FxReference"
+      },
       "GuidanceRange": {
         "properties": {
           "label": {
@@ -8267,6 +10057,33 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HistoryPrice": {
+        "properties": {
+          "observedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observedat"
+          },
+          "price": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Price"
+          },
+          "resolutionSeconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Resolutionseconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "observedAt",
+          "price",
+          "resolutionSeconds"
+        ],
+        "title": "HistoryPrice"
       },
       "HypothesisReview": {
         "properties": {
@@ -8319,6 +10136,124 @@
           "nextCheck"
         ],
         "title": "HypothesisReview"
+      },
+      "ImportIssue": {
+        "properties": {
+          "line": {
+            "type": "integer",
+            "title": "Line"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "fields",
+              "day",
+              "future",
+              "kind",
+              "category",
+              "amount",
+              "currency",
+              "note",
+              "format"
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "line",
+          "reason"
+        ],
+        "title": "ImportIssue"
+      },
+      "ImportRow": {
+        "properties": {
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "expense",
+              "income"
+            ],
+            "title": "Kind"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "salary",
+                  "bonus",
+                  "interest",
+                  "other_income"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "food",
+                  "transport",
+                  "housing",
+                  "shopping",
+                  "health",
+                  "education",
+                  "leisure",
+                  "bills",
+                  "other_expense"
+                ]
+              }
+            ],
+            "title": "Category"
+          },
+          "amount": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Note",
+            "default": ""
+          },
+          "line": {
+            "type": "integer",
+            "title": "Line"
+          },
+          "duplicate": {
+            "type": "boolean",
+            "title": "Duplicate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "currency",
+          "kind",
+          "category",
+          "amount",
+          "day",
+          "line",
+          "duplicate"
+        ],
+        "title": "ImportRow"
       },
       "IndicatorEvidence": {
         "properties": {
@@ -8497,6 +10432,152 @@
         ],
         "title": "LatestQuote"
       },
+      "ListedMarket": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "title": "Conditionid"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "eventTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eventtitle"
+          },
+          "eventSlug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eventslug"
+          },
+          "marketSlug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketslug"
+          },
+          "marketUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketurl"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "polymarket"
+            ],
+            "title": "Source"
+          },
+          "marketEndUtc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketendutc"
+          },
+          "tradingStatus": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed",
+              "unknown"
+            ],
+            "title": "Tradingstatus"
+          },
+          "outcomeLabels": {
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Outcomelabels"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "question",
+          "eventTitle",
+          "eventSlug",
+          "marketSlug",
+          "marketUrl",
+          "source",
+          "marketEndUtc",
+          "tradingStatus",
+          "outcomeLabels",
+          "preview"
+        ],
+        "title": "ListedMarket"
+      },
+      "ListingSelection": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "pattern": "^[A-Z]{4}:[A-Z]{1,5}(?:\\.[A-Z])?$",
+            "title": "Instrumentid"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "instrumentId",
+          "name"
+        ],
+        "title": "ListingSelection"
+      },
       "MacroPoint": {
         "properties": {
           "date": {
@@ -8599,6 +10680,47 @@
           "statuses"
         ],
         "title": "MacroView"
+      },
+      "MarketHistory": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "title": "Conditionid"
+          },
+          "assetId": {
+            "type": "string",
+            "title": "Assetid"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "interval": {
+            "type": "string",
+            "enum": [
+              "1d",
+              "1w",
+              "1m"
+            ],
+            "title": "Interval"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryPrice"
+            },
+            "type": "array",
+            "title": "Points"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "assetId",
+          "label",
+          "interval",
+          "points"
+        ],
+        "title": "MarketHistory"
       },
       "MarketMark": {
         "properties": {
@@ -8746,6 +10868,97 @@
           "evidenceId"
         ],
         "title": "MarketMark"
+      },
+      "MarketPreview": {
+        "properties": {
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updatedat"
+          },
+          "outcomePrices": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number",
+                    "maximum": 1.0,
+                    "minimum": 0.0
+                  },
+                  {
+                    "type": "number",
+                    "maximum": 1.0,
+                    "minimum": 0.0
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcomeprices"
+          },
+          "volume24h": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume24H"
+          }
+        },
+        "type": "object",
+        "required": [
+          "updatedAt",
+          "outcomePrices",
+          "volume24h"
+        ],
+        "title": "MarketPreview",
+        "description": "Directory data only. Never used for settlement, depth, research signals, or alerts."
+      },
+      "MarketSession": {
+        "properties": {
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "isOpen": {
+            "type": "boolean",
+            "title": "Isopen"
+          },
+          "opensAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Opensat"
+          },
+          "closesAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Closesat"
+          },
+          "nextOpen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Nextopen"
+          }
+        },
+        "type": "object",
+        "required": [
+          "asOf",
+          "isOpen",
+          "opensAt",
+          "closesAt",
+          "nextOpen"
+        ],
+        "title": "MarketSession"
       },
       "MaterialExcerpt": {
         "properties": {
@@ -9311,6 +11524,47 @@
           "revision"
         ],
         "title": "MonitorEdit"
+      },
+      "MonthSummary": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "income": {
+            "type": "number",
+            "title": "Income"
+          },
+          "expenses": {
+            "type": "number",
+            "title": "Expenses"
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget"
+          }
+        },
+        "type": "object",
+        "required": [
+          "month",
+          "count",
+          "income",
+          "expenses",
+          "budget"
+        ],
+        "title": "MonthSummary"
       },
       "News": {
         "properties": {
@@ -10540,6 +12794,65 @@
         ],
         "title": "PositionDay"
       },
+      "PositionImportPreview": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/PositionImportRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "rows"
+        ],
+        "title": "PositionImportPreview"
+      },
+      "PositionImportRow": {
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PortfolioPosition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "$ref": "#/components/schemas/PortfolioPosition"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "update",
+              "unchanged"
+            ],
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "before",
+          "after",
+          "currency",
+          "action"
+        ],
+        "title": "PositionImportRow"
+      },
       "PositionOperation": {
         "properties": {
           "id": {
@@ -11431,119 +13744,6 @@
           "brierScore"
         ],
         "title": "PredictionEvaluation"
-      },
-      "PredictionMarket": {
-        "properties": {
-          "conditionId": {
-            "type": "string",
-            "title": "Conditionid"
-          },
-          "question": {
-            "type": "string",
-            "title": "Question"
-          },
-          "eventTitle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Eventtitle"
-          },
-          "eventSlug": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Eventslug"
-          },
-          "marketSlug": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Marketslug"
-          },
-          "marketUrl": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Marketurl"
-          },
-          "source": {
-            "type": "string",
-            "enum": [
-              "demo",
-              "polymarket"
-            ],
-            "title": "Source"
-          },
-          "marketEndUtc": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Marketendutc"
-          },
-          "tradingStatus": {
-            "type": "string",
-            "enum": [
-              "open",
-              "closed",
-              "unknown"
-            ],
-            "title": "Tradingstatus"
-          },
-          "outcomeLabels": {
-            "prefixItems": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "string"
-              }
-            ],
-            "type": "array",
-            "maxItems": 2,
-            "minItems": 2,
-            "title": "Outcomelabels"
-          }
-        },
-        "type": "object",
-        "required": [
-          "conditionId",
-          "question",
-          "eventTitle",
-          "eventSlug",
-          "marketSlug",
-          "marketUrl",
-          "source",
-          "marketEndUtc",
-          "tradingStatus",
-          "outcomeLabels"
-        ],
-        "title": "PredictionMarket"
       },
       "PredictionMetrics": {
         "properties": {
@@ -12735,6 +14935,23 @@
             ],
             "title": "Reportid"
           },
+          "runningPeriod": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "premarket",
+                  "intraday",
+                  "close",
+                  "weekly"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runningperiod"
+          },
           "freshnessCheckedAt": {
             "type": "string",
             "format": "date-time",
@@ -12757,6 +14974,7 @@
         "type": "object",
         "required": [
           "reportId",
+          "runningPeriod",
           "freshnessCheckedAt",
           "markStatuses"
         ],
@@ -13353,6 +15571,44 @@
       },
       "SourceSettings": {
         "properties": {
+          "dataMode": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "live"
+            ],
+            "title": "Datamode"
+          },
+          "feedRoutes": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Feedroutes",
+            "description": "Ordered feed identifiers by market. Keys and secrets are never included."
+          },
+          "feedChoices": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Feedchoices",
+            "description": "Available vendors for each locally editable feed."
+          },
+          "feedOverrides": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Feedoverrides",
+            "description": "Feeds with a saved local order."
+          },
           "automatic": {
             "type": "boolean",
             "title": "Automatic"
@@ -13469,6 +15725,10 @@
         },
         "type": "object",
         "required": [
+          "dataMode",
+          "feedRoutes",
+          "feedChoices",
+          "feedOverrides",
           "automatic",
           "localModel",
           "notify",
@@ -14457,6 +16717,320 @@
           "instrumentId"
         ],
         "title": "WatchlistEntry"
+      },
+      "WealthLine": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "cash",
+              "deposit",
+              "other",
+              "liability",
+              "equity",
+              "crypto"
+            ],
+            "title": "Category"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "updatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updatedat"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "excluded": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "missing_quote",
+                  "stale_quote",
+                  "mixed_sources",
+                  "unsupported_currency",
+                  "missing_fx"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excluded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "category",
+          "currency",
+          "amount",
+          "updatedAt",
+          "source"
+        ],
+        "title": "WealthLine"
+      },
+      "WealthOverview": {
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/WealthValuation"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/WealthPoint"
+            },
+            "type": "array",
+            "title": "History"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current",
+          "version",
+          "history"
+        ],
+        "title": "WealthOverview"
+      },
+      "WealthPoint": {
+        "properties": {
+          "assets": {
+            "type": "number",
+            "title": "Assets"
+          },
+          "liabilities": {
+            "type": "number",
+            "title": "Liabilities"
+          },
+          "netWorth": {
+            "type": "number",
+            "title": "Networth"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "recordedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recordedat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "assets",
+          "liabilities",
+          "netWorth",
+          "id",
+          "recordedAt"
+        ],
+        "title": "WealthPoint"
+      },
+      "WealthRate": {
+        "properties": {
+          "quote": {
+            "type": "string",
+            "enum": [
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Quote"
+          },
+          "rate": {
+            "type": "number",
+            "title": "Rate"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "quote",
+          "rate",
+          "day",
+          "source"
+        ],
+        "title": "WealthRate"
+      },
+      "WealthSnapshot": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "recordedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recordedat"
+          },
+          "valuation": {
+            "$ref": "#/components/schemas/WealthValuation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "recordedAt",
+          "valuation"
+        ],
+        "title": "WealthSnapshot"
+      },
+      "WealthTotals": {
+        "properties": {
+          "assets": {
+            "type": "number",
+            "title": "Assets"
+          },
+          "liabilities": {
+            "type": "number",
+            "title": "Liabilities"
+          },
+          "netWorth": {
+            "type": "number",
+            "title": "Networth"
+          }
+        },
+        "type": "object",
+        "required": [
+          "assets",
+          "liabilities",
+          "netWorth"
+        ],
+        "title": "WealthTotals"
+      },
+      "WealthValuation": {
+        "properties": {
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Currency"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "positionRevision": {
+            "type": "integer",
+            "title": "Positionrevision"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WealthLine"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "rates": {
+            "items": {
+              "$ref": "#/components/schemas/WealthRate"
+            },
+            "type": "array",
+            "title": "Rates"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WealthTotals"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "demo",
+          "currency",
+          "revision",
+          "positionRevision",
+          "items",
+          "rates",
+          "totals"
+        ],
+        "title": "WealthValuation"
       },
       "WorkspacePlan": {
         "properties": {

@@ -1,8 +1,11 @@
+import { quoteSources } from './latestQuote';
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
-import { ArrowRight, CalendarDays, ChartCandlestick, ChevronLeft, ChevronRight, Coins, Maximize2, Minimize2, RotateCcw, Table2 } from 'lucide-react';
+import { ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Maximize2, Minimize2, RotateCcw, Table2 } from 'lucide-react';
 import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart, createSeriesMarkers } from 'lightweight-charts';
 import type { IChartApi, IPriceLine, ISeriesApi, ISeriesMarkersPluginApi, Time } from 'lightweight-charts';
+import { AssetIcon, instrumentNames } from '../shared/AssetIcon';
+import { useMarketSession } from '../shared/SessionClock';
 import { UtcTime } from '../shared/display';
 import { StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
@@ -376,10 +379,10 @@ function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
 
   return (
     <div className="stock-identity" data-asset={instrument.assetClass}>
-      <span className="stock-asset-icon" aria-hidden="true">{isCrypto ? <Coins size={23} /> : <ChartCandlestick size={23} />}</span>
+      <AssetIcon symbol={instrument.symbol} size={44} />
       <div className="heading-line">
         <h2>{instrument.symbol}</h2>
-        {!isCrypto && instrument.name !== instrument.symbol && <span className="stock-name">{instrument.name}</span>}
+        <span className="stock-name">{instrumentNames[instrument.symbol] ?? (instrument.name !== instrument.symbol ? instrument.name : '')}</span>
       </div>
       <p className="stock-identity-meta">
         {isCrypto ? <span>交易场所 {venue ?? '暂不可用'}</span> : venue && <span>{venue}</span>}{' '}
@@ -391,10 +394,6 @@ function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
 
 type CitationReturn = { targetId: string; button: ReactNode } | null;
 
-const quoteSources: Record<string, string> = {
-  yfinance: 'Yahoo Finance', alpaca_iex: 'Alpaca IEX', finnhub: 'Finnhub',
-  coinbase: 'Coinbase Exchange', okx: 'OKX Spot', binance: 'Binance Spot',
-};
 const quoteStatuses: Record<LiveStatus, string> = {
   connecting: '正在连接实时行情', live: '实时行情已连接', reconnecting: '实时行情重连中', unavailable: '实时行情暂不可用',
 };
@@ -425,6 +424,9 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, quote, liveS
   action: ReactNode;
 }) {
   const change = values?.dayChangePct ?? 0;
+  const session = useMarketSession();
+  const closed = instrument.assetClass === 'equity' && session && !session.isOpen && liveStatus !== 'live';
+  const polling = quote?.source === 'coinbase_rest' && liveStatus === 'live';
 
   return (
     <section className="stock-quote" aria-label="行情概览">
@@ -457,7 +459,8 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, quote, liveS
       <div className="stock-snapshot">
         <div className="stock-quote-line">
           <QuoteDetails quote={quote} currency={quoteCurrency} />
-          {liveStatus && <p className="stock-quote-status" role="status" data-status={liveStatus}>{quoteStatuses[liveStatus]}</p>}
+          {liveStatus && <p className="stock-quote-status" role="status" data-status={closed ? 'closed' : liveStatus}>
+            {closed ? '常规交易时段已结束' : polling ? '推送中断，每 15 秒查询一次' : quoteStatuses[liveStatus]}</p>}
         </div>
         <div className="stock-provenance"><SourceNote meta={marketMeta} /></div>
       </div>

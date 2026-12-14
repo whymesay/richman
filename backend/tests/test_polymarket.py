@@ -41,6 +41,9 @@ class Upstream:
         self.settlement = None
         self.fail_clob = False
         self.calls = Counter()
+        self.catalog_params = []
+        self.history_rows = []
+        self.history_params = []
 
     def advance(self, name):
         self.now = datetime.fromisoformat(FIXTURE["clock"][name])
@@ -58,8 +61,10 @@ class Upstream:
             if condition_id:
                 if params.get("closed") != "any":
                     return httpx.Response(422)
-            elif params.get("order") != "liquidityNum":
-                return httpx.Response(422)
+            else:
+                self.catalog_params.append(dict(params))
+                if params.get("order") != ("volume24hr" if params.get("tag_id") else "liquidityNum"):
+                    return httpx.Response(422)
             rows = []
             for name in self.list_names:
                 row = self.rows[name]
@@ -88,6 +93,11 @@ class Upstream:
             ]
             notes.append({"id": 100, "marketId": market_id, "state": "queued", "content": "未发布"})
             return httpx.Response(200, json=notes)
+        if path == "/v2/prices-history":
+            self.history_params.append(dict(params))
+            if self.history_rows is None:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"data": self.history_rows, "pagination": {"has_more": False, "next_cursor": None}})
         if path == "/v2/resolutions":
             condition_id = params["condition_id"]
             if self.settlement is None:
@@ -270,6 +280,107 @@ class PredictionMarketTest(TestCase):
                 self.assert_expected(observations[case_id], case["expected"])
         if output := environ.get("RICHMAN_POLYMARKET_OBSERVATIONS"):
             Path(output).write_text(json.dumps(observations, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def test_list_uses_official_topics_without_fetching_individual_books(self):
+        upstream = Upstream()
+        upstream.list_names = ["station-a", "station-b", "non-binary", "station-b"]
+        upstream.market_overrides = {
+            "station-a": {"outcomePrices": '["0.5","0.5"]', "updatedAt": FIXTURE["clock"]["t0"], "volume24hr": 0},
+            "station-b": {"outcomePrices": [0.27, "0.73"], "updatedAt": FIXTURE["clock"]["t0"], "volume24hr": -1},
+        }
+        client = self.client(upstream)
+        for topic, tag in (("finance", "120"), ("crypto", "21"), ("economy", "100328")):
+            url = f"{ROOT}?topic={topic}"
+            first, second = client.get(url).raise_for_status().json()
+            self.assertEqual(first["preview"], {"outcomePrices": [0.5, 0.5], "updatedAt": FIXTURE["clock"]["t0"],
+                                                "volume24h": 0})
+            self.assertEqual(second["outcomeLabels"], ["Under 50", "50 or above"])
+            self.assertEqual(second["preview"]["outcomePrices"], [0.27, 0.73])
+            self.assertIsNone(second["preview"]["volume24h"])
+            self.assertEqual(client.get(url).json(), [first, second])
+            self.assertEqual(upstream.catalog_params[-1], {
+                "order": "volume24hr", "tag_id": tag, "limit": "50", "closed": "false", "ascending": "false",
+            })
+        self.assertEqual(client.get(f"{ROOT}?topic=random").status_code, 422)
+        self.assertEqual(len(client.get(ROOT).json()), 2)
+        self.assertEqual(upstream.calls, {"/markets/keyset": 4})
+        upstream.now += timedelta(seconds=61)
+        self.assertEqual(len(client.get(f"{ROOT}?topic=crypto").json()), 2)
+        self.assertEqual(upstream.calls, {"/markets/keyset": 5})
+
+    def test_list_rejects_invalid_directory_prices_without_removing_the_market(self):
+        upstream = Upstream()
+        upstream.list_names = ["station-a"]
+        client = self.client(upstream)
+        valid = {"outcomePrices": [0.4, 0.6], "updatedAt": FIXTURE["clock"]["afterQuoteRetry"]}
+        malformed = [{"outcomePrices": pair} for pair in (
+            "[", None, ["NaN", "0.5"], [True, 0], [-0.1, 1.1], [0.45, 0.35], [0], [0, 0, 1],
+        )]
+        for overrides in [*malformed, {"updatedAt": None}, {"updatedAt": "broken"}, {"updatedAt": "2026-11-02T12:00:00Z"},
+                          {"updatedAt": "2026-12-02T12:00:00Z"}, {"endDate": "2026-12-01T11:00:00Z"}, {"closed": True}]:
+            with self.subTest(overrides=overrides):
+                upstream.market_overrides["station-a"] = valid | overrides
+                upstream.now += timedelta(seconds=61)
+                row, = client.get(ROOT).raise_for_status().json()
+                self.assertIsNone(row["preview"])
+        upstream.market_overrides["station-a"] = valid
+        upstream.fail_clob = True
+        detail = self.detail(client, "station-a")
+        self.assertNotIn("preview", detail)
+        self.assertTrue(all(quote["price"] is None for quote in detail["outcomes"]))
+        self.assertTrue(detail["rulesText"])
+
+    def test_history_uses_only_matching_official_outcome_and_preserves_irregular_ticks(self):
+        upstream = Upstream()
+        client = self.client(upstream)
+        station = FIXTURE["markets"]["station-b"]
+        path = f"{ROOT}/{station['conditionId']}/history"
+        stamp = int(upstream.now.timestamp())
+        exact = {"timestamp": stamp - 11, "price": 0.62, "resolution_seconds": 0}
+        upstream.history_rows = [
+            exact, {"timestamp": stamp - 1800, "price": 0.49, "resolution_seconds": 1800},
+            exact, {"timestamp": stamp - 7 * 86400 - 3600, "price": 0.38, "resolution_seconds": 1800},
+        ]
+        data = client.get(path, params={"outcome": 1}).raise_for_status().json()
+        self.assertEqual(data["conditionId"], station["conditionId"])
+        self.assertEqual(data["assetId"], station["positionIds"][1])
+        self.assertEqual(data["label"], "50 or above")
+        self.assertEqual(data["points"], [
+            {"observedAt": "2026-12-01T11:30:00Z", "price": 0.49, "resolutionSeconds": 1800},
+            {"observedAt": "2026-12-01T11:59:49Z", "price": 0.62, "resolutionSeconds": 0},
+        ])
+        self.assertEqual(client.get(path + "?outcome=1&interval=1w").json(), data)
+        self.assertEqual(len(upstream.history_params), 1)
+        self.assertEqual(upstream.history_params[0]["bucket_seconds"], "1800")
+        self.assertEqual(upstream.history_params[0]["token_id"], station["positionIds"][1])
+        upstream.history_rows = []
+        self.assertEqual(client.get(path).json()["points"], [])
+        self.assertEqual(upstream.history_params[-1]["token_id"], station["positionIds"][0])
+        self.assertEqual(client.get(path + "?outcome=1&interval=1d").json()["points"], [])
+        self.assertEqual(upstream.history_params[-1]["bucket_seconds"], "300")
+        self.assertEqual(client.get(path + "?interval=2w").status_code, 422)
+        self.assertEqual(client.get(path + "?outcome=2").status_code, 422)
+        self.assertEqual(upstream.calls["/book"], 0)
+        self.assertEqual(upstream.calls["/market-clarifications"], 0)
+        self.assertEqual(upstream.calls["/v2/prices-history"], 3)
+
+    def test_failed_or_invalid_history_never_substitutes_a_live_quote(self):
+        upstream = Upstream()
+        client = self.client(upstream)
+        station = FIXTURE["markets"]["station-a"]
+        path = f"{ROOT}/{station['conditionId']}/history"
+        stamp = int(upstream.now.timestamp())
+        tick = {"timestamp": stamp, "price": 0.6, "resolution_seconds": 0}
+        for rows in (None, [tick | {"price": 1.1}], [tick | {"timestamp": stamp + 15}],
+                     [tick | {"timestamp": stamp - 10 * 86400}], [tick, tick | {"price": 0.61}],
+                     [tick | {"resolution_seconds": 123}]):
+            with self.subTest(rows=rows):
+                upstream.history_rows = rows
+                failure = client.get(path)
+                self.assertEqual((failure.status_code, failure.json()), (503, {"detail": "prediction_history_unavailable"}))
+        upstream.price_input(FIXTURE["cases"]["P01"]["input"])
+        self.assertIsNotNone(self.detail(client, "station-a")["outcomes"][0]["price"])
+        self.assertEqual(client.get(f"{ROOT}/0x{'f'*64}/history").status_code, 404)
 
     def test_concurrent_detail_merges_quotes(self):
         upstream = Upstream()

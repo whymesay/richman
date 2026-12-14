@@ -1,0 +1,9 @@
+.flow-editor .segmented-control { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.flow-editor .segmented-control button { justify-self: stretch; }
+.flow-editor-categories[data-kind='expense'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.flow-editor-categories button { flex-direction: row; justify-content: center; padding: 11px 5px; gap: 6px; }
+.flow-editor .research-muted { font-size: .8rem; }
+.flow-editor .research-actions > .text-link { margin-right: auto; color: var(--down); }
+@media (max-width: 420px) {
+  .flow-editor-categories button { flex-direction: column; padding: 9px 2px; }
+}

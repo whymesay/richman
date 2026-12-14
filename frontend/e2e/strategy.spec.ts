@@ -10,12 +10,13 @@ test('compares strategy NAV with buy and hold and keeps the holdout separate', a
   const result = replay.getByRole('region', { name: '策略回测结果' });
   await expect(result.getByText(/样本内截至 2026-06-01/)).toBeVisible();
   const stats = result.getByRole('table', { name: '策略分段表现' });
-  await expect(stats.getByRole('row', { name: /^全期/ }).getByRole('cell').first()).toHaveText('39');
-  await expect(stats.getByRole('row', { name: /^样本外/ }).getByRole('cell').first()).toHaveText('19');
-  await expect(result.getByText(/19 笔依赖事后重建/)).toBeVisible();
+  // Recomputed from the seeded demo closes, including fees on both entry and exit.
+  await expect(stats.getByRole('row', { name: /^全期/ }).getByRole('cell').first()).toHaveText('40');
+  await expect(stats.getByRole('row', { name: /^样本外/ }).getByRole('cell').first()).toHaveText('18');
+  await expect(result.getByText(/18 笔依赖事后重建/)).toBeVisible();
   const curve = result.getByRole('slider', { name: '查看逐日策略与基准净值' });
   await expect(curve.locator('polyline')).toHaveCount(2);
-  await expect(curve).toHaveAttribute('aria-valuetext', /2026-11-30.*策略净值 1.7311.*基准净值 1.3120/);
+  await expect(curve).toHaveAttribute('aria-valuetext', /2026-11-30.*策略净值 0.9532.*基准净值 1.2836/);
   await result.getByRole('button', { name: '样本外', exact: true }).click();
   await curve.press('Home');
   await expect(curve).toHaveAttribute('aria-valuetext', /2026-06-02.*策略净值 1.0000.*基准净值 0.9997/);
@@ -28,5 +29,5 @@ test('compares strategy NAV with buy and hold and keeps the holdout separate', a
   await replay.getByRole('button', { name: '运行回测' }).click();
   await expect(result.getByText(/缺少可在入场前确认的时点归档信号/)).toBeVisible();
   await expect(curve).toHaveCount(0);
-  await expect(replay.getByRole('table', { name: '按信号归档口径统计' }).getByRole('row', { name: /^回溯/ })).toContainText('64');
+  await expect(replay.getByRole('table', { name: '按信号归档口径统计' }).getByRole('row', { name: /^回溯/ })).toContainText('120');
 });

@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator
 from anyio import CancelScope
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
+from starlette.websockets import WebSocketState
 
 
 class FeedUnavailable(Exception):
@@ -27,12 +28,16 @@ async def relay_live(socket: WebSocket, updates: AsyncGenerator[BaseModel, None]
         code = 1000
         try:
             async for update in updates:
+                # A disconnect can wake the sender in the same event-loop turn, before cancellation.
+                if socket.client_state is WebSocketState.DISCONNECTED:
+                    return
                 await socket.send_text(update.model_dump_json())
         except FeedUnavailable:
             code = 1013
         except FeedInactive:
             code = 1008
-        await socket.close(code=code)
+        if socket.client_state is WebSocketState.CONNECTED:
+            await socket.close(code=code)
 
     async def wait_for_disconnect() -> None:
         while (await socket.receive())["type"] != "websocket.disconnect":

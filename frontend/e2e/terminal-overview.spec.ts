@@ -122,3 +122,26 @@ test('keeps shortcuts available without a report and expands the daily chart on 
   await expand.click();
   await expect.poll(async () => (await chart.boundingBox())!.width).toBeCloseTo(width, 0);
 });
+
+test('keeps the primary navigation visible on a laptop and reveals the contents of a newly opened group', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: '终端导航' });
+  const scroll = page.locator('.terminal-index-scroll');
+  await expect(nav.getByRole('link', { name: '月度收支' })).toBeVisible();
+  for (const height of [960, 900, 800, 768, 720]) {
+    await page.setViewportSize({ width: 1366, height });
+    await expect.poll(() => scroll.evaluate(node => node.scrollHeight - node.clientHeight)).toBe(0);
+  }
+  const tools = nav.getByRole('button', { name: '更多研究工具' });
+  await tools.click();
+  await expect(nav.getByRole('link', { name: '研究历史' })).toBeInViewport({ ratio: 1 });
+  await tools.click();
+  const settings = nav.getByRole('button', { name: '数据与设置' });
+  await settings.click();
+  await expect(nav.getByRole('link', { name: '系统设置' })).toBeInViewport({ ratio: 1 });
+  await nav.getByRole('link', { name: '数据源管理' }).click();
+  await expect(page).toHaveURL(/\/sources$/);
+  await expect(nav.getByRole('link', { name: '数据源管理' })).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});

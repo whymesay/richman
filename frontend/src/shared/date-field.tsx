@@ -2,6 +2,13 @@ import type { ComponentProps, MouseEvent } from 'react';
 import { BrandIcon } from './brand-icon';
 import './date-field.css';
 
+const newYorkDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+
+export function lastCompleteEasternDate() {
+  const today = newYorkDate.format(new Date());
+  return new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
 function openFallbackPicker(event: MouseEvent<HTMLInputElement>) {
   const input = event.currentTarget;
   if (event.defaultPrevented || input.readOnly || !input.showPicker || CSS.supports('selector(input::-webkit-calendar-picker-indicator)')) return;

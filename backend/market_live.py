@@ -6,8 +6,10 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from math import isfinite
+from os import getenv
 from urllib.parse import urlencode
 
+import httpx
 from google.protobuf.message import DecodeError
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
@@ -86,31 +88,119 @@ async def _crypto_feed(source: str, product: str) -> AsyncGenerator[LatestQuote,
             yield quote
 
 
-async def crypto_quotes(instrument: Instrument) -> AsyncGenerator[LatestQuote, None]:
-    supported = CRYPTO_FEEDS.get(instrument.currency)
-    if not supported or not instrument.base:
-        raise FeedInactive
-    order = (vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS) or
-             vendor_order("RICHMAN_CRYPTO_SOURCES", CRYPTO_VENDORS))
-    sources = tuple(source for source in order if source in supported) or supported
-    for source in sources:
-        separator = "" if source == "binance" else "-"
-        async with aclosing(_crypto_feed(source, f"{instrument.base}{separator}{instrument.currency}")) as updates:
-            try:
-                async for quote in updates:
-                    yield quote
-            except UPSTREAM_ERRORS:
-                continue
+COINBASE_INTERVAL = 15
+COINBASE_RECHECK = 8
+
+
+async def _coinbase_snapshot(product: str, client: httpx.AsyncClient) -> LatestQuote:
+    try:
+        response = await client.get(f"https://api.exchange.coinbase.com/products/{product}/ticker")
+        response.raise_for_status()
+        row = response.json()
+    except (httpx.HTTPError, ValueError) as error:
+        raise FeedUnavailable from error
+    if isinstance(row, dict) and row.get("product_id", product) == product:
+        if quote := _quote("coinbase_rest", row.get("price"), row.get("time")):
+            return quote
     raise FeedUnavailable
 
 
-def _equity_feeds(store: CredentialStore) -> Iterator[tuple[str, ApiCredential]]:
-    for vendor in vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS):
+async def _crypto_ticks(base: str, currency: str, sources: tuple[str, ...]) -> AsyncGenerator[LatestQuote, None]:
+    while True:
+        for source in sources:
+            separator = "" if source == "binance" else "-"
+            async with aclosing(_crypto_feed(source, f"{base}{separator}{currency}")) as updates:
+                try:
+                    async for quote in updates:
+                        yield quote
+                except UPSTREAM_ERRORS:
+                    continue
+        if "coinbase" not in sources:
+            raise FeedUnavailable
+        # A public ticker subscription may be refused or silent. Poll the same market,
+        # preserving exchange timestamps, before trying the streaming connection again.
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            for _ in range(COINBASE_RECHECK):
+                yield await _coinbase_snapshot(f"{base}-{currency}", client)
+                await asyncio.sleep(COINBASE_INTERVAL)
+
+
+def _offer(queue: asyncio.Queue[LatestQuote | None], quote: LatestQuote | None) -> None:
+    if queue.full():
+        queue.get_nowait()
+    queue.put_nowait(quote)
+
+
+class _SharedCryptoFeed:
+    def __init__(self, base: str, currency: str, sources: tuple[str, ...]):
+        self.latest: LatestQuote | None = None
+        self.listeners: set[asyncio.Queue[LatestQuote | None]] = set()
+        self.task = asyncio.create_task(self._run(base, currency, sources))
+
+    async def _run(self, base: str, currency: str, sources: tuple[str, ...]) -> None:
+        try:
+            async with aclosing(_crypto_ticks(base, currency, sources)) as ticks:
+                async for quote in ticks:
+                    if self.latest and (quote.asOf < self.latest.asOf or quote == self.latest):
+                        continue
+                    self.latest = quote
+                    for queue in self.listeners:
+                        _offer(queue, quote)
+        except UPSTREAM_ERRORS:
+            pass
+        finally:
+            for queue in self.listeners:
+                _offer(queue, None)
+
+
+class CryptoQuotes:
+    """Share subscriptions per product and vendor order for the lifetime of active views."""
+
+    def __init__(self):
+        self._feeds: dict[tuple[str, str, tuple[str, ...]], _SharedCryptoFeed] = {}
+
+    async def updates(self, instrument: Instrument, *, order: tuple[str, ...] = ()) -> AsyncGenerator[LatestQuote, None]:
+        supported = CRYPTO_FEEDS.get(instrument.currency)
+        if not supported or not instrument.base:
+            raise FeedInactive
+        order = (order or vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS) or
+                 vendor_order("RICHMAN_CRYPTO_SOURCES", CRYPTO_VENDORS))
+        sources = tuple(source for source in order if source in supported) or supported
+        key = (instrument.base, instrument.currency, sources)
+        feed = self._feeds.get(key)
+        if feed is None or feed.task.done():
+            feed = self._feeds[key] = _SharedCryptoFeed(*key)
+        queue: asyncio.Queue[LatestQuote | None] = asyncio.Queue(maxsize=16)
+        feed.listeners.add(queue)
+        if feed.latest:
+            queue.put_nowait(feed.latest)
+        try:
+            while (quote := await queue.get()) is not None:
+                yield quote
+            raise FeedUnavailable
+        finally:
+            feed.listeners.remove(queue)
+            if not feed.listeners:
+                if self._feeds.get(key) is feed:
+                    del self._feeds[key]
+                feed.task.cancel()
+                await asyncio.gather(feed.task, return_exceptions=True)
+
+
+def _equity_feeds(store: CredentialStore, order: tuple[str, ...] = ()) -> Iterator[tuple[str, ApiCredential]]:
+    # Preserve the IEX preference for existing installations with a key, but
+    # respect an explicit order from both the settings page and environment.
+    explicit = bool(order) or bool(getenv("RICHMAN_EQUITY_VENDORS", "").strip())
+    sources = order or vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
+    for vendor in sources:
         if vendor == "alpaca" and (credential := store.get("alpaca")).key and credential.secret:
             yield "alpaca_iex", credential
         elif vendor == "finnhub" and (credential := store.get("finnhub")).key:
             yield "finnhub", credential
-    yield "yfinance", ApiCredential("")
+        elif explicit and vendor == "yfinance":
+            yield "yfinance", ApiCredential("")
+    if not explicit or "yfinance" not in sources:
+        yield "yfinance", ApiCredential("")
 
 
 def _equity_prices(source: str, raw: object) -> Iterator[tuple[str, LatestQuote]]:
@@ -168,7 +258,9 @@ async def _equity_feed(
             for symbol in symbols:
                 await stream.send(json.dumps({"type": "subscribe", "symbol": symbol}))
         else:
-            subscribe = json.dumps({"subscribe": symbols})
+            # Yahoo uses dashes for share classes (e.g. BRK-B). Keep the exchange symbol locally.
+            yahoo_symbols = {symbol.replace(".", "-"): symbol for symbol in symbols}
+            subscribe = json.dumps({"subscribe": list(yahoo_symbols)})
             await stream.send(subscribe)
 
         while True:
@@ -180,12 +272,12 @@ async def _equity_feed(
                     raise
                 await stream.send(subscribe)
                 continue
-            for tick in _equity_prices(source, raw):
-                yield tick
+            for symbol, price in _equity_prices(source, raw):
+                yield (yahoo_symbols.get(symbol, symbol) if source == "yfinance" else symbol), price
 
 
 @lru_cache(maxsize=8)
-def _equity_hours(day: date) -> tuple[datetime, datetime, datetime]:
+def equity_hours(day: date) -> tuple[datetime, datetime, datetime]:
     calendar = equity_calendar(day.year)
     session = calendar.date_to_session(day, direction="next")
     return (calendar.session_open(session).to_pydatetime(), calendar.session_close(session).to_pydatetime(),
@@ -193,7 +285,7 @@ def _equity_hours(day: date) -> tuple[datetime, datetime, datetime]:
 
 
 def _equity_timeout(now: datetime, last_update: datetime) -> float:
-    opens, closes, next_open = _equity_hours(now.astimezone(NEW_YORK).date())
+    opens, closes, next_open = equity_hours(now.astimezone(NEW_YORK).date())
     deadline = max(opens, last_update) + EQUITY_QUOTE_SILENCE
     if now >= closes or deadline >= closes:
         deadline = next_open + EQUITY_QUOTE_SILENCE
@@ -206,12 +298,6 @@ class _SharedEquityFeed:
         self.last_updates: dict[str, datetime] = {}
         self.listeners: dict[str, set[asyncio.Queue[LatestQuote | None]]] = {}
         self.task = asyncio.create_task(self._run(source, credential, symbols, clock))
-
-    @staticmethod
-    def _offer(queue: asyncio.Queue[LatestQuote | None], quote: LatestQuote | None) -> None:
-        if queue.full():
-            queue.get_nowait()
-        queue.put_nowait(quote)
 
     async def _run(self, source: str, credential: ApiCredential, symbols: tuple[str, ...], clock: Callable[[], datetime]) -> None:
         try:
@@ -228,13 +314,13 @@ class _SharedEquityFeed:
                         if previous is None or quote.asOf > previous.asOf:
                             self.last_updates[symbol] = clock()
                         for queue in listeners:
-                            self._offer(queue, quote)
+                            _offer(queue, quote)
         except UPSTREAM_ERRORS:
             pass
         finally:
             for queues in self.listeners.values():
                 for queue in queues:
-                    self._offer(queue, None)
+                    _offer(queue, None)
 
 
 class EquityQuotes:
@@ -273,11 +359,11 @@ class EquityQuotes:
                 feed.task.cancel()
                 await asyncio.gather(feed.task, return_exceptions=True)
 
-    async def updates(self, symbol: str) -> AsyncGenerator[LatestQuote, None]:
+    async def updates(self, symbol: str, *, order: tuple[str, ...] = ()) -> AsyncGenerator[LatestQuote, None]:
         if symbol not in self._symbols:
             raise FeedInactive
         latest = None
-        for source, credential in _equity_feeds(self._credentials):
+        for source, credential in _equity_feeds(self._credentials, order):
             async with self._subscribe(symbol, source, credential) as (feed, queue):
                 started = self._clock()
                 while True:

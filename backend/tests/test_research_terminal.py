@@ -1374,6 +1374,60 @@ class ResearchTerminalTest(TestCase):
                 self.assertEqual(client.get(f"{ROOT}/theses").json(), [created.json()])
         self.assertEqual(len(requests), 1)
 
+    def test_import_preview_matches_saved_rows_and_never_mutates_the_ledger(self):
+        with TestClient(self.make_app()) as client:
+            path = f"{ROOT}/portfolio"
+            original = {"instrumentId": "XNAS:MU", "quantity": 2, "entryPrice": 80, "sector": "科技", "leverage": 2}
+            client.put(path + "/positions", json=original).raise_for_status()
+            client.put(path + "/positions", json={"instrumentId": "XNYS:IBM", "quantity": 1}).raise_for_status()
+            before = client.get(path).raise_for_status()
+            self.assertEqual(before.headers["cache-control"], "no-store")
+            request = {"csv": "\ufeffinstrumentId,quantity,entryPrice\nXNAS:MU,5,\nCRYPTO:BTC-USDT,0.1,60000\nXNYS:IBM,1,"}
+            preview = client.post(path + "/import/preview", json=request).raise_for_status()
+            self.assertEqual(preview.headers["cache-control"], "no-store")
+            revision, rows = preview.json()["revision"], preview.json()["rows"]
+            self.assertEqual(revision, before.json()["revision"])
+            self.assertEqual([row["action"] for row in rows], ["update", "add", "unchanged"])
+            self.assertEqual(rows[0]["before"], {**original, "thesisId": None})
+            self.assertEqual(rows[0]["after"], {**original, "quantity": 5, "entryPrice": None, "thesisId": None})
+            self.assertIsNone(rows[1]["before"])
+            self.assertEqual(rows[1]["currency"], "USDT")
+            after = client.get(path).json()
+            for key in ("revision", "positions", "operations"):
+                self.assertEqual(before.json()[key], after[key])
+            actual = client.post(path + f"/import?revision={revision}", json=request).raise_for_status().json()
+            self.assertEqual(actual, [row["after"] for row in rows])
+            self.assertEqual(client.get(path).json()["revision"], revision + 2)
+
+    def test_import_preview_checks_invalid_rows_and_rejects_stale_confirmation(self):
+        with TestClient(self.make_app()) as client:
+            path = f"{ROOT}/portfolio"
+            bad = {"csv": "instrumentId,quantity\nXNAS:MU,1\nXNAS:MU,2"}
+            for endpoint in ("/import/preview", "/import"):
+                invalid = client.post(path + endpoint, json=bad)
+                self.assertEqual((invalid.status_code, invalid.json()["detail"]), (422, "portfolio_csv_row:3"))
+            body = {"csv": "instrumentId,quantity\nXNAS:MU,8\nXNAS:QQQ,3"}
+            revision = client.post(path + "/import/preview", json=body).raise_for_status().json()["revision"]
+            client.put(path + "/positions", json={"instrumentId": "XNAS:MU", "quantity": 1}).raise_for_status()
+            stale = client.post(path + f"/import?revision={revision}", json=body)
+            self.assertEqual((stale.status_code, stale.json()["detail"]), (409, "portfolio_changed"))
+            portfolio = client.get(path).json()
+            self.assertEqual(portfolio["revision"], 1)
+            self.assertEqual([(row["instrumentId"], row["quantity"]) for row in portfolio["positions"]], [("XNAS:MU", 1)])
+
+    def test_portfolio_csv_recovers_escaped_sector_names_without_changing_the_position(self):
+        with TestClient(self.make_app()) as client:
+            position = {"instrumentId": "XNAS:MU", "quantity": 1.25, "sector": '=行业, "科技"'}
+            client.put(f"{ROOT}/portfolio/positions", json=position).raise_for_status()
+            body = ("\ufeffinstrumentId,quantity,entryPrice,sector,leverage,thesisId\r\n"
+                    "XNAS:MU,1.25,,\"'=行业, \"\"科技\"\"\",1,\r\n"
+                    "ARCX:SPY,2,,\"''基金\",1,\r\n")
+            preview = client.post(f"{ROOT}/portfolio/import/preview", json={"csv": body}).raise_for_status().json()
+            self.assertEqual(preview["rows"][0]["action"], "unchanged")
+            self.assertEqual(preview["rows"][0]["after"]["sector"], position["sector"])
+            self.assertEqual(preview["rows"][1]["after"]["sector"], "'基金")
+            self.assertEqual(len(client.get(f"{ROOT}/portfolio").json()["positions"]), 1)
+
     def test_invalid_csv_is_atomic_and_samples_have_separate_portfolio(self):
         with TestClient(self.make_app()) as client:
             bad = {"csv": "instrumentId,quantity\nXNAS:AAPL,2\nXNAS:INVALID,3"}
@@ -1480,7 +1534,7 @@ class ResearchTerminalTest(TestCase):
         app = self.make_app()
         store = app.state.research.store
         with TestClient(app) as client:
-            empty = {"reportId": None, "freshnessCheckedAt": "2026-12-02T16:00:00Z", "markStatuses": {}}
+            empty = {"reportId": None, "runningPeriod": None, "freshnessCheckedAt": "2026-12-02T16:00:00Z", "markStatuses": {}}
             self.assertEqual(client.get(f"{ROOT}/status").json(), empty)
             self.assertEqual(client.get(f"{ROOT}/status?period=unknown").status_code, 422)
 
@@ -1501,6 +1555,21 @@ class ResearchTerminalTest(TestCase):
                 self.assertEqual(client.get(f"{ROOT}/status", params={"period": period}).json(), {**empty, "reportId": report_id})
                 self.assertEqual(client.get(f"{ROOT}/overview", params={"period": period}).json()["id"], report_id)
             self.assertEqual(client.get(f"{ROOT}/status?period=weekly").json(), empty)
+
+    def test_status_includes_the_single_active_period_across_views_and_ignores_abandoned_runs(self):
+        app = self.make_app()
+        engine = app.state.research
+        with TestClient(app) as client:
+            report = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
+            engine.store.claim("intraday", NOW, None, None)
+            for period, expected in (("close", report["id"]), ("weekly", None), ("intraday", None)):
+                status = client.get(f"{ROOT}/status?period={period}").raise_for_status().json()
+                self.assertEqual((status["reportId"], status["runningPeriod"]), (expected, "intraday"))
+            engine.now = lambda: NOW + timedelta(minutes=20)
+            self.assertIsNone(client.get(f"{ROOT}/status").json()["runningPeriod"])
+            self.assertEqual(engine.store.runs()[0].status, "running")
+            self.assertEqual(client.post(f"{ROOT}/run", json={"period": "weekly"}).status_code, 201)
+            self.assertIsNone(client.get(f"{ROOT}/status").json()["runningPeriod"])
 
     def test_lightweight_status_updates_a_live_book_without_mutating_history(self):
         instant = NOW

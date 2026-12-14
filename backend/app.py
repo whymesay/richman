@@ -4,10 +4,11 @@ from datetime import datetime
 from functools import lru_cache
 from logging import LogRecord, getLogger
 from os import getenv
+from threading import Lock
 from typing import Any
 
 from apprise import Apprise
-from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 from httpx import URL
@@ -17,11 +18,13 @@ from .aihot import AIHotNews
 from .alpaca_stocks import AlpacaUsEquityProvider
 from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
 from .credentials import ApiCredential, CredentialStore
+from .equity_directory import DirectoryResults, DirectoryUnavailable, EquityDirectory, ListingSelection
+from .feed_preferences import FeedPreferences
 from .crypto import CryptoMarketProvider
 from .demo import DemoUsEquityProvider, demo_brief
 from .live import FeedInactive, relay_live
-from .market import IntradayPrice, MarketDataProvider, overview_for
-from .market_live import EquityQuotes, crypto_quotes
+from .market import US_EQUITY_INSTRUMENTS, EquityCatalog, IntradayPrice, MarketDataProvider, overview_for
+from .market_live import CryptoQuotes, EquityQuotes
 from .market_vendors import NewsVendors, equity_and_news_from_env
 from .massive_stocks import MassiveUsEquityProvider
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, LatestQuote, Overview
@@ -30,6 +33,8 @@ from .polymarket import prediction_lifespan, router as prediction_router
 from .research import ResearchEngine, research_database_path
 from .research_api import router as research_router
 from .research_alerts_api import router as alerts_router
+from .research_cashflow_api import router as cashflow_router
+from .research_wealth_api import router as wealth_router
 from .research_boards import router as boards_router
 from .research_quality import router as quality_router
 from .research_store import ResearchStore
@@ -52,8 +57,11 @@ class _InstrumentProviders:
         self.crypto = crypto
         self.news = news
         self.aihot = AIHotNews.from_env() if news is None else None
-        providers = (feed for feed in (equity, crypto) if feed is not None)
-        self.instruments = {instrument.id: (instrument, feed) for feed in providers for instrument in feed.instruments()}
+
+    @property
+    def instruments(self) -> dict[str, tuple[Instrument, MarketDataProvider]]:
+        providers = (feed for feed in (self.equity, self.crypto) if feed is not None)
+        return {instrument.id: (instrument, feed) for feed in providers for instrument in feed.instruments()}
 
 
 def create_app(
@@ -67,6 +75,8 @@ def create_app(
     news_vendors: NewsVendors | None = None,
     credentials: CredentialStore | None = None,
     market_services: Callable[[], _InstrumentProviders] | None = None,
+    feed_preferences: FeedPreferences | None = None,
+    directory: EquityDirectory | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -91,10 +101,18 @@ def create_app(
     else:
         resolve_market = market_services
     initial_market = resolve_market()
-    equity_quotes = EquityQuotes(
-        tuple(instrument.symbol for instrument, _ in initial_market.instruments.values() if instrument.assetClass == "equity"),
-        credential_store,
-    )
+    # Keep the shared subscription bounded. Added symbols subscribe only when their detail is visible.
+    base_symbols = {item.symbol for item in US_EQUITY_INSTRUMENTS}
+    shared_symbols = tuple(item.symbol for item, _ in initial_market.instruments.values()
+                           if item.assetClass == "equity" and item.symbol in base_symbols)
+    equity_quotes = EquityQuotes(shared_symbols, credential_store)
+    crypto_quotes = CryptoQuotes()
+
+    @lru_cache(maxsize=16)
+    def extra_quotes(symbol: str) -> EquityQuotes:
+        return EquityQuotes((symbol,), credential_store)
+
+    listing_lock = Lock()
     not_found = {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."}
 
     def current_overview(instrument_id: str) -> Overview:
@@ -122,7 +140,45 @@ def create_app(
 
     @app.get("/api/v1/instruments", tags=["Research"], summary="List supported instruments")
     def list_instruments() -> list[Instrument]:
-        return [instrument for instrument, _ in initial_market.instruments.values()]
+        return list(app.state.research.instruments.values())
+
+    @app.get("/api/v1/instruments/directory", tags=["Research"], summary="Find additional US listings by ticker or name",
+             responses={503: {"model": ApiError, "description": "US symbol directory unavailable."}})
+    def search_directory(q: str = Query(min_length=1, max_length=80)) -> DirectoryResults:
+        if directory is None:
+            return DirectoryResults(source="none", asOf=None, matches=[])
+        if not q.strip():
+            raise HTTPException(422, "invalid_instrument_query")
+        try:
+            return directory.find(q)
+        except DirectoryUnavailable as error:
+            raise HTTPException(503, "instrument_directory_unavailable") from error
+
+    @app.post("/api/v1/instruments/directory", tags=["Research"], summary="Save a verified listing in the local catalog",
+              responses={404: not_found, 409: {"model": ApiError, "description": "Directory disabled or listing changed."},
+                         503: {"model": ApiError, "description": "US symbol directory unavailable."}})
+    def add_instrument(selection: ListingSelection) -> Instrument:
+        if directory is None or store.read_only:
+            raise HTTPException(409, "instrument_directory_disabled")
+        with listing_lock:
+            existing = app.state.research.instruments.get(selection.instrumentId)
+            if existing is not None:
+                if existing.name != selection.name:
+                    raise HTTPException(409, "instrument_listing_changed")
+                return existing
+            try:
+                item = directory.lookup(selection.instrumentId)
+            except DirectoryUnavailable as error:
+                raise HTTPException(503, "instrument_directory_unavailable") from error
+            if item is None:
+                raise HTTPException(404, "instrument_not_found")
+            if item.name != selection.name or any(i.symbol == item.symbol for i in directory.catalog.instruments()):
+                raise HTTPException(409, "instrument_listing_changed")
+            if store.save_instrument(item) != item:
+                raise HTTPException(409, "instrument_listing_changed")
+            directory.catalog.include(item)
+            app.state.research.instruments = app.state.research.instruments | {item.id: item}
+            return item
 
     @app.get(
         "/api/v1/instruments/{id}/overview", tags=["Research"], summary="Get a daily research snapshot",
@@ -155,7 +211,12 @@ def create_app(
                 isinstance(feed, CryptoMarketProvider) and feed.has_demo_data(id)
             ):
                 raise FeedInactive
-            upstream = crypto_quotes(instrument) if instrument.assetClass == "crypto" else equity_quotes.updates(instrument.symbol)
+            equity_order, _, crypto_order = feed_preferences.market_orders() if feed_preferences else ((), (), ())
+            if instrument.assetClass == "crypto":
+                upstream = crypto_quotes.updates(instrument, order=crypto_order)
+            else:
+                pool = equity_quotes if instrument.symbol in shared_symbols else extra_quotes(instrument.symbol)
+                upstream = pool.updates(instrument.symbol, order=equity_order)
             async with aclosing(upstream):
                 async for quote in upstream:
                     yield quote
@@ -219,11 +280,13 @@ def create_app(
     app.state.research = ResearchEngine(
         store, {item.id: item for item, _ in initial_market.instruments.values()}, current_overview,
         automatic=research_automatic, intraday=intraday, overview_from=overview_from,
-        minute_closes=minute_closes, credentials=credential_store,
+        minute_closes=minute_closes, credentials=credential_store, feed_preferences=feed_preferences,
     )
     app.include_router(prediction_router)
     app.include_router(research_router)
     app.include_router(alerts_router)
+    app.include_router(wealth_router)
+    app.include_router(cashflow_router)
     app.include_router(boards_router)
     app.include_router(quality_router)
     return app
@@ -232,24 +295,34 @@ def create_app(
 def create_app_from_env(*, credentials: CredentialStore | None = None) -> FastAPI:
     path = research_database_path()
     credential_store = credentials if credentials is not None else CredentialStore(path)
+    store = ResearchStore(path)
+    preferences = FeedPreferences(store)
+    catalog = EquityCatalog(store.added_instruments() if not demo_data_enabled() and path.exists() else ())
+    directory = EquityDirectory(catalog) if not demo_data_enabled() and getenv("RICHMAN_EQUITY_DIRECTORY", "1") == "1" else None
 
     @lru_cache(maxsize=1)
-    def configure_market(alpaca: ApiCredential, massive_key: str, alpha_key: str, finnhub_key: str) -> _InstrumentProviders:
+    def configure_market(alpaca: ApiCredential, massive_key: str, alpha_key: str, finnhub_key: str,
+                         equity_order: tuple[str, ...], news_order: tuple[str, ...],
+                         crypto_order: tuple[str, ...]) -> _InstrumentProviders:
         provider, news = equity_and_news_from_env(
             alpaca_key_id=alpaca.key, alpaca_secret_key=alpaca.secret, massive_key=massive_key, alpha_key=alpha_key,
-            finnhub_key=finnhub_key,
+            finnhub_key=finnhub_key, equity_order=equity_order, news_order=news_order, catalog=catalog,
         )
-        return _InstrumentProviders(provider, CryptoMarketProvider.from_env(massive_key=massive_key, alpha_key=alpha_key), news)
+        crypto = CryptoMarketProvider.from_env(massive_key=massive_key, alpha_key=alpha_key, order=crypto_order)
+        return _InstrumentProviders(provider, crypto, news)
 
     def market_services() -> _InstrumentProviders:
         return configure_market(credential_store.get("alpaca"), credential_store.get("massive").key,
-                                credential_store.get("alpha_vantage").key, credential_store.get("finnhub").key)
+                                credential_store.get("alpha_vantage").key, credential_store.get("finnhub").key,
+                                *preferences.market_orders())
 
     return create_app(
         credentials=credential_store,
         market_services=market_services,
+        directory=directory,
         brief_notifier=brief_notifier_from_env(),
-        research_store=ResearchStore(path),
+        research_store=store,
+        feed_preferences=preferences,
         research_automatic=getenv("RICHMAN_RESEARCH_AUTO", "1") == "1",
     )
 

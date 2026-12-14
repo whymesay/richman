@@ -20,6 +20,32 @@ export interface MarketSummary {
   outcomeLabels: [string, string];
 }
 
+export const marketTopics = { all: '高流动性', finance: '金融', economy: '宏观经济', crypto: '加密货币' };
+export type MarketTopic = keyof typeof marketTopics;
+
+export function selectedTopic(params: URLSearchParams): MarketTopic {
+  const value = params.get('topic');
+  return value && Object.hasOwn(marketTopics, value) ? value as MarketTopic : 'all';
+}
+
+export interface ListedMarket extends MarketSummary {
+  preview: {
+    updatedAt: string;
+    outcomePrices: [number, number] | null;
+    volume24h: number | null;
+  } | null;
+}
+
+export type HistoryInterval = '1d' | '1w' | '1m';
+
+export interface MarketHistory {
+  conditionId: string;
+  assetId: string;
+  label: string;
+  interval: HistoryInterval;
+  points: { observedAt: string; price: number; resolutionSeconds: number }[];
+}
+
 export interface OutcomeQuote {
   label: string;
   assetId: string | null;

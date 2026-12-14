@@ -29,6 +29,8 @@ jobs:
         env:
           RICHMAN_RESEARCH_DB: ${{ runner.temp }}/richman-contracts.sqlite3
         run: python -m unittest discover -s backend/tests -v
+      - name: Check frontend render contracts
+        run: node --test frontend/tests/*.test.mjs
       - name: Build frontend
         run: npm --prefix frontend run build
       - name: Install Chromium

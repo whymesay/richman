@@ -1,6 +1,6 @@
 import type { LoaderFunctionArgs } from 'react-router';
 import { instrumentsApiPath } from './contract';
-import type { Brief, Instrument, LatestQuote, Overview } from './contract';
+import type { Brief, DirectoryResults, Instrument, LatestQuote, Overview } from './contract';
 
 export interface InstrumentDetail {
   overview: Overview;
@@ -21,6 +21,17 @@ export function readInstruments(signal: AbortSignal) {
 
 export function loadInstruments({ request }: LoaderFunctionArgs) {
   return readInstruments(request.signal);
+}
+
+export function searchDirectory(q: string, signal: AbortSignal) {
+  return fetchJson<DirectoryResults>(instrumentsApiPath + '/directory?' + new URLSearchParams({ q }), { signal });
+}
+
+export function addDirectoryInstrument(item: Instrument, signal: AbortSignal) {
+  return fetchJson<Instrument>(instrumentsApiPath + '/directory', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ instrumentId: item.id, name: item.name }),
+  });
 }
 
 export function instrumentLivePath(instrumentId: string) {

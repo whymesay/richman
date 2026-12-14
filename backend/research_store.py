@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 from threading import Lock
 from typing import Literal, TypeVar
@@ -30,6 +30,8 @@ from .research_models import (
     StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
 from .research_sources import CalendarRelease, CalendarSubscription, SourceBatch
+from .research_cashflow import CASHFLOW_SCHEMA
+from .research_wealth import WEALTH_SCHEMA
 
 
 SCHEMA = """
@@ -105,7 +107,9 @@ CREATE TABLE IF NOT EXISTS prediction (
 CREATE TABLE IF NOT EXISTS prediction_evaluation (id TEXT PRIMARY KEY REFERENCES prediction(id), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS portfolio_position (instrument_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_watchlist (instrument_id TEXT PRIMARY KEY NOT NULL);
+CREATE TABLE IF NOT EXISTS research_listing (instrument_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_calendar_subscription (position INTEGER PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS research_feed_preference (feed TEXT PRIMARY KEY, vendors TEXT NOT NULL);
 """
 Model = TypeVar("Model", bound=BaseModel)
 MARKS = TypeAdapter(list[MarketMark])
@@ -372,7 +376,8 @@ class ResearchStore:
             try:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
-                db.executescript(SCHEMA + cpi_archive.SCHEMA + EARNINGS_SCHEMA + POSITIONS_SCHEMA + ALERT_SCHEMA)
+                db.executescript(SCHEMA + cpi_archive.SCHEMA + EARNINGS_SCHEMA + POSITIONS_SCHEMA
+                                 + ALERT_SCHEMA + WEALTH_SCHEMA + CASHFLOW_SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     macro_columns = {row[1] for row in db.execute("PRAGMA table_info(macro_vintage)")}
@@ -484,6 +489,35 @@ class ResearchStore:
     def watched_instruments(self) -> list[str]:
         with self.connect() as db:
             return [instrument_id for (instrument_id,) in db.execute("SELECT instrument_id FROM research_watchlist ORDER BY rowid")]
+
+    def added_instruments(self) -> list[Instrument]:
+        with self.connect() as db:
+            return [Instrument.model_validate_json(row[0]) for row in db.execute("SELECT data FROM research_listing ORDER BY rowid")]
+
+    def save_instrument(self, item: Instrument) -> Instrument:
+        with self.connect() as db:
+            db.execute("INSERT INTO research_listing VALUES (?, ?) ON CONFLICT(instrument_id) DO NOTHING",
+                       (item.id, item.model_dump_json()))
+            saved, = db.execute("SELECT data FROM research_listing WHERE instrument_id = ?", (item.id,)).fetchone()
+            return Instrument.model_validate_json(saved)
+
+    def feed_preferences(self) -> dict[str, list[str]]:
+        with self.connect() as db:
+            return {feed: loads(vendors) for feed, vendors in db.execute("SELECT feed, vendors FROM research_feed_preference")}
+
+    def save_feed_preference(self, feed: str, vendors: list[str] | None, previous: list[str] | None) -> None:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT vendors FROM research_feed_preference WHERE feed = ?", (feed,)).fetchone()
+            if (loads(row[0]) if row else None) != previous:
+                raise ResearchConflict("feed_order_changed")
+            if vendors is None:
+                db.execute("DELETE FROM research_feed_preference WHERE feed = ?", (feed,))
+            else:
+                db.execute("""
+                    INSERT INTO research_feed_preference VALUES (?, ?)
+                    ON CONFLICT(feed) DO UPDATE SET vendors = excluded.vendors
+                """, (feed, dumps(vendors)))
 
     def follow_instrument(self, instrument_id: str) -> None:
         with self.connect() as db:
@@ -672,10 +706,19 @@ class ResearchStore:
                 """, (task_id, cutoff, cutoff)).fetchone(), ResearchReport)
             return _row(_latest_report_row(db, period, "data", before), ResearchReport)
 
-    def latest_report_marks(self, period: ResearchPeriod | None = None) -> tuple[str | None, list[MarketMark]]:
+    def latest_report_status(
+        self, period: ResearchPeriod | None, now: datetime,
+    ) -> tuple[str | None, list[MarketMark], ResearchPeriod | None]:
+        # All periods share one writer. Read its lease and the published report together,
+        # without renewing or cleaning up abandoned runs from a read-only request.
         with self.connect() as db:
+            db.execute("BEGIN")
             row = _latest_report_row(db, period, "marks")
-        return (row[0], MARKS.validate_json(row[1])) if row else (None, [])
+            active = _row(db.execute(
+                "SELECT data FROM research_run WHERE status = 'running' AND started > ? LIMIT 1",
+                (_iso(now - RUN_TIMEOUT),),
+            ).fetchone(), StoredRun)
+        return (row[0] if row else None, MARKS.validate_json(row[1]) if row else [], active.period if active else None)
 
     def probability_observation(self, series: str, mark_id: str) -> MarketMark | None:
         with self.connect() as db:
@@ -778,6 +821,13 @@ class ResearchStore:
                 row = db.execute("SELECT sources FROM research_report WHERE id = ?", (report_id,)).fetchone()
             return _row(row, SourceBatch) or SourceBatch()
 
+    def report_snapshot(self, report_id: str, instrument_id: str) -> Overview | None:
+        with self.connect() as db:
+            return _row(db.execute("""
+                SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
+                WHERE r.report_id = ? AND r.instrument_id = ?
+            """, (report_id, instrument_id)).fetchone(), Overview)
+
     def snapshots(self, report_id: str) -> dict[str, Overview]:
         with self.connect() as db:
             query = db.execute("""
@@ -786,25 +836,28 @@ class ResearchStore:
             return {snapshot.instrument.id: snapshot for snapshot in _rows(query, Overview)}
 
     def snapshot(self, instrument_id: str, *, before: datetime | None = None) -> Overview | None:
-        cutoff = _iso(before) if before else None
         with self.connect() as db:
             db.execute("BEGIN")
-            query = """
-                SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
-                WHERE r.instrument_id = ? AND (? IS NULL OR r.observed < ?)
-            """
-            order = " ORDER BY r.observed DESC, r.rowid DESC LIMIT 1"
-            params = (instrument_id, cutoff, cutoff)
-            latest = _row(db.execute(query + order, params).fetchone(), Overview)
-            if latest is None or (latest.bars and latest.marketMeta.through is not None
-                                  and latest.marketMeta.status in ("fresh", "stale")):
-                return latest
-            previous = _row(db.execute(query + """
-                AND (json_extract(s.data, '$.marketMeta.source') = 'demo') = ?
-                AND json_extract(s.data, '$.marketMeta.status') IN ('fresh', 'stale')
-                AND json_extract(s.data, '$.marketMeta.through') IS NOT NULL
-                AND json_array_length(s.data, '$.bars') > 0
-            """ + order, (*params, latest.marketMeta.source == "demo")).fetchone(), Overview)
+            return self._snapshot(db, instrument_id, _iso(before) if before else None)
+
+    @staticmethod
+    def _snapshot(db: sqlite3.Connection, instrument_id: str, cutoff: str | None = None) -> Overview | None:
+        query = """
+            SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id
+            WHERE r.instrument_id = ? AND (? IS NULL OR r.observed < ?)
+        """
+        order = " ORDER BY r.observed DESC, r.rowid DESC LIMIT 1"
+        params = (instrument_id, cutoff, cutoff)
+        latest = _row(db.execute(query + order, params).fetchone(), Overview)
+        if latest is None or (latest.bars and latest.marketMeta.through is not None
+                              and latest.marketMeta.status in ("fresh", "stale")):
+            return latest
+        previous = _row(db.execute(query + """
+            AND (json_extract(s.data, '$.marketMeta.source') = 'demo') = ?
+            AND json_extract(s.data, '$.marketMeta.status') IN ('fresh', 'stale')
+            AND json_extract(s.data, '$.marketMeta.through') IS NOT NULL
+            AND json_array_length(s.data, '$.bars') > 0
+        """ + order, (*params, latest.marketMeta.source == "demo")).fetchone(), Overview)
         if previous is None:
             return latest
         return previous.model_copy(update={"marketMeta": previous.marketMeta.model_copy(update={"status": "stale"})})
@@ -1151,6 +1204,18 @@ class ResearchStore:
     def position_ledger(self) -> positions_db.PositionLedger:
         with self.connect() as db:
             return positions_db.ledger(db)
+
+    def priced_ledger(
+        self, db: sqlite3.Connection, benchmark: str | None = None,
+    ) -> tuple[positions_db.PositionLedger, dict[str, Overview]]:
+        # ledger starts the WAL read transaction. A concurrently archived report must
+        # not replace the prices of only the last few positions in a single valuation.
+        ledger = positions_db.ledger(db)
+        instruments = dict.fromkeys(position.instrumentId for position in ledger.positions)
+        if benchmark:
+            instruments[benchmark] = None
+        prices = {key: item for key in instruments if (item := self._snapshot(db, key))}
+        return ledger, prices
 
     def position_operations(self, before: int | None) -> positions_db.OperationPage:
         with self.connect() as db:

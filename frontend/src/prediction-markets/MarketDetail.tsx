@@ -11,6 +11,7 @@ import type { loadMarketDetail } from './api';
 import { canTrackMarket, marketLivePath } from './contract';
 import type { LiveOutcomeQuote, MarketDetail, MarketLiveMessage, OutcomeQuote } from './contract';
 import { MarketBackLink } from './navigation';
+import { MarketHistoryPanel } from './MarketHistoryPanel';
 import {
   FixtureBadge, MarketTime, StatusBadge, formatPercent, formatPrice,
   quoteMethodLabels, quoteReasonLabels, safeSourceUrl,
@@ -312,9 +313,12 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
       </header>
 
       <div className="detail-grid">
-        {resolutionStatus === 'settled'
-          ? <SettlementPanel result={settlement} />
-          : <ProbabilityPanel outcomes={outcomes} liveStatus={canStream ? status : null} />}
+        <div className="market-detail-figures">
+          {resolutionStatus === 'settled'
+            ? <SettlementPanel result={settlement} />
+            : <ProbabilityPanel outcomes={outcomes} liveStatus={canStream ? status : null} />}
+          {tradingStatus === 'open' && resolutionStatus !== 'settled' && <MarketHistoryPanel market={market} />}
+        </div>
         <RulesPanel market={market} headingRef={rulesHeading} />
       </div>
     </article>

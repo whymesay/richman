@@ -1,3 +1,4 @@
+import { sourceLabel } from '../shared/sourceLabel';
 import { UtcTime, safeSourceUrl } from '../shared/display';
 import type { Metric, SourceMeta, StockNews } from './contract';
 
@@ -33,7 +34,7 @@ export function SourceNote({ meta }: { meta: SourceMeta }) {
   return (
     <div className="stock-source">
       <div className="stock-source-line">
-        <span>来源 {isDemoSource(meta) ? '本地样例' : meta.source}</span>
+        <span>来源 {isDemoSource(meta) ? '本地样例' : sourceLabel[meta.source] ?? meta.source}</span>
         <span className={`stock-source-status source-${meta.status}`}>{sourceStatuses[meta.status]}</span>
       </div>
       {meta.through && <span className="stock-source-line">数据截至 <UtcTime value={meta.through} /></span>}

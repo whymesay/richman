@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowUpRight, CalendarDays, ChartNoAxesCombined, History, Layers, Plus, Send } from 'lucide-react';
+import { ArrowUpRight, ChartNoAxesCombined, History, Landmark, Layers, Plus, Send, TrendingUpDown } from 'lucide-react';
 import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { canTrackMarket, marketDetailPath } from '../prediction-markets/contract';
@@ -14,9 +14,15 @@ import { Notice } from '../shared/surfaces';
 import type { Instrument } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
 import { readResearch, readTasks, syncCpi, writeResearch } from './api';
+import { WorkspaceDates } from './WorkspaceDates';
 import { AnswerList } from './AnswerHistory';
+import { MacroCalendar, MacroDetailsButton, MacroExplorer } from './MacroExplorer';
+import { RefreshReport } from './boards/RefreshReport';
+import { CredentialEditor } from './CredentialEditor';
+import { FeedRoutes } from './FeedRoutes';
+import { EventFeed } from './EventFeed';
 import type {
-  CalendarSubscription, CounterEvidenceDecision, CpiSync, CredentialProvider, Evidence, FinancialEvent, Hypothesis, MacroSeries,
+  CalendarSubscription, CounterEvidenceDecision, CpiSync, Evidence, FinancialEvent, Hypothesis, MacroSeries,
   ModelDiagnostic, Monitor, MonitorDraft, Period,
   Report, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
@@ -24,7 +30,7 @@ import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatu
 import { citedInstruments, claimPath, correlationDraft, dispositionLabel, eventDraftPath, reportPath, thesisPath } from './researchActions';
 import type { EvidenceLinkFor } from './ui';
 import {
-  ArchiveForm, ArchivePager, ArchivedClaim, CalendarList, Claims, CounterEvidenceActions, DataTable, EventList, EvidenceLinks,
+  ArchiveForm, ArchivePager, ArchivedClaim, Claims, CounterEvidenceActions, DataTable, EvidenceLinks,
   EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel, NewResearchNotice, Panel, SourcesTable,
   ThesisReviewDetails, archiveClearPath, formatNumber, modelDiagnosticLabel, periodLabel, sourceLabel, thesisLabel, triggerLabel,
   useResearchAction,
@@ -55,14 +61,14 @@ export function IntelligencePage() {
   const [query] = useSearchParams();
   const filtered = [...query].some(([name, value]) => name !== 'limit' && name !== 'cursor' && Boolean(value));
   const countLabel = `本页 ${events.length} 条`;
-  return <><PageHeading title="情报中心" description="按标的、信息性质或研究任务筛选事件，打开原始来源核对。" />
-    <div className="research-stack">
+  return <><PageHeading title="情报中心" description="按发布时间排列。点击标题查看原文，展开事件核对证据与影响。" />
+    <div className="research-grid intelligence-layout">
       <Panel title="筛选情报">
         <ArchiveForm instruments={instruments} theses={theses} monitors={monitors} eventFilters />
       </Panel>
-      <Panel title="归并事件" headingId="archive-events-heading" action={!(previousCursor || nextCursor) &&
+      <Panel title="归并事件" headingId="archive-events-heading" action={
         <span className="research-tag" data-tone="quiet">{countLabel}</span>}>
-        {events.length ? <div className="research-feed"><EventList events={events} detailed thesisActions /></div> :
+        {events.length ? <EventFeed events={events} /> :
           <StatePanel layout="compact" title={filtered ? '暂无匹配情报' : '暂无已归档情报'}
             description={filtered ? '可以缩短关键词或清除筛选，再查看归档事件。' : '研究任务采集到相关事件后，会收录在这里。'}
             actions={filtered && <Link className="secondary-button" to={archiveClearPath(query)}>清除筛选</Link>} />}
@@ -490,43 +496,52 @@ export function MacroPage() {
   const observations = new Map(source.macro.map((series) => [series.id, series]));
   const seriesIds = new Set([...Object.keys(macroSeries).filter((id) => getMacroSource(source.statuses, id)), ...observations.keys()]);
 
-  return <><PageHeading title="宏观经济" />
+  const hasPlot = source.macro.some(item => item.observations.length > 0);
+  const observationsTable = <Panel title="最新宏观观测">
+    {seriesIds.size > 0 && (invalidConfig ? <Notice tone="warning">最近一次研究发现宏观数据源的凭据缺失或无效。</Notice> :
+      configured === false && <p className="research-note">尚未启用宏观数据源</p>)}
+    {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测" stickyFirst numericColumns={[2]}>
+      {[...seriesIds].map((id) => {
+        const series = observations.get(id);
+        const status = getMacroSource(source.statuses, id)?.status;
+        const last = series?.observations.at(-1);
+        const label = macroSeries[id] ?? series?.title ?? id;
+        const url = safeSourceUrl(series?.url);
+        return <tr key={id}>
+          <th scope="row">{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{label}</a> : label}</th>
+          <td>{status ? <span className="research-tag" data-state={status}>{macroStatusLabel[status]}</span> : '—'}</td>
+          <td className="table-number">{formatNumber(last?.value)}{last && macroUnit(series?.unit)}</td>
+          <td>{last?.date ? <time dateTime={last.date}>{last.date}</time> : '—'}</td>
+          <td>{last?.vintageDate ? <time dateTime={last.vintageDate}>{last.vintageDate}</time> : '—'}</td>
+        </tr>;
+      })}
+    </DataTable> : invalidConfig ? <StatePanel layout="compact" kind="error" title="宏观数据源凭据缺失或无效"
+      description="更新凭据后，重新运行研究即可检查采集状态。"
+      actions={<Link className="secondary-button" to="/settings">管理凭据</Link>} /> :
+      <StatePanel layout="compact" title={configured === false ? '尚未启用宏观数据源' : '暂无已归档的宏观观测'}
+        description={configured === null ? '当前来源配置暂不可读取。' : configured ? '生成首轮研究后可查看宏观观测。' : '接入来源后，可查看指标读数、观测日期和查询版本。'}
+        actions={<Link className="secondary-button" to="/sources">来源设置</Link>} />}
+    </Panel>;
+
+  return <><PageHeading title="宏观经济" description="对照美国经济指标的历史走势、发布日期和数据版本。">
+    <Link className="secondary-button" to="/sources">来源设置</Link>
+    {configured && <RefreshReport initial={!hasPlot} />}
+  </PageHeading>
     <div className="research-stack">
-      <Panel title="最新宏观观测" action={seriesIds.size > 0 && <Link className="text-link" to="/sources">来源设置</Link>}>
-        {seriesIds.size > 0 && (invalidConfig ? <Notice tone="warning">最近一次研究发现宏观数据源的凭据缺失或无效。</Notice> :
-          configured === false && <p className="research-note">尚未启用宏观数据源</p>)}
-        {seriesIds.size > 0 ? <DataTable labels={['指标', '采集状态', '数值', '观测日期', '查询版本']} caption="宏观经济观测" stickyFirst numericColumns={[2]}>
-          {[...seriesIds].map((id) => {
-            const series = observations.get(id);
-            const status = getMacroSource(source.statuses, id)?.status;
-            const last = series?.observations.at(-1);
-            const label = macroSeries[id] ?? series?.title ?? id;
-            const url = safeSourceUrl(series?.url);
-            return <tr key={id}>
-              <th scope="row">{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{label}</a> : label}</th>
-              <td>{status ? <span className="research-tag" data-state={status}>{macroStatusLabel[status]}</span> : '—'}</td>
-              <td className="table-number">{formatNumber(last?.value)}{last && macroUnit(series?.unit)}</td>
-              <td>{last?.date ? <time dateTime={last.date}>{last.date}</time> : '—'}</td>
-              <td>{last?.vintageDate ? <time dateTime={last.vintageDate}>{last.vintageDate}</time> : '—'}</td>
-            </tr>;
-          })}
-        </DataTable> : invalidConfig ? <StatePanel layout="compact" kind="error" title="宏观数据源凭据缺失或无效"
-          description="更新凭据后，重新运行研究即可检查采集状态。"
-          actions={<Link className="secondary-button" to="/settings">管理凭据</Link>} /> :
-          <StatePanel layout="compact" title={configured === false ? '尚未启用宏观数据源' : '暂无已归档的宏观观测'}
-            description={configured === null ? '当前来源配置暂不可读取。' : configured ? '生成首轮研究后可查看宏观观测。' : '接入来源后，可查看指标读数、观测日期和查询版本。'}
-            actions={<Link className="secondary-button" to="/sources">来源设置</Link>} />}
-      </Panel>
-      <div className="research-grid">
+      {hasPlot ? <>
+        <MacroExplorer source={source} />
+        <details className="macro-details"><MacroDetailsButton />{observationsTable}</details>
+      </> : observationsTable}
+      <div className="research-grid macro-utilities">
         <Panel title="经济事件日历" action={<Link className="text-link" to="/settings">管理订阅</Link>}>
-          <CalendarList releases={source.calendar} />
+          <MacroCalendar releases={source.calendar} />
         </Panel>
         <Panel title="历史版本回查"><form className="research-form" onChange={task.clearProblem} onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
           const asOf = String(data.get('asOf'));
           void task.execute(async () => {
-            const result = await readResearch<MacroSeries>(`/macro/${String(data.get('series'))}?asOf=${encodeURIComponent(asOf)}`);
+            const result = await readResearch<MacroSeries>(`/macro/${encodeURIComponent(String(data.get('series')))}?asOf=${encodeURIComponent(asOf)}`);
             setVintage(result); setVintageDate(asOf);
           });
         }}>
@@ -609,13 +624,10 @@ export function WorkspacePage() {
           </Form>
           <Feedback problem={feedback?.problem} />
         </Panel>
-        <Panel title="指定研究时间" action={<CalendarDays size={18} aria-hidden="true" />}>
-          <dl className="workspace-date-syntax" id="workspace-date-help">
-            <div><dt>查询某天已知的信息</dt><dd>截至 <code>YYYY-MM-DD</code></dd></div>
-            <div><dt>查询指定会计期末</dt><dd>会计期末 <code>YYYY-MM-DD</code></dd></div>
-            <div><dt>查询指定会计期间</dt><dd>会计期间 <code>YYYY-MM-DD</code> 至 <code>YYYY-MM-DD</code></dd></div>
-          </dl>
-        </Panel>
+        <WorkspaceDates question={question} disabled={busy} onApply={text => {
+          setQuestion(text);
+          input.current?.focus();
+        }} />
       </div>
       {!result && (busy ?
         <LoadingSkeleton variant="detail" label="正在检索本地研究资料…" /> :
@@ -629,6 +641,8 @@ export function WorkspacePage() {
 const workspaceTemplates = [
   { label: '财报后表现', prompt: 'MU 最近四次财报发布后三个交易日的表现', icon: ChartNoAxesCombined },
   { label: '跨资产相关性', prompt: 'MU 和 BTC 最近 30 天的相关性如何？', icon: Layers },
+  { label: '价格回测', prompt: 'QQQ 连续两天同向后，接下来一个交易日的表现如何？', icon: TrendingUpDown },
+  { label: '宏观事件', prompt: 'CPI 发布后，SPY 接下来五个交易日的表现如何？', icon: Landmark },
 ];
 
 const workspacePlanLabel = {
@@ -758,14 +772,15 @@ export function SourcesPage() {
   const settings = useLoaderData<typeof loadSettings>();
   const configured = settings.configured.includes(fredProvider);
   const otherSources = settings.configured.filter((name) => name !== fredProvider);
-  return <><PageHeading title="数据源管理" description="核对供应商配置、最近采集状态与数据截止时间。来源优先级由部署配置决定。">
+  return <><PageHeading title="数据源管理" description="管理行情与资讯来源，核对最近一次研究的数据时点。">
     <Link className="research-ghost-link" to="/quality">查看数据质量</Link>
-    <Link className="research-ghost-link" to="/settings">管理 API 凭据</Link>
+    <Link className="research-ghost-link" to="/settings#api-credentials">管理 API 凭据</Link>
   </PageHeading>
+    <FeedRoutes settings={settings} />
     <div className="research-grid research-grid-sidebar">
       <Panel title="当前数据源配置">
         <dl className="research-facts research-source-config">
-          <div><dt>{fredProvider}</dt><dd>{configured ? '已配置' : settings.credentials.includes('fred') ? '已保存凭据，来源未启用。' :
+          <div><dt>{fredProvider}</dt><dd>{configured ? settings.credentials.includes('fred') ? '使用已保存的密钥' : '公开历史版本，无需密钥' : settings.credentials.includes('fred') ? '已保存凭据，来源未启用。' :
             <>未配置。请在<Link className="text-link" to="/settings">系统设置</Link>填写 FRED 密钥。</>}</dd></div>
           {otherSources.length > 0 && <div><dt>其他已启用来源</dt><dd>{otherSources.join('、')}</dd></div>}
           <div><dt>研究标的</dt><dd>{settings.instruments.join('、') || '暂无关注标的'}</dd></div>
@@ -804,67 +819,6 @@ export function SourcesPage() {
       </div>
     </div>
   </>;
-}
-
-const credentialProviderLabel: Record<CredentialProvider, string> = {
-  alpaca: 'Alpaca', massive: 'Massive', alpha_vantage: 'Alpha Vantage', finnhub: 'Finnhub', fred: 'FRED / ALFRED',
-  gdelt_cloud: 'GDELT Cloud', skewtape: 'SkewTape', openai: 'OpenAI', local_model: '自部署模型',
-};
-
-function CredentialEditor({ credentials }: { credentials: CredentialProvider[] }) {
-  const [provider, setProvider] = useState<CredentialProvider>('alpaca');
-  const [clearing, setClearing] = useState(false);
-  const task = useResearchAction();
-  const configured = credentials.includes(provider);
-  const alpaca = provider === 'alpaca';
-  const path = `/settings/credentials/${provider}`;
-
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const fields = new FormData(form);
-    void task.execute(async () => {
-      setClearing(false);
-      await writeResearch(path, { key: fields.get('key'), ...(alpaca && { secret: fields.get('secret') }) }, 'PUT');
-      form.reset();
-      await task.refresh();
-    }, '凭据已保存。');
-  }
-
-  return <div className="research-form">
-    <label className="research-field"><span>供应商</span><select value={provider} disabled={task.busy}
-      onChange={(event) => {
-        setProvider(event.currentTarget.value as CredentialProvider);
-        task.clearFeedback();
-      }}>
-      {(Object.keys(credentialProviderLabel) as CredentialProvider[]).map((id) => <option value={id} key={id}>
-        {credentialProviderLabel[id]} · {credentials.includes(id) ? '已配置' : '未配置'}
-      </option>)}
-    </select></label>
-    {provider === 'finnhub' && <p className="research-note">将 <code>finnhub</code> 加入 <code>RICHMAN_EQUITY_VENDORS</code> 可启用美股最新报价和日线，加入 <code>RICHMAN_NEWS_VENDORS</code> 可启用标的新闻。历史日线需要 Premium 权限。</p>}
-    <form className="research-form" method="post" onSubmit={save} onChange={task.clearProblem}>
-      <label className="research-field"><span>{alpaca ? 'API Key ID' : 'API Key'}</span>
-        <input key={provider} name="key" type="password" autoComplete="new-password" required pattern={String.raw`.*\S.*`} disabled={task.busy} />
-      </label>
-      {alpaca && <label className="research-field"><span>API Secret</span>
-        <input name="secret" type="password" autoComplete="new-password" required pattern={String.raw`.*\S.*`} disabled={task.busy} />
-      </label>}
-      <div className="research-actions">
-        <button type="submit" className="research-primary" aria-busy={task.busy && !clearing} disabled={task.busy}>
-          {task.busy && !clearing ? '正在保存凭据…' : configured ? '更新凭据' : '保存凭据'}</button>
-        {configured && <button type="button" className="secondary-button" aria-busy={task.busy && clearing} disabled={task.busy} onClick={(event) => {
-          const form = event.currentTarget.form;
-          void task.execute(async () => {
-            setClearing(true);
-            await writeResearch(path, undefined, 'DELETE');
-            form?.reset();
-            await task.refresh();
-          }, '凭据已清除。');
-        }}>{task.busy && clearing ? '正在清除凭据…' : '清除凭据'}</button>}
-      </div>
-      <Feedback {...task} />
-    </form>
-  </div>;
 }
 
 function CalendarEditor({ subscriptions, revision }: { subscriptions: CalendarSubscription[]; revision: string }) {
@@ -949,11 +903,11 @@ export function SettingsPage() {
     <div className="research-stack">
       <Panel title="运行配置" action={<Link className="text-link" to="/agents">管理自动研究任务</Link>}>
         <dl className="research-metrics settings-metrics">
-          <div><dt>研究模式</dt><dd>单用户 · 只读</dd></div>
+          <div><dt>数据模式</dt><dd>{settings.dataMode === 'live' ? '真实行情' : settings.dataMode === 'demo' ? '本地样例' : '未提供'}</dd></div>
           <div><dt>后台调度</dt><dd>{settings.automatic ? '启用' : '暂停'}</dd></div>
           <div><dt>Apprise 通知</dt><dd>{settings.notify ? '已配置' : '未配置'}</dd></div>
         </dl>
-        <p className="research-meta">部署参数通过环境变量配置，修改后需重启服务。</p>
+        <p className="research-meta">个人账本保存在本机。行情和预测市场仅供查阅，任何操作都不会向券商或交易所下单。</p>
       </Panel>
       <div className="research-grid">
         <div className="research-stack">
@@ -961,9 +915,9 @@ export function SettingsPage() {
           <CalendarEditor subscriptions={settings.calendarSubscriptions} revision={settings.calendarSubscriptionsRevision} />
         </div>
         <div className="research-stack">
-          <Panel title="API 凭据">
-            <p className="research-note">更改会在下次使用供应商时生效。</p>
-            <CredentialEditor credentials={settings.credentials} />
+          <Panel title="API 凭据" headingId="api-credentials">
+            <p className="research-note">公开行情无需密钥。可选密钥保存在本机，页面不会回显。后台采集也会使用供应商额度。<Link to="/sources" className="text-link">查看调用顺序</Link></p>
+            <CredentialEditor settings={settings} />
           </Panel>
           <Panel title="研究模型" action={settings.localModel && <button className="research-primary" type="button" aria-busy={task.busy} disabled={task.busy}
             onClick={() => void task.execute(async () => {

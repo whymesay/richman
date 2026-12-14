@@ -3,17 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#101113" />
+    <link rel="preload" as="font" type="font/ttf" href="%BASE_URL%fonts/noto-sans-sc-ui.ttf" crossorigin />
+    <meta name="theme-color" content="#0b0d10" />
     <script>
       try {
         if (localStorage.getItem('richman.theme') === 'light') {
           document.documentElement.dataset.theme = 'light'
-          document.querySelector('meta[name="theme-color"]').content = '#f5f6f7'
+          document.querySelector('meta[name="theme-color"]').content = '#f5f6f8'
         }
       } catch { /* Storage may be unavailable in private browsing. */ }
     </script>
     <link rel="icon" type="image/png" href="%BASE_URL%brand/richman-mark.png" />
-    <title>richman · 金融研究终端</title>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="%BASE_URL%brand/richman-icon.svg" />
+    <title>Richman · 个人金融面板</title>
   </head>
   <body>
     <div id="root"></div>

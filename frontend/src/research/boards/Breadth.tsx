@@ -14,7 +14,7 @@ export function Breadth({ rows, total }: { rows: ScreenerRow[]; total: number })
         {flat > 0 && <span style={{ flex: flat, background: 'var(--muted)' }} />}
         {down > 0 && <span style={{ flex: down, background: 'var(--down)' }} />}
       </span>
-      <span className="board-breadth-counts">1 期涨跌
+      <span className="board-breadth-counts">日涨跌
         <span className="research-delta" data-direction="up">涨 {up}</span>
         <span>平 {flat}</span>
         <span className="research-delta" data-direction="down">跌 {down}</span>

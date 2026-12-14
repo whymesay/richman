@@ -24,7 +24,7 @@ _QUOTE_TTL = 30
 
 
 def _yahoo_ticker(instrument: Instrument) -> str:
-    return instrument.symbol if instrument.assetClass == "equity" else f"{instrument.base}-USD"
+    return instrument.symbol.replace(".", "-") if instrument.assetClass == "equity" else f"{instrument.base}-USD"
 
 
 def yahoo_prices(instrument: Instrument, start: date, end: date) -> Iterator[PriceRow]:
@@ -84,6 +84,18 @@ class AlphaVantage:
         if not isinstance(payload, dict) or field not in payload:
             raise ValueError("Alpha Vantage data unavailable")
         return payload[field]
+
+    def usd_rate(self, quote: str) -> tuple[datetime, float]:
+        row = self._query("CURRENCY_EXCHANGE_RATE", "Realtime Currency Exchange Rate",
+                          from_currency="USD", to_currency=quote)
+        if (row["1. From_Currency Code"] != "USD" or row["3. To_Currency Code"] != quote
+                or row["7. Time Zone"] != "UTC" or isinstance(row["5. Exchange Rate"], bool)):
+            raise ValueError("Invalid Alpha Vantage currency pair")
+        observed = datetime.strptime(row["6. Last Refreshed"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+        rate = float(row["5. Exchange Rate"])
+        if not isfinite(rate) or rate <= 0:
+            raise ValueError("Invalid Alpha Vantage rate")
+        return observed, rate
 
     def equity_prices(self, instrument: Instrument, start: date, end: date) -> Iterator[PriceRow]:
         series = self._query("TIME_SERIES_DAILY_ADJUSTED", "Time Series (Daily)",

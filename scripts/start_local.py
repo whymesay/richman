@@ -1,0 +1,244 @@
+"""Run a loopback-only Richman API and Vite together. See README for setup."""
+
+import argparse
+from datetime import UTC, date, timedelta
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+from urllib.error import URLError
+from urllib.request import build_opener, ProxyHandler
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = "127.0.0.1"
+
+
+def seed_cashflow(client, today: date) -> None:
+    """Add synthetic spending through the same validation used for manual entries."""
+    month = today.strftime("%Y-%m")
+    data = client.get("cashflow", params={"month": month, "currency": "CNY"}).raise_for_status().json()
+    if not data["demo"] or data["revision"] != 0:
+        raise RuntimeError("收支样例需要空白演示库")
+    revision = 0
+
+    def record(period: str, day: int, category: str, amount: float, note: str) -> None:
+        nonlocal revision
+        if period == month:
+            day = min(day, today.day)
+        client.post("cashflow/entries", json={
+            "revision": revision, "day": f"{period}-{day:02}", "category": category, "currency": "CNY",
+            "kind": "income" if category in ("salary", "bonus") else "expense", "amount": amount, "note": note,
+        }).raise_for_status()
+        revision += 1
+
+    for item, income, food, shopping in zip(
+        data["months"][:-1], (16500, 18200, 16800, 16800, 20600),
+        (1880, 2156, 1618, 2378, 2050), (1680, 3090, 1180, 2956, 1388), strict=True,
+    ):
+        period = item["month"]
+        record(period, 5, "salary", income, "工资收入")
+        record(period, 1, "housing", 4200, "公寓房租")
+        record(period, 28, "food", food, "月度餐饮")
+        record(period, 28, "shopping", shopping, "日常采购")
+    record(month, 1, "housing", 4200, "公寓房租")
+    record(month, 2, "bills", 164.30, "电费")
+    record(month, 3, "leisure", 25, "音乐订阅")
+    record(month, 5, "salary", 16800, "工资收入")
+    record(month, 6, "food", 182.50, "周末晚餐")
+    record(month, 7, "shopping", 628.99, "生活用品")
+    record(month, 8, "education", 239, "专业书籍")
+    record(month, 9, "transport", 100, "地铁卡充值")
+    record(month, 10, "bonus", 2500, "季度奖金")
+    record(month, 11, "food", 46.80, "工作午餐")
+    record(month, 12, "leisure", 126, "电影票")
+    record(month, 13, "food", 28, "咖啡")
+    client.put("cashflow/budget", json={
+        "revision": revision, "currency": "CNY", "month": month, "amount": 8900,
+    }).raise_for_status()
+
+
+def seed_wealth_history(client, engine) -> int:
+    """Simulate monthly statements before tracking individual positions, without backdating today's prices."""
+    statements = [
+        (46200, 91400, 3876), (49400, 96280, 2910), (53350, 90524, 5610),
+        (53600, 104940, 2620), (59120, 102920, 3210), (63650, 109960, 2830),
+        (68400, 103410, 6108), (70720, 115630, 3790), (74970, 120330, 4020),
+        (79310, 111730, 4542), (81180, 118262, 2669),
+    ]
+    clock = engine.now
+    cursor = clock().astimezone(UTC).replace(day=1, hour=20, minute=0, second=0, microsecond=0)
+    ends = []
+    for _ in statements:
+        cursor -= timedelta(days=1)
+        ends.append(cursor)
+        cursor = cursor.replace(day=1)
+    lines = [("银行存款合计", "deposit"), ("投资账户月结余额", "other"), ("信用卡待还", "liability")]
+    ids = []
+    revision = 0
+    try:
+        for day, values in zip(reversed(ends), statements, strict=True):
+            engine.now = lambda stamp=day: stamp
+            for i, ((name, category), amount) in enumerate(zip(lines, values, strict=True)):
+                draft = dict(revision=revision, name=name, category=category, currency="CNY", amount=amount)
+                if ids:
+                    client.put(f"wealth/balances/{ids[i]}", json=draft).raise_for_status()
+                else:
+                    client.post("wealth/balances", json=draft).raise_for_status()
+                revision += 1
+            value = client.get("wealth?currency=CNY").raise_for_status().json()
+            ids = [line["id"] for line in value["current"]["items"]]
+            client.post("wealth/snapshots", json={"currency": "CNY", "version": value["version"]}).raise_for_status()
+    finally:
+        engine.now = clock
+    # Replace the statement totals by today's itemized balances and investments.
+    for key in ids:
+        client.delete(f"wealth/balances/{key}", params={"revision": revision}).raise_for_status()
+        revision += 1
+    return revision
+
+
+def seed_sample(directory: Path) -> None:
+    """Use the actual API without a network listener, only with a new temporary demo DB."""
+    database = directory / "research.sqlite3"
+    if (os.environ["RICHMAN_RESEARCH_DB"] != str(database) or database.exists()
+            or os.environ["RICHMAN_DATA_MODE"] != "demo"):
+        raise RuntimeError("样例只允许写入全新的临时演示库")
+    from fastapi.testclient import TestClient
+    from backend.app import app
+
+    with TestClient(app, base_url="http://testserver/api/v1/research/") as client:
+        before = client.get("wealth").raise_for_status().json()["current"]
+        if not before["demo"] or before["revision"] or before["positionRevision"]:
+            raise RuntimeError("样例数据库状态不符")
+        next_revision = seed_wealth_history(client, app.state.research)
+        client.post("portfolio/import?revision=0", json={"csv": (
+            "instrumentId,quantity,entryPrice,sector\n"
+            "XNAS:QQQ,21,262.55,宽基 ETF\n"
+            "ARCX:SPY,13,319.42,宽基 ETF\n"
+            "XNAS:SOXX,8,321.76,半导体\n"
+            "CRYPTO:BTC-USD,0.048,56200,加密资产\n"
+            "CRYPTO:ETH-USD,0.36,3620,加密资产\n"
+        )}).raise_for_status()
+        client.post("run", json={"period": "intraday"}).raise_for_status()
+        balances = [
+            ("日常备用金", "cash", "CNY", 25680.20),
+            ("一年期存款", "deposit", "CNY", 48000),
+            ("美元活期", "cash", "USD", 1638.92),
+            ("信用卡待还", "liability", "CNY", 3348.21),
+        ]
+        for revision, (name, category, currency, amount) in enumerate(balances, start=next_revision):
+            client.post("wealth/balances", json={
+                "revision": revision, "name": name, "category": category, "currency": currency, "amount": amount,
+            }).raise_for_status()
+        wealth = client.get("wealth?currency=CNY").raise_for_status().json()
+        client.post("wealth/snapshots", json={"currency": "CNY", "version": wealth["version"]}).raise_for_status()
+        seed_cashflow(client, date.today())
+
+
+def wait_for(url: str, processes: list[subprocess.Popen]) -> None:
+    opener = build_opener(ProxyHandler({}))
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if any(process.poll() is not None for process in processes):
+            raise SystemExit("服务提前退出，请检查上面的启动日志。")
+        try:
+            with opener.open(url, timeout=1):
+                return
+        except (URLError, OSError):
+            time.sleep(0.15)
+    raise SystemExit(f"服务启动超时，请检查 {url}")
+
+
+def stop(processes: list[subprocess.Popen]) -> None:
+    for process in reversed(processes):
+        if process.poll() is None:
+            process.terminate()
+    for process in processes:
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def serve(api_port: int, port: int, mode: str, landing: str = "/") -> None:
+    vite = ROOT / "frontend/node_modules/vite/bin/vite.js"
+    node = shutil.which("node")
+    if not node or not vite.is_file():
+        raise SystemExit("需要 Node.js 22.12+，并在仓库根目录运行 npm --prefix frontend ci")
+    if not 1 <= api_port <= 65535 or not 1 <= port <= 65535 or api_port == port:
+        raise SystemExit("请为前端和 API 指定两个不同的有效端口。")
+    for number in (api_port, port):
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((HOST, number))
+            except OSError:
+                raise SystemExit(f"无法监听端口 {number}，请用 --port 和 --api-port 选择空闲端口。") from None
+
+    backend = f"http://{HOST}:{api_port}"
+    web = f"http://{HOST}:{port}"
+    os.environ.setdefault("RICHMAN_RESEARCH_APP_URL", web)
+    processes = []
+    try:
+        processes.append(subprocess.Popen([
+            sys.executable, "-m", "uvicorn", "backend.app:app", "--host", HOST, "--port", str(api_port),
+            "--log-level", "warning",
+        ], cwd=ROOT))
+        wait_for(f"{backend}/api/v1/research/status", processes)
+        processes.append(subprocess.Popen([
+            node, str(vite), "--host", HOST, "--port", str(port), "--strictPort", "--logLevel", "warn",
+        ], cwd=ROOT / "frontend", env={**os.environ, "RICHMAN_API_TARGET": backend}))
+        wait_for(f"{web}/api/v1/research/status", processes)
+        print(f"\nRichman · {mode}   {web}{landing}\n按 Ctrl+C 停止前后端服务。", flush=True)
+        while all(process.poll() is None for process in processes):
+            time.sleep(0.5)
+        raise SystemExit("服务意外退出，已停止本次启动的其他进程。")
+    finally:
+        stop(processes)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="启动本地 Richman，默认连接真实行情并使用独立的正式归档。")
+    flags = parser.add_mutually_exclusive_group()
+    flags.add_argument("--sample", action="store_true", help="使用带示例持仓、资产、负债和月度收支的临时离线库")
+    flags.add_argument("--demo", action="store_true", help="使用无持仓的临时离线库")
+    parser.add_argument("--port", type=int, help="前端端口，正式版 5174，演示版 5173")
+    parser.add_argument("--api-port", type=int, help="后端端口，正式版 8001，演示版 8000")
+    args = parser.parse_args()
+    offline = args.demo or args.sample
+    api_port = (8000 if offline else 8001) if args.api_port is None else args.api_port
+    port = (5173 if offline else 5174) if args.port is None else args.port
+    if not offline:
+        os.environ["RICHMAN_DATA_MODE"] = "live"
+        serve(api_port, port, "真实行情")
+        return
+    with TemporaryDirectory(prefix="richman-demo-") as temp:
+        for key in list(os.environ):
+            if key.startswith(("RICHMAN_", "OPENAI_")):
+                del os.environ[key]
+        os.environ.update(RICHMAN_DATA_MODE="demo", RICHMAN_POLYMARKET_MODE="demo",
+                          RICHMAN_RESEARCH_AUTO="0", RICHMAN_RESEARCH_DB=str(Path(temp) / "research.sqlite3"))
+        if args.sample:
+            sys.path.insert(0, str(ROOT))
+            seed_sample(Path(temp))
+        os.environ["RICHMAN_RESEARCH_AUTO"] = "1"
+        serve(api_port, port, "离线样例 · 退出后不保存", "/?view=wealth" if args.sample else "/")
+
+
+def shutdown(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, shutdown)
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

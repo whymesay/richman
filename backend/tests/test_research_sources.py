@@ -119,7 +119,10 @@ class ResearchSourcesTest(TestCase):
                 self.assertEqual(request.url.path, "/releases/calendar")
                 release_id = query["rid"]
                 self.assertEqual(dict(query), {"rdc": "1", "rid": release_id, "vs": "2024-02-29", "ve": "2024-04-14"})
-                day = {"10": "2024-03-12", "50": "2024-03-08"}[release_id]
+                day = {
+                    "10": "2024-03-12", "50": "2024-03-08", "53": "2024-03-28",
+                    "54": "2024-03-29", "180": "2024-03-07",
+                }[release_id]
                 return httpx.Response(200, json={"events": [{"start": day}, {"start": "2024-02-01"}]})
             self.assertEqual(request.url.host, "alfred.stlouisfed.org")
             self.assertEqual(request.url.path, "/graph/alfredgraph.csv")
@@ -148,8 +151,11 @@ class ResearchSourcesTest(TestCase):
         self.assertAlmostEqual(marks[-1].move, 0.04)
         self.assertEqual(evidence[-1].url, "https://fred.stlouisfed.org/series/T10Y2Y")
         self.assertEqual([(row.title, row.date, row.scheduledAt) for row in batch.calendar], [
+            ("Unemployment Insurance Weekly Claims Report", date(2024, 3, 7), None),
             ("Employment Situation", date(2024, 3, 8), None),
             ("Consumer Price Index", date(2024, 3, 12), None),
+            ("Gross Domestic Product", date(2024, 3, 28), None),
+            ("Personal Income and Outlays", date(2024, 3, 29), None),
         ])
         cutoff = date(2024, 1, 31)
         historical = sources.macro_at("CPIAUCSL", cutoff)

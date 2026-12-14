@@ -7,16 +7,19 @@ from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from yfinance.pricing_pb2 import PricingData
 
 from backend.app import create_app_from_env
 from backend.credentials import ApiCredential, CredentialStore
-from backend.market_live import EquityQuotes, _equity_timeout
+from backend.live import FeedUnavailable
+from backend.market_live import EquityQuotes, _coinbase_snapshot, _equity_timeout
+from backend.tests.test_equity_directory import payload
 
 
 AAPL = "/api/v1/live/instruments/XNAS:AAPL"
@@ -89,6 +92,25 @@ class LiveMarketTest(TestCase):
         self.assertTrue(yahoo.closed)
         self.assertTrue({"AAPL", "IBM"}.issubset(yahoo.sent[0]["subscribe"]))
 
+    def test_dynamic_listing_subscribes_only_to_its_yahoo_symbol(self):
+        yahoo = Upstream(yahoo_quote("BRK-B", 450))
+        self.upstreams["streamer.finance.yahoo.com"] = yahoo
+        with patch("backend.equity_directory._download", return_value=payload(datetime.now(UTC))), self.client() as client:
+            listing = {"instrumentId": "XNYS:BRK.B", "name": "Berkshire Hathaway Inc. Common Stock"}
+            client.post("/api/v1/instruments/directory", json=listing).raise_for_status()
+            with client.websocket_connect("/api/v1/live/instruments/XNYS:BRK.B") as socket:
+                self.assertEqual(socket.receive_json()["price"], 450)
+                self.assertEqual(yahoo.sent[0]["subscribe"], ["BRK-B"])
+        self.assertTrue(yahoo.closed)
+
+    def test_explicit_yahoo_priority_is_respected_with_alpaca_credentials(self):
+        self.env["RICHMAN_EQUITY_VENDORS"] = "yfinance,alpaca"
+        self.credentials.set("alpaca", ApiCredential("fixture-id", "fixture-secret"))
+        self.upstreams["streamer.finance.yahoo.com"] = Upstream(yahoo_quote("AAPL", 205))
+        with self.client() as client, client.websocket_connect(AAPL) as socket:
+            self.assertEqual(socket.receive_json()["source"], "yfinance")
+            self.assertEqual(self.connections, ["streamer.finance.yahoo.com"])
+
     def test_alpaca_auth_and_iex_trades(self):
         self.credentials.set("alpaca", ApiCredential("fixture-id", "fixture-secret"))
         alpaca = Upstream(
@@ -127,6 +149,45 @@ class LiveMarketTest(TestCase):
         self.assertEqual(upstream.sent[0]["product_ids"], ["BTC-USD"])
         self.assertTrue(upstream.closed)
 
+    def test_crypto_views_share_one_upstream_and_release_it_only_after_the_last_view(self):
+        upstream = Upstream({"type": "ticker", "product_id": "BTC-USD", "time": "2026-12-01T14:30:02Z", "price": "93.01"})
+        self.upstreams["ws-feed.exchange.coinbase.com"] = upstream
+        with self.client() as client:
+            with client.websocket_connect(BITCOIN) as first:
+                snapshot = first.receive_json()
+                with client.websocket_connect(BITCOIN) as second:
+                    self.assertEqual(second.receive_json(), snapshot)
+                    self.assertEqual(len(upstream.sent), 1)
+                self.assertFalse(upstream.closed)
+            self.assertTrue(upstream.closed)
+        self.assertEqual(self.connections, ["ws-feed.exchange.coinbase.com"])
+
+    def test_coinbase_ticker_limit_uses_rest_temporarily_and_returns_to_stream_without_rewinding(self):
+        host = "ws-feed.exchange.coinbase.com"
+        first = Upstream({"type": "error", "reason": "subscription limit reached"})
+        resumed = Upstream(
+            {"type": "ticker", "product_id": "BTC-USD", "time": "2026-12-01T14:30:01Z", "price": "94.13"},
+            {"type": "ticker", "product_id": "BTC-USD", "time": "2026-12-01T14:30:03Z", "price": "95.02"},
+        )
+        self.upstreams[host] = first
+
+        def ticker(url):
+            self.assertEqual(url, "https://api.exchange.coinbase.com/products/BTC-USD/ticker")
+            self.upstreams[host] = resumed
+            return httpx.Response(200, request=httpx.Request("GET", url),
+                                  json={"price": "93.01", "time": "2026-12-01T14:30:02.532055321Z"})
+
+        with (patch("backend.market_live.COINBASE_RECHECK", 1), patch("backend.market_live.COINBASE_INTERVAL", 0),
+              patch.object(httpx.AsyncClient, "get", new=AsyncMock(side_effect=ticker)) as fetch,
+              self.client() as client, client.websocket_connect(BITCOIN) as socket):
+            one, two = socket.receive_json(), socket.receive_json()
+            self.assertEqual(one, {"source": "coinbase_rest", "price": 93.01,
+                                   "asOf": "2026-12-01T14:30:02.532055Z", "dayChangePct": None})
+            self.assertEqual((two["source"], two["price"]), ("coinbase", 95.02))
+            fetch.assert_awaited_once()
+            self.assertEqual(self.connections, [host, host])
+        self.assertTrue(first.closed and resumed.closed)
+
     def test_usdt_uses_okx_then_binance_when_the_upstream_closes(self):
         okx = Upstream({"data": [{"instId": "ETH-USDT", "last": "3200.11", "ts": str(STAMP)}]}, OSError())
         binance = Upstream({"e": "24hrTicker", "s": "ETHUSDT", "c": "3201.32", "E": STAMP + 1000})
@@ -147,6 +208,19 @@ class LiveMarketTest(TestCase):
                         socket.receive_json()
                 self.assertEqual(error.exception.code, 1008)
         self.assertFalse(self.connections)
+
+
+class CryptoFallbackTest(IsolatedAsyncioTestCase):
+    async def test_bad_tickers_never_substitute_the_bid_ask_or_local_time_for_an_actual_trade(self):
+        row = {"time": "2026-12-01T14:30:02Z", "price": "92.00"}
+        for status, data in [(429, row), (200, []), (200, row | {"product_id": "ETH-USD"}),
+                             (200, {"bid": "91", "ask": "93", "time": row["time"]}),
+                             (200, row | {"time": "2026-12-01"}), (200, row | {"price": "-5"})]:
+            with self.subTest(status=status, data=data):
+                transport = httpx.MockTransport(lambda _: httpx.Response(status, json=data))
+                async with httpx.AsyncClient(transport=transport) as client:
+                    with self.assertRaises(FeedUnavailable):
+                        await _coinbase_snapshot("BTC-USD", client)
 
 
 class EquitySilenceTest(IsolatedAsyncioTestCase):

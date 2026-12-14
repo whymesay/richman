@@ -65,6 +65,23 @@ US_EQUITY_INSTRUMENTS = tuple(
 )
 
 
+class EquityCatalog:
+    """One installation's confirmed symbols, shared by all its quote providers."""
+
+    def __init__(self, added: Iterable[Instrument] = ()):
+        self._items = {item.id: item for item in (*US_EQUITY_INSTRUMENTS, *added)}
+
+    def instruments(self) -> tuple[Instrument, ...]:
+        return tuple(self._items.values())
+
+    def __getitem__(self, instrument_id: str) -> Instrument:
+        return self._items[instrument_id]
+
+    def include(self, item: Instrument) -> None:
+        # Each ongoing scan keeps its previous view of the catalog.
+        self._items = self._items | {item.id: item}
+
+
 @lru_cache(maxsize=16)
 def equity_calendar(year: int) -> ExchangeCalendar:
     return get_calendar("XNYS", start=f"{year - 1:04}-12-01", end=f"{year + 1:04}-02-01")

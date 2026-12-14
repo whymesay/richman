@@ -14,6 +14,12 @@ export interface Instrument {
   quote?: string | null;
 }
 
+export interface DirectoryResults {
+  source: 'nasdaq_trader' | 'none';
+  asOf: string | null;
+  matches: Instrument[];
+}
+
 export interface DailyBar {
   sessionDate: string;
   open: number;

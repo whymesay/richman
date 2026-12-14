@@ -5,6 +5,7 @@ import { Form, Link, isRouteErrorResponse, useLocation, useNavigation, useNaviga
 import type { LinkProps } from 'react-router';
 import { DateInput } from '../shared/date-field';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
+import { sourceLabel } from '../shared/sourceLabel';
 import { SearchField } from '../shared/search-field';
 import { RetryButton, StatePanel } from '../shared/states';
 import { Notice, TableFrame } from '../shared/surfaces';
@@ -17,20 +18,13 @@ import type { CalendarRelease, Claim, CounterEvidenceDecision, CounterEvidenceRe
 import { describeMacroSource } from './macroSources';
 import { citedInstruments, claimAnchor, claimDraftPath, claimPath, counterEvidenceDraftPath, dispositionLabel, eventDraftPath } from './researchActions';
 
+export { sourceLabel };
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
 export const triggerLabel: Record<Trigger, string> = {
   interval: '固定间隔', premarket: '美股盘前', close: '美股收盘', weekly: '交易周收盘', probability: '隐含概率异动', signal: '新研究信号',
 };
 export const natureLabel: Record<Nature, string> = { official: '官方公告', report: '媒体报道', rumor: '市场传闻' };
 export const thesisLabel: Record<ThesisStatus, string> = { watch: '跟踪中', supported: '暂获支持', challenged: '受到挑战', invalidated: '已失效' };
-export const sourceLabel: Record<string, string> = {
-  demo: '本地样例', alpaca: 'Alpaca', massive: 'Massive', aihot: 'AIHOT', polymarket: 'Polymarket', coinbase: 'Coinbase',
-  yfinance: 'Yahoo Finance', alpha_vantage: 'Alpha Vantage', finnhub: 'Finnhub',
-  binance: 'Binance', 'binance-futures': 'Binance 合约', okx: 'OKX', none: '未接入', fresh: '可用', stale: '已过期', empty: '暂无数据', unavailable: '暂不可用',
-  calculation: '本地计算',
-  'bls:cpi': 'BLS 官方 CPI 公告', 'alfred:cpi': 'ALFRED · CPI 历史版本',
-  'kibot:SOXX': 'Kibot 访客 · SOXX', 'kibot:QQQ': 'Kibot 访客 · QQQ',
-};
 const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
   ok: '连接成功，结构化输出和引用有效。', not_configured: '未配置研究模型。', invalid_config: '研究模型配置无效。',
   busy: '研究模型正在处理另一项请求。', no_evidence: '本轮没有可供模型分析的证据。',
@@ -41,7 +35,25 @@ const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, m
 const pairedReturnFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 6 });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const errorLabel: Record<string, string> = {
+  wealth_changed: '余额、持仓或行情已更新。请刷新后核对，再保存本次变更。',
+  incomplete_valuation: '仍有项目缺少有效估值，暂时无法记录完整快照。',
+  balance_not_found: '这条记录已被移除，请刷新页面。',
+  balance_limit: '最多可保存 100 条手动余额，请先合并或移除旧记录。',
+  feed_order_changed: '其他页面已更新优先级，请刷新后重试。',
+  feed_order_locked: '当前模式或部署配置已锁定此项。',
+  invalid_feed_order: '请选择此市场支持的来源，不能重复或留空。',
+  feed_storage_unavailable: '本地数据源配置保存失败，请稍后重试。',
   position_already_exists: '标的已有持仓，请刷新后选择加仓或编辑。',
+  cashflow_changed: '收支记录已更新。请关闭窗口并重新载入账本，再核对后保存。',
+  cashflow_future_date: '发生日期不能晚于今天。',
+  cashflow_entry_not_found: '这笔收支已移除，请重新载入账本。',
+  cashflow_csv_header: '请按模板填写表头。备注列可以省略。',
+  cashflow_csv_too_large: '每次最多 500 笔、131,072 个字符。请分批导入。',
+  cashflow_csv_encoding: '请将表格另存为 UTF-8 编码的 CSV 文件。',
+  cashflow_csv_empty: '文件里没有可导入的收支记录。',
+  cashflow_csv_invalid: '表格中有错误。请修正后再导入。',
+  cashflow_csv_duplicates: '这些记录都已存在，没有导入新记录。',
+  cashflow_csv_stale: '预览后账本已更新。请重新预览，再确认导入。',
   portfolio_changed: '持仓已更新，请刷新后核对。',
   position_oversold: '卖出数量不能超过持有数量。',
   position_cost_missing: '请先补录原持仓单位成本。',
@@ -67,6 +79,9 @@ const errorLabel: Record<string, string> = {
   prediction_execution_close_outside_window: '指定收盘须晚于发布时间，并在预测到期收盘或之前。',
   prediction_execution_close_unexpected: '指定收盘规则才需要填写收盘日。',
   prediction_baseline_unavailable: '该标的没有可用于预测的最新完整日线。', portfolio_csv_header: 'CSV 表头至少包含 instrumentId 和 quantity。',
+  portfolio_csv_encoding: '无法读取，请另存为 UTF-8 编码的 CSV 文件。',
+  portfolio_csv_too_large: 'CSV 最多可包含 65,536 个字符，请拆成小文件后再导入。',
+  portfolio_csv_stale: '持仓在预览后发生了变化。请重新核对，再确认导入。',
   portfolio_csv_empty: 'CSV 没有可导入的持仓。', instrument_not_found: '找不到所选标的。',
   market_source_unavailable: '行情源暂不可用。添加关注需要最新完整日线。',
   invalid_cpi_study: '请检查 CPI 参考月份、预期来源和观察截止时间。截止时间不能晚于当前 UTC 时间。',
@@ -324,6 +339,24 @@ export function ThesisReviewDetails({ review, evidence, reportId }: { review: Th
   </>;
 }
 
+export function EventDetails({ event }: { event: FinancialEvent }) {
+  return <details className="research-details">
+    <summary>影响逻辑与证据</summary>
+    <dl className="research-facts">
+      {event.analysis && <div><dt>最近分析</dt><dd>
+        <LocalTime value={event.analysis.analyzedAt} /> · {event.analysis.model} ·{' '}
+        <Link className="text-link" to={`/history/${encodeURIComponent(event.analysis.reportId)}`}>第 {event.analysis.revision} 版报告</Link>
+        <EvidenceLinks ids={event.analysis.evidenceIds} evidence={event.evidence} reportId={event.analysis.reportId} />
+      </dd></div>}
+      <div><dt>影响方向 / 周期</dt><dd>{{ positive: '偏正面', negative: '偏负面', uncertain: '待确认' }[event.direction]} · {event.horizon}</dd></div>
+      <div><dt>影响逻辑</dt><dd>{event.reasoning}</dd></div><div><dt>反面因素</dt><dd>{event.counterpoint}</dd></div>
+      <div><dt>预期差</dt><dd>{event.expectation}</dd></div><div><dt>后续验证</dt><dd>{event.nextCheck}</dd></div>
+      {event.thesisIds.length > 0 && <div><dt>相关主题</dt><dd>{event.thesisIds.map((id, index) => <Link className="text-link" key={id} to={`/thesis?id=${id}`}>主题 {index + 1} </Link>)}</dd></div>}
+    </dl>
+    <ul className="research-list">{event.evidence.map((item) => <EvidenceRow key={item.id} item={item} />)}</ul>
+  </details>;
+}
+
 export function EventList({ events, detailed = false, reportId, thesisActions = false }: {
   events: FinancialEvent[]; detailed?: boolean; reportId?: string; thesisActions?: boolean;
 }) {
@@ -338,21 +371,7 @@ export function EventList({ events, detailed = false, reportId, thesisActions = 
           {event.instruments.slice(0, 5).map((asset) => <Link className="text-link" key={asset} to={stockPath(asset)}>{labelSymbol(asset)}</Link>)}
           {event.topics.map((topic) => <span key={topic}>{topic}</span>)}
         </p>
-        {detailed && <details className="research-details">
-          <summary>影响逻辑与证据</summary>
-          <dl className="research-facts">
-            {event.analysis && <div><dt>最近分析</dt><dd>
-              <LocalTime value={event.analysis.analyzedAt} /> · {event.analysis.model} ·{' '}
-              <Link className="text-link" to={`/history/${encodeURIComponent(event.analysis.reportId)}`}>第 {event.analysis.revision} 版报告</Link>
-              <EvidenceLinks ids={event.analysis.evidenceIds} evidence={event.evidence} reportId={event.analysis.reportId} />
-            </dd></div>}
-            <div><dt>影响方向 / 周期</dt><dd>{{ positive: '偏正面', negative: '偏负面', uncertain: '待确认' }[event.direction]} · {event.horizon}</dd></div>
-            <div><dt>影响逻辑</dt><dd>{event.reasoning}</dd></div><div><dt>反面因素</dt><dd>{event.counterpoint}</dd></div>
-            <div><dt>预期差</dt><dd>{event.expectation}</dd></div><div><dt>后续验证</dt><dd>{event.nextCheck}</dd></div>
-            {event.thesisIds.length > 0 && <div><dt>相关主题</dt><dd>{event.thesisIds.map((id, index) => <Link className="text-link" key={id} to={`/thesis?id=${id}`}>主题 {index + 1} </Link>)}</dd></div>}
-          </dl>
-          <ul className="research-list">{event.evidence.map((item) => <EvidenceRow key={item.id} item={item} />)}</ul>
-        </details>}
+        {detailed && <EventDetails event={event} />}
         {!detailed && <EvidenceLinks ids={event.evidence.map((item) => item.id)} evidence={event.evidence} reportId={reportId} />}
         {thesisActions && <Link className="text-link research-event-action" to={eventDraftPath(event.id, reportId)}>加入主题</Link>}
       </li>
@@ -432,6 +451,15 @@ function ArchiveFields({ query, instruments, theses, monitors, eventFilters }: A
     start: new Date(now.getTime() - (days - 1) * 86_400_000).toISOString().slice(0, 10),
   }));
 
+  const advanced = <>
+    <label className="research-field"><span>投资主题</span><select name="thesis" defaultValue={query.get('thesis') ?? ''}>
+      <option value="">全部主题</option>{theses.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
+    </select></label>
+    <label className="research-field"><span>研究任务</span><select name="task" defaultValue={query.get('task') ?? ''}>
+      <option value="">全部任务</option>{monitors.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
+    </select></label>
+  </>;
+
   return <>
     {eventFilters && <div className="research-field research-event-search">
       <label htmlFor={`${id}-keyword`}>搜索事件</label>
@@ -467,12 +495,10 @@ function ArchiveFields({ query, instruments, theses, monitors, eventFilters }: A
         <label className="research-field"><span>标的</span><select name="instrument" defaultValue={query.get('instrument') ?? ''}>
           <option value="">全部标的</option><InstrumentOptions items={instruments} />
         </select></label>
-        <label className="research-field"><span>投资主题</span><select name="thesis" defaultValue={query.get('thesis') ?? ''}>
-          <option value="">全部主题</option>{theses.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
-        </select></label>
-        <label className="research-field"><span>研究任务</span><select name="task" defaultValue={query.get('task') ?? ''}>
-          <option value="">全部任务</option>{monitors.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
-        </select></label>
+        {eventFilters ? <details className="research-more-filters" open={!!(query.get('thesis') || query.get('task'))}>
+          <summary>投资主题与研究任务</summary>
+          <div>{advanced}</div>
+        </details> : advanced}
       </div>
     </div>
   </>;

@@ -48,18 +48,26 @@
 .workspace-templates .button-quiet svg:first-child { color: var(--accent); }
 .workspace-templates .button-quiet svg:last-of-type { color: var(--muted); }
 .workspace-templates .button-quiet > span { grid-column: 1 / -1; color: var(--muted); font: 400 .8125rem/1.5 var(--heading-font); }
-.workspace-date-syntax { display: grid; gap: 16px; font-size: .875rem; }
-.workspace-date-syntax > div + div { border-block-start: 1px solid var(--border); padding-block-start: 16px; }
-.workspace-date-syntax dt { margin-block-end: 6px; color: var(--muted); font-size: .8125rem; }
-.workspace-date-syntax dd { line-height: 1.9; }
-.workspace-date-syntax code {
-  padding: 3px 5px;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font: .8125rem/1.5 var(--mono-font);
-  white-space: nowrap;
+.workspace-date-picker { display: grid; gap: 16px; }
+.workspace-date-picker .segmented-control { display: grid; grid-template-columns: repeat(3, 1fr); }
+.workspace-date-picker .segmented-option { padding-inline: 5px; }
+.workspace-date-picker .research-note { margin: 0; min-height: 2.9em; }
+.workspace-date-fields { display: flex; flex-wrap: wrap; gap: 10px; }
+.workspace-date-fields > label { flex: 1 1 9.5rem; min-width: 0; }
+.workspace-date-fields :is(.ui-date-field, input) { width: 100%; }
+.workspace-date-preview {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  padding: 13px;
+  border-radius: var(--radius-control);
+  color: var(--secondary);
+  font-size: .8125rem;
+  background: var(--paper);
 }
+.workspace-date-preview strong { color: var(--accent-ink); font-weight: 540; font-variant-numeric: tabular-nums; }
+.workspace-date-picker .secondary-button { gap: 7px; }
 .workspace-favorite[aria-pressed='true'] { background: var(--warn-bg); border-color: transparent; color: var(--warn); }
 .workspace-filter .ui-search-field { flex: 1 1 20rem; }
 .workspace-plan { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 8px 24px; }

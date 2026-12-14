@@ -10,7 +10,7 @@ import ccxt
 from massive import RESTClient
 from urllib3.exceptions import HTTPError
 
-from .demo import DEMO_FETCHED_AT, DEMO_SOURCE
+from .demo import DEMO_FETCHED_AT, DEMO_SOURCE, sample_history
 from .market import HISTORY_SESSIONS, MarketData
 from .massive_client import MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, massive_client
 from .models import DailyBar, Instrument, SourceMeta
@@ -139,14 +139,12 @@ def _normalize(candles: Iterable[Candle], start: date, end: date) -> list[DailyB
 
 
 def _demo_snapshot(instrument: Instrument) -> MarketData:
-    scale = 60_000 if instrument.base == "BTC" else 3_000
+    scale, seed = (60_000, 151) if instrument.base == "BTC" else (3_000, 152)
     offset = 2 if instrument.quote == "USDT" else 1
-    bars = []
     end = DEMO_FETCHED_AT.date()
-    for index in range(HISTORY_SESSIONS):
-        day = end - timedelta(days=HISTORY_SESSIONS - index)
-        close = scale + index * offset + (index % 7) * 10
-        bars.append(DailyBar(sessionDate=day, open=close - 5, high=close + 10, low=close - 10, close=close, volume=700))
+    sessions = [end - timedelta(days=day) for day in range(HISTORY_SESSIONS, 0, -1)]
+    close = scale + (HISTORY_SESSIONS - 1) * offset + 60
+    bars = sample_history(sessions, seed, close, close - 10 - offset, crypto=True)
     return MarketData(
         bars=bars, news=[],
         market_meta=SourceMeta(source=DEMO_SOURCE, venue="Synthetic", fetchedAt=DEMO_FETCHED_AT,
@@ -175,8 +173,8 @@ class CryptoMarketProvider:
         self._lock = Lock()
 
     @classmethod
-    def from_env(cls, *, massive_key: str = "", alpha_key: str = "") -> Self:
-        order = vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
+    def from_env(cls, *, massive_key: str = "", alpha_key: str = "", order: tuple[str, ...] = ()) -> Self:
+        order = order or vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
         enabled = order or vendor_order("RICHMAN_CRYPTO_SOURCES", (*SOURCE_ORDER["USD"], *SOURCE_ORDER["USDT"]))
         sources = [_exchange_source(name) for name in enabled if name in ("coinbase", "binance", "okx")]
         if "yfinance" in enabled:

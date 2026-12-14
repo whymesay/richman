@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from .aihot import AIHotNews
 from .alpaca_stocks import AlpacaUsEquityProvider, _coverage
 from .market import (
-    HISTORY_SESSIONS, US_EQUITY_INSTRUMENTS, MarketData, MarketDataProvider, last_completed_equity_session, recent_news,
+    HISTORY_SESSIONS, EquityCatalog, MarketData, MarketDataProvider, last_completed_equity_session, recent_news,
 )
 from .massive_stocks import MassiveUsEquityProvider
 from .models import DailyBar, Instrument, News, SourceMeta
@@ -24,7 +24,6 @@ NEWS_VENDORS = ("yfinance", "alpha_vantage", "finnhub", "aihot", "massive")
 _UNAVAILABLE = SourceMeta(source="none", fetchedAt=None, through=None, status="unavailable")
 _RETRY = timedelta(minutes=1)
 _NEWS_TTL = timedelta(minutes=10)
-_EQUITIES = {item.id: item for item in US_EQUITY_INSTRUMENTS}
 
 
 type PriceLoader = Callable[[Instrument, date, date], Iterable[PriceRow]]
@@ -32,9 +31,10 @@ type NewsLoader = Callable[[Instrument, datetime], Iterable[News]]
 
 
 class _RemoteEquity:
-    def __init__(self, name: str, load: PriceLoader):
+    def __init__(self, name: str, load: PriceLoader, catalog: EquityCatalog):
         self._name = name
         self._load = load
+        self._catalog = catalog
         self._calendar = get_calendar("XNYS")
         self._history: dict[str, CachedFeed[DailyBar]] = {}
         self._retry_at: dict[str, datetime] = {}
@@ -62,7 +62,7 @@ class _RemoteEquity:
             if _coverage(bars) != (expected, HISTORY_SESSIONS) and now >= self._retry_at.get(instrument_id, now):
                 self._retry_at[instrument_id] = now + _RETRY
                 try:
-                    updated = self._load_bars(_EQUITIES[instrument_id], expected)
+                    updated = self._load_bars(self._catalog[instrument_id], expected)
                 except FEED_ERRORS:
                     updated = None
                 if updated is not None and _coverage(updated) >= _coverage(bars):
@@ -84,9 +84,10 @@ class _EquityVendors:
     def __init__(
         self, order: tuple[str, ...], reads: dict[str, Callable[[str], MarketData]],
         alpaca: AlpacaUsEquityProvider | None, default_news: MassiveUsEquityProvider | None,
-        finnhub: Finnhub | None,
+        finnhub: Finnhub | None, catalog: EquityCatalog,
     ):
         self._names = order
+        self._catalog = catalog
         self._reads = {name: reads[name] for name in order if name in reads}
         self._default_news = default_news
         self._calendar = get_calendar("XNYS")
@@ -94,7 +95,7 @@ class _EquityVendors:
         self.latest_quote = finnhub.latest_quote if finnhub else None
 
     def instruments(self) -> tuple[Instrument, ...]:
-        return US_EQUITY_INSTRUMENTS
+        return self._catalog.instruments()
 
     def snapshot_from(self, instrument_id: str, vendor: str) -> MarketData | None:
         load = self._reads.get(vendor)
@@ -179,17 +180,19 @@ class NewsVendors:
 
 def equity_and_news_from_env(
     *, alpaca_key_id: str = "", alpaca_secret_key: str = "", massive_key: str = "", alpha_key: str = "",
-    finnhub_key: str = "",
+    finnhub_key: str = "", equity_order: tuple[str, ...] = (), news_order: tuple[str, ...] = (),
+    catalog: EquityCatalog | None = None,
 ) -> tuple[MarketDataProvider | None, NewsVendors | None]:
-    equity_order = vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
-    news_order = vendor_order("RICHMAN_NEWS_VENDORS", NEWS_VENDORS)
+    catalog = catalog or EquityCatalog()
+    equity_order = equity_order or vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
+    news_order = news_order or vendor_order("RICHMAN_NEWS_VENDORS", NEWS_VENDORS)
     massive = (
-        MassiveUsEquityProvider.from_env(massive_key)
+        MassiveUsEquityProvider.from_env(massive_key, catalog=catalog)
         if not equity_order or not news_order or "massive" in (*equity_order, *news_order) else None
     )
     key_id, secret_key = alpaca_key_id.strip(), alpaca_secret_key.strip()
     alpaca = (
-        AlpacaUsEquityProvider(key_id, secret_key, massive if not equity_order else None)
+        AlpacaUsEquityProvider(key_id, secret_key, massive if not equity_order else None, catalog=catalog)
         if key_id and secret_key and (not equity_order or "alpaca" in equity_order) else None
     )
     alpha_key = alpha_key.strip()
@@ -204,13 +207,13 @@ def equity_and_news_from_env(
         if massive is not None and "massive" in equity_order:
             prices["massive"] = partial(massive.snapshot, include_news=False)
         if "yfinance" in equity_order:
-            prices["yfinance"] = _RemoteEquity("yfinance", yahoo_prices).snapshot
+            prices["yfinance"] = _RemoteEquity("yfinance", yahoo_prices, catalog).snapshot
         if alpha is not None and "alpha_vantage" in equity_order:
-            prices["alpha_vantage"] = _RemoteEquity("alpha_vantage", alpha.equity_prices).snapshot
+            prices["alpha_vantage"] = _RemoteEquity("alpha_vantage", alpha.equity_prices, catalog).snapshot
         if finnhub is not None and "finnhub" in equity_order:
-            prices["finnhub"] = _RemoteEquity("finnhub", finnhub.equity_prices).snapshot
+            prices["finnhub"] = _RemoteEquity("finnhub", finnhub.equity_prices, catalog).snapshot
         equity = _EquityVendors(equity_order, prices, alpaca, massive if not news_order else None,
-                               finnhub if "finnhub" in equity_order else None)
+                               finnhub if "finnhub" in equity_order else None, catalog)
 
     if not news_order:
         return equity, None

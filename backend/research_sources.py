@@ -1,5 +1,6 @@
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -129,7 +130,13 @@ _FRED_SERIES = {
     "CPILFENS": ("CPI Less Food and Energy, Not Seasonally Adjusted", "Index 1982-1984=100"),
 }
 _CALENDAR_SOURCE = "fred:release-dates"
-_PUBLIC_FRED_RELEASES = ((10, "Consumer Price Index"), (50, "Employment Situation"))
+_PUBLIC_FRED_RELEASES = (
+    (10, "Consumer Price Index"),
+    (50, "Employment Situation"),
+    (53, "Gross Domestic Product"),
+    (54, "Personal Income and Outlays"),
+    (180, "Unemployment Insurance Weekly Claims Report"),
+)
 _DEFAULT_CIKS = {"XNAS:AAPL": "320193", "XNAS:MU": "723125"}
 _SEC_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A", "8-K", "8-K/A"}
 _MU_CIK = "0000723125"
@@ -160,6 +167,7 @@ _MAX_FEED_ENTRIES = 100
 _MAX_SEC_FILINGS = 1000
 _REQUEST_TIMEOUT = 4.0
 _RESPONSE_DEADLINE = 8.0
+_ALFRED_TIMEOUT = 18.0
 _INSTRUMENT_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$"
 _CREDENTIAL_PARAMS = {"key", "api_key", "apikey", "token", "access_token", "auth", "password", "signature", "sig"}
 
@@ -290,11 +298,11 @@ def _client() -> httpx.Client:
 def _fetch[T](
     client: httpx.Client, url: str, parse: Callable[[bytes], T], *,
     params: dict[str, str] | None = None, headers: dict[str, str] | None = None,
-    max_bytes: int = _MAX_RESPONSE_BYTES,
+    max_bytes: int = _MAX_RESPONSE_BYTES, timeout: float = _REQUEST_TIMEOUT,
 ) -> T | None:
     try:
-        deadline = monotonic() + _RESPONSE_DEADLINE
-        with client.stream("GET", url, params=params, headers=headers) as response:
+        deadline = monotonic() + max(_RESPONSE_DEADLINE, timeout)
+        with client.stream("GET", url, params=params, headers=headers, timeout=timeout) as response:
             response.raise_for_status()
             if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                 return None
@@ -854,7 +862,7 @@ class ResearchSources:
         if not self._fred_key:
             return _fetch(client, _ALFRED_CSV, parse, params={
                 "id": series_id, "vintage_date": cutoff, "coed": cutoff,
-            })
+            }, timeout=_ALFRED_TIMEOUT)
         return _fetch(client, f"{_FRED_API}/series/observations", parse, params={
             "api_key": self._fred_key, "file_type": "json", "series_id": series_id,
             "realtime_start": cutoff, "realtime_end": cutoff, "observation_end": cutoff,
@@ -1036,9 +1044,19 @@ class ResearchSources:
             today = now.astimezone(_FRED_TIMEZONE).date()
             # Only completed FRED calendar days are safe for a day-granular vintage at an instant cutoff.
             as_of = today - timedelta(days=1)
-            for series_id in _DEFAULT_FRED_SERIES:
-                if points := self._get_macro(client, series_id, as_of, batch.statuses):
-                    batch.macro.append(_series(series_id, points))
+            if self.macro_vendors == ("fred",) and not self._fred_key:
+                # Public vintage exports can spend several seconds generating each CSV.
+                # Keep the fan-out small and merge in catalog order, not completion order.
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    results = pool.map(lambda key: self._get_fred(client, key, as_of), _DEFAULT_FRED_SERIES)
+                    for series_id, points in zip(_DEFAULT_FRED_SERIES, results, strict=True):
+                        batch.statuses.append(_status(f"fred:{series_id}", points))
+                        if points:
+                            batch.macro.append(_series(series_id, points))
+            else:
+                for series_id in _DEFAULT_FRED_SERIES:
+                    if points := self._get_macro(client, series_id, as_of, batch.statuses):
+                        batch.macro.append(_series(series_id, points))
             if self._fred_key:
                 self._collect_fred_calendar(client, batch, today)
             elif "fred" in self.macro_vendors:

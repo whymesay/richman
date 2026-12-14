@@ -126,6 +126,7 @@ test('source management reports persisted gaps and navigates directly to CPI rep
   const html = renderToStaticMarkup(createElement(StaticRouterProvider, { router, context, hydrate: false }));
   assert.match(html, /2026-12-09 <span class="market-time-clock">14:00 UTC/);
   assert.match(html, /2026-12-10 <span class="market-time-clock">14:00 UTC/);
+  assert.match(html, /当前服务未提供数据源顺序/);
   assert.match(html, /到期未核实 1 期/);
   assert.match(html, /upstream_unavailable/);
   assert.match(html, /scotiabank、smbc/);

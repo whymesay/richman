@@ -74,7 +74,11 @@
   .screener-table tbody th { min-inline-size: 8.25rem; max-inline-size: 8.25rem; }
 }
 
-.screener-instrument { display: flex; align-items: center; gap: 4px; }
+.screener-instrument { display: flex; align-items: center; gap: 7px; }
+.screener-instrument > .asset-icon { margin-inline-start: -4px; }
+@container (width < 48rem) {
+  .screener-instrument > .asset-icon { display: none; }
+}
 .screener-instrument label {
   display: grid;
   place-items: center;
@@ -82,7 +86,7 @@
   min-block-size: 40px;
   margin-inline-start: -5px;
 }
-.screener-instrument input { inline-size: 16px; block-size: 16px; margin: 0; }
+.screener-instrument input { inline-size: 16px; block-size: 16px; margin: 0; accent-color: var(--accent); }
 .screener-instrument :is(label:has(:enabled), input:enabled) { cursor: pointer; }
 .screener-instrument a { white-space: nowrap; }
 .screener-instrument > div { min-inline-size: 0; }

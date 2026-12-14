@@ -15,6 +15,7 @@ from .research_earnings_archive import EarningsCalendar
 from .research_metrics import PortfolioAnalysis, analyze_portfolio, trailing_completed_closes
 from .research_models import Claim, EvidenceItem, FinancialEvent, Nature, ResearchPeriod
 from .research_screener import ResearchScreener, build_screener
+from .research_sources import CalendarRelease
 
 
 router = APIRouter(prefix="/api/v1/research", tags=["Research boards"])
@@ -97,6 +98,7 @@ class DailyDigest(BaseModel):
     unavailable: list[str]
     positions: PortfolioAnalysis
     earnings: EarningsCalendar
+    upcomingMacro: list[CalendarRelease]
     pendingJudgments: list[Claim]
     risks: list[Claim]
     nextChecks: list[Claim]
@@ -115,7 +117,9 @@ def daily_digest(engine: Engine) -> DailyDigest:
     report = store.latest()
     snapshots = store.snapshots(report.id) if report else {}
     watched = engine._watched_assets()
-    holdings = store.positions()
+    with store.connect() as db:
+        ledger, prices = store.priced_ledger(db, BENCHMARK_ID)
+    holdings = ledger.positions
     portfolio_assets = {row.instrumentId for row in holdings}
     selected = set(watched) | portfolio_assets
     screen = build_screener(report, snapshots, engine.instruments, [*watched, *sorted(portfolio_assets)], now)
@@ -140,9 +144,11 @@ def daily_digest(engine: Engine) -> DailyDigest:
         ))
     moves.sort(key=lambda item: -abs(item.changePct))
     # The portfolio can contain positions added after this report. Match the portfolio view's fallback behavior.
-    prices = {key: snapshot for key in portfolio_assets | {BENCHMARK_ID} if (snapshot := store.snapshot(key))}
     positions = analyze_portfolio(holdings, prices, prices.get(BENCHMARK_ID), now=now)
     overnight = store.search_events(12, published_after=start, published_through=end)
+    upcoming = [item for item in (report.calendar if report else ())
+                if not item.instruments and (item.scheduledAt > now if item.scheduledAt else item.date >= today)]
+    upcoming.sort(key=lambda item: (item.date, item.scheduledAt is None, item.scheduledAt, item.title))
     return DailyDigest(
         marketDate=today, checkedAt=now, reportId=report.id if report else None,
         reportPeriod=report.period if report else None, statusLabel=report.statusLabel if report else None,
@@ -151,6 +157,7 @@ def daily_digest(engine: Engine) -> DailyDigest:
         overnightFrom=start, overnightThrough=end, moves=moves, unavailable=unavailable,
         events=overnight.items, hasMoreEvents=overnight.next is not None,
         positions=positions, earnings=engine.earnings.calendar(today, today),
+        upcomingMacro=upcoming[:3],
         pendingJudgments=report.reading.pendingJudgments if report else [],
         risks=report.reading.risks if report else [],
         nextChecks=report.reading.nextChecks if report else [], evidence=report.evidence if report else [],

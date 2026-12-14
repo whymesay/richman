@@ -1,4 +1,4 @@
-import type { SourceMeta } from '../stocks/contract';
+import type { DailyBar, SourceMeta } from '../stocks/contract';
 
 export type Period = 'premarket' | 'intraday' | 'close' | 'weekly';
 export type Trigger = 'interval' | 'premarket' | 'close' | 'weekly' | 'probability' | 'signal';
@@ -111,7 +111,9 @@ export interface Report {
   calendar: CalendarRelease[]; limitations: string[]; reading: Reading;
   dailyStatusLabel: string | null; freshnessCheckedAt: string | null;
 }
-export interface ResearchStatus { reportId: string | null; freshnessCheckedAt: string; markStatuses: Record<string, Mark['status']> }
+export interface ResearchStatus {
+  reportId: string | null; runningPeriod: Period | null; freshnessCheckedAt: string; markStatuses: Record<string, Mark['status']>;
+}
 export interface ReportSummary { id: string; period: Period; createdAt: string; headline: string; method: Method; taskId: string | null }
 
 export interface PolymarketTracking {
@@ -137,13 +139,30 @@ export interface Run {
 }
 export type CredentialProvider = 'alpaca' | 'massive' | 'alpha_vantage' | 'finnhub' | 'fred' | 'gdelt_cloud' | 'skewtape' | 'openai' | 'local_model';
 export interface CalendarSubscription { name: string; url: string; instruments: string[] }
+export interface FeedOrderEdit { vendors: string[] | null; previous: string[] | null }
 export interface Settings {
+  dataMode: 'demo' | 'live';
+  feedRoutes: Record<string, string[]>;
+  feedChoices: Record<string, string[]>;
+  feedOverrides: string[];
   automatic: boolean; localModel: string | null; modelConfigError: string | null; notify: boolean; configured: string[];
   credentials: CredentialProvider[];
   calendarSubscriptions: CalendarSubscription[];
   calendarSubscriptionsRevision: string;
   instruments: string[]; unknownInstruments: string[]; conditionId: string | null; statuses: SourceMeta[];
   cpiStudySources: CpiSourceStatus[]; cpiProviders: string[];
+}
+export interface MarketSession {
+  asOf: string; isOpen: boolean; opensAt: string; closesAt: string; nextOpen: string;
+}
+export type FxCurrency = 'CNY' | 'HKD' | 'EUR' | 'JPY' | 'GBP';
+export interface FxReference {
+  base: 'USD'; quote: FxCurrency; source: 'frankfurter' | 'alpha_vantage' | 'demo' | 'none';
+  status: 'fresh' | 'stale' | 'unavailable'; fetchedAt: string | null;
+  points: { day: string; rate: number }[];
+}
+export interface ArchivedChart {
+  reportId: string; snapshotId: string; instrumentId: string; source: string; bars: DailyBar[];
 }
 export interface MacroSeries { id: string; title: string; unit: string; url: string; observations: { date: string; value: number; vintageDate: string }[] }
 export interface MacroData { latestVintageDate: string; macro: MacroSeries[]; calendar: CalendarRelease[]; statuses: SourceMeta[] }
@@ -290,6 +309,10 @@ export interface CpiStudy extends Omit<CpiStudyRequest, 'rolling36'> {
   sources: CpiSourceStatus[];
 }
 export interface Position { instrumentId: string; quantity: number; entryPrice: number | null; sector: string; leverage: number; thesisId: string | null }
+export interface PositionImportRow {
+  before: Position | null; after: Position; currency: string; action: 'add' | 'update' | 'unchanged';
+}
+export interface PositionImportPreview { revision: number; rows: PositionImportRow[] }
 export interface PositionOperation {
   id: string; instrumentId: string; recordedAt: string;
   kind: 'create' | 'edit' | 'import' | 'remove' | 'buy' | 'sell';

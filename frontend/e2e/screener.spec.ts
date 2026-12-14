@@ -126,3 +126,17 @@ test('returns to the same citation in a horizontally scrolled mobile table', asy
   await expect.poll(() => viewport.evaluate((element) => element.scrollLeft)).toBe(before[1]);
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
 });
+
+test('keeps fast keyboard input and supports Chinese instrument names across reloads', async ({ page }) => {
+  await page.goto('/screener');
+  const search = page.getByRole('searchbox', { name: '搜索标的' });
+  const symbols = page.getByRole('rowheader').getByRole('link');
+  await search.pressSequentially('BTC/USD');
+  await expect(search).toHaveValue('BTC/USD');
+  await expect(symbols).toHaveText(['BTC/USD']);
+  await search.fill('美光');
+  await expect(symbols).toHaveText(['MU']);
+  await page.reload();
+  await expect(search).toHaveValue('美光');
+  await expect(symbols).toHaveText(['MU']);
+});

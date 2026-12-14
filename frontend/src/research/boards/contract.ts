@@ -1,5 +1,5 @@
 import type { AlertRule } from '../alerts/contract';
-import type { Claim, EarningsCalendar, Evidence, FinancialEvent, Period, Portfolio, Screener } from '../contract';
+import type { CalendarRelease, Claim, EarningsCalendar, Evidence, FinancialEvent, Period, Portfolio, Screener } from '../contract';
 
 export interface WatchBoard extends Screener {
   unknownInstruments: string[];
@@ -29,6 +29,7 @@ export interface DailyDigest {
   unavailable: string[];
   positions: Portfolio['analysis'];
   earnings: EarningsCalendar;
+  upcomingMacro: CalendarRelease[];
   pendingJudgments: Claim[];
   risks: Claim[];
   nextChecks: Claim[];

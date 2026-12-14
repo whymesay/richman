@@ -1,0 +1,4 @@
+.trend-line { display: block; overflow: visible; inline-size: 100%; block-size: 100%; }
+@media (forced-colors: active) {
+  .trend-line { color: CanvasText; }
+}

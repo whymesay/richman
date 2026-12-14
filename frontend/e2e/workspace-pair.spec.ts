@@ -39,3 +39,34 @@ test('keeps the quote currency distinct and ignores incomplete or duplicate sele
   await page.goto('/workspace?left=XNAS%3AQQQ');
   await expect(question).toHaveValue('');
 });
+
+test('inserts and updates a cutoff without losing the question or a fiscal period', async ({ page }) => {
+  await page.goto('/workspace');
+  const question = page.getByRole('textbox', { name: '研究问题' });
+  const add = page.getByRole('button', { name: '加入研究问题' });
+  const update = page.getByRole('button', { name: '更新问题日期' });
+  await question.fill('MU 的收入是多少？');
+  await page.getByLabel('信息截止日').fill('2025-12-31');
+  await add.click();
+  await expect(question).toHaveValue('截至 2025-12-31，MU 的收入是多少？');
+  await expect(question).toBeFocused();
+  await page.getByLabel('信息截止日').fill('2025-11-30');
+  await update.click();
+  await expect(question).toHaveValue('截至 2025-11-30，MU 的收入是多少？');
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.getByRole('button', { name: '会计期间' }).click();
+  await page.getByLabel('会计期初').fill('2025-01-01');
+  await page.getByLabel('会计期末').fill('2024-12-31');
+  await expect(add).toBeDisabled();
+  await expect(page.getByText('会计期初不能晚于期末。')).toBeVisible();
+  await page.getByLabel('会计期末').fill('2025-09-30');
+  await add.click();
+  await expect(question).toHaveValue('会计期间 2025-01-01 至 2025-09-30，截至 2025-11-30，MU 的收入是多少？');
+  await page.getByRole('button', { name: '会计期末' }).click();
+  await update.click();
+  await expect(question).toHaveValue('会计期末 2025-09-30，截至 2025-11-30，MU 的收入是多少？');
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await question.fill('长'.repeat(232));
+  await expect(add).toBeDisabled();
+  await expect(page.getByText(/请先缩短问题/)).toBeVisible();
+});

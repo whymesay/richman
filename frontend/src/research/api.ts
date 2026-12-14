@@ -3,8 +3,8 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { loadInstruments } from '../stocks/api';
 import type {
-  AnswerPage, Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, EarningsCalendar, EarningsSurpriseStudy,
-  Evidence, FinancialEvent, Lab, MacroData, Monitor, Period, Portfolio, PredictionRecord, Report, ReportClaimRef, ReportSummary,
+  AnswerPage, ArchivedChart, Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, EarningsCalendar, EarningsSurpriseStudy,
+  Evidence, FeedOrderEdit, FinancialEvent, FxCurrency, FxReference, Lab, MacroData, MarketSession, Monitor, Period, Portfolio, Position, PositionImportPreview, PredictionRecord, Report, ReportClaimRef, ReportSummary,
   ResearchStatus, Run, Screener, Settings, Thesis, WorkspaceResult,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
@@ -24,9 +24,9 @@ export async function readResearch<T>(path: string, options?: ResearchReadOption
   return (await fetchResearch(path, options)).json();
 }
 
-export async function writeResearch<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
+export async function writeResearch<T>(path: string, body?: unknown, method = 'POST', signal?: AbortSignal): Promise<T> {
   const response = await fetch(`${researchApi}${path}`, {
-    method, headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    method, signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
@@ -37,6 +37,18 @@ export async function writeResearch<T>(path: string, body?: unknown, method = 'P
 }
 
 export const loadSettings = ({ request }: LoaderFunctionArgs) => readResearch<Settings>('/settings', request);
+export const readMarketSession = (signal: AbortSignal) => readResearch<MarketSession>('/session', { signal, cache: 'no-store' });
+export const readFx = (quote: FxCurrency, signal: AbortSignal) =>
+  readResearch<FxReference>(`/fx?${new URLSearchParams({ quote })}`, { signal, cache: 'no-store' });
+export const readChart = (reportId: string, instrumentId: string, signal: AbortSignal) =>
+  readResearch<ArchivedChart>(`/chart/${encodeURIComponent(instrumentId)}?${new URLSearchParams({ reportId })}`, { signal });
+export const readPortfolio = (signal: AbortSignal) => readResearch<Portfolio>('/portfolio', { signal, cache: 'no-store' });
+export const previewPositionImport = (csv: string, signal: AbortSignal) =>
+  writeResearch<PositionImportPreview>('/portfolio/import/preview', { csv }, 'POST', signal);
+export const savePositionImport = (csv: string, revision: number) =>
+  writeResearch<Position[]>(`/portfolio/import?revision=${revision}`, { csv });
+export const saveFeedOrder = (feed: string, edit: FeedOrderEdit) =>
+  writeResearch<void>(`/settings/feeds/${encodeURIComponent(feed)}`, edit, 'PUT');
 export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
   const [settings, instruments] = await Promise.all([loadSettings(args), loadInstruments(args)]);
   return { settings, instruments };
@@ -195,8 +207,11 @@ export const readEarningsStudy = (query: URLSearchParams, signal: AbortSignal) =
 
 export async function loadOverview(args: LoaderFunctionArgs) {
   const period = new URL(args.request.url).searchParams.get('period') as Period | null;
-  const [report, settings] = await Promise.all([readOverview(period, args.request), loadSettings(args)]);
-  return { report, settings };
+  const [report, settings, status] = await Promise.all([
+    readOverview(period, args.request), loadSettings(args),
+    readResearchStatus(period, { signal: args.request.signal, cache: 'no-store' }).catch(() => null),
+  ]);
+  return { report, settings, runningPeriod: status?.runningPeriod ?? null };
 }
 
 export const loadEvents = (args: LoaderFunctionArgs) => loadArchive<FinancialEvent>('/events', args);
@@ -258,7 +273,7 @@ export async function loadPrediction({ params, request }: LoaderFunctionArgs) {
 
 export async function loadPortfolio(args: LoaderFunctionArgs) {
   const [portfolio, instruments, theses] = await Promise.all([
-    readResearch<Portfolio>('/portfolio', args.request), loadInstruments(args), readResearch<Thesis[]>('/theses', args.request),
+    readPortfolio(args.request.signal), loadInstruments(args), readResearch<Thesis[]>('/theses', args.request),
   ]);
   return { portfolio, instruments, theses };
 }

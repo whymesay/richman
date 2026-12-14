@@ -419,6 +419,10 @@ class CalendarSubscriptionsEdit(Input):
 
 
 class SourceSettings(BaseModel):
+    dataMode: Literal["demo", "live"]
+    feedRoutes: dict[str, list[str]] = Field(description="Ordered feed identifiers by market. Keys and secrets are never included.")
+    feedChoices: dict[str, list[str]] = Field(description="Available vendors for each locally editable feed.")
+    feedOverrides: list[str] = Field(description="Feeds with a saved local order.")
     automatic: bool
     localModel: str | None
     modelConfigError: str | None = None

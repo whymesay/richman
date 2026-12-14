@@ -43,3 +43,11 @@ export function describeMacroSource({ source, status }: SourceMeta) {
   const label = id === 'release-dates' ? '发布日历' : macroSeries[id] ?? id;
   return { name: `${name} · ${label}`, status: macroStatusLabel[status] };
 }
+
+export const releaseTitles: Record<string, string> = {
+  'Employment Situation': '美国就业报告',
+  'Consumer Price Index': '美国消费者价格指数（CPI）',
+  'Gross Domestic Product': '美国国内生产总值（GDP）',
+  'Personal Income and Outlays': '美国个人收入与支出',
+  'Unemployment Insurance Weekly Claims Report': '美国每周失业金申请报告',
+};

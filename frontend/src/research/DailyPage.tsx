@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { Link, useLoaderData } from 'react-router';
-import { Newspaper } from 'lucide-react';
-import { FixtureBadge, UtcTime } from '../shared/display';
+import { ArrowUpRight, CalendarDays, FileText } from 'lucide-react';
+import { AssetIcon } from '../shared/AssetIcon';
+import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
 import { StatePanel } from '../shared/states';
 import { stockPath } from '../stocks/contract';
@@ -9,20 +11,79 @@ import type { DailyDigest } from './boards/contract';
 import { RefreshReport } from './boards/RefreshReport';
 import type { CurrencyAnalysis } from './contract';
 import { calendarStatusLabels, providerLabels } from './earningsLabels';
+import { EventFeed } from './EventFeed';
+import { releaseTitles } from './macroSources';
 import { Movement } from './PriceTrend';
 import { reportPath } from './researchActions';
-import { Claims, DataTable, EventList, EvidenceLinks, Panel, formatNumber, labelSymbol, periodLabel, ratio, sourceLabel } from './ui';
-import './boards/styles.css';
+import { Claims, DataTable, EvidenceLinks, Panel, formatNumber, labelSymbol, periodLabel, ratio, sourceLabel } from './ui';
+import './boards/daily.css';
+
+type Move = DailyDigest['moves'][number];
+
+function MoveSummary({ moves, equity }: { moves: Move[]; equity?: boolean }) {
+  const fresh = moves.filter(row => !row.stale);
+  const best = fresh[0];
+  const up = fresh.filter(row => row.changePct > 0).length;
+  const down = fresh.filter(row => row.changePct < 0).length;
+  const flat = fresh.length - up - down;
+  return <div className="daily-summary-move">
+    <div className="daily-summary-title">
+      <h2>{equity ? '美股开盘缺口' : '加密货币日涨跌'}</h2>
+      {best && <time dateTime={best.sessionDate}>{best.sessionDate}{!equity && ' UTC'}</time>}
+    </div>
+    {best ? <>
+      <div className="daily-counts">
+        <span data-up><b>{up}</b> {equity ? '高开' : '上涨'}</span>
+        {flat > 0 && <span><b>{flat}</b> 持平</span>}
+        <span data-down><b>{down}</b> {equity ? '低开' : '下跌'}</span>
+      </div>
+      <div className="daily-band" aria-hidden="true">
+        {up > 0 && <i data-up style={{ flex: up }} />}{flat > 0 && <i style={{ flex: flat }} />}
+        {down > 0 && <i data-down style={{ flex: down }} />}
+      </div>
+      <div className="daily-extreme">
+        <span>变动最大</span>
+        <Link to={stockPath(best.instrumentId)}><AssetIcon symbol={best.symbol} size={20} />{best.symbol}</Link>
+        <Movement value={best.changePct} />
+      </div>
+    </> : <p className="research-muted">{moves.length ? '行情已过期，暂不统计。' : '还没有连续的日线记录。'}</p>}
+  </div>;
+}
+
+function DayOverview({ data }: { data: DailyDigest }) {
+  return <section aria-label="隔夜概览" className="daily-summary research-panel">
+    <MoveSummary equity moves={data.moves.filter(move => move.kind === 'opening_gap')} />
+    <MoveSummary moves={data.moves.filter(move => move.kind === 'utc_day')} />
+    <div className="daily-calendar">
+      <div className="daily-summary-title"><h2><CalendarDays size={16} aria-hidden="true" />宏观日历</h2>
+        <Link className="text-link" to="/macro">全部 <ArrowUpRight size={14} aria-hidden="true" /></Link>
+      </div>
+      {data.upcomingMacro.length > 0 ? <ul>{data.upcomingMacro.map(release => {
+        const href = safeSourceUrl(release.url);
+        const title = releaseTitles[release.title] ?? release.title;
+        return <li key={release.id}>
+          <time dateTime={release.date} title={release.date}>{release.date.slice(5).replace('-', '/')}</time>
+          {href ? <a href={href} target="_blank" rel="noreferrer" title={release.title}>{title}</a> : title}
+        </li>;
+      })}</ul> : <p className="research-muted">这份报告暂未收录后续发布日期。</p>}
+    </div>
+  </section>;
+}
 
 function Overnight({ data }: { data: DailyDigest }) {
+  const [all, setAll] = useState(false);
   const largestMove = Math.max(...data.moves.map(move => Math.abs(move.changePct)), 0);
-  return <Panel title="隔夜变化" action={<Link className="text-link" to="/watchlist">查看自选</Link>}>
-    <p className="research-note">按最近两根完整日线的变动幅度排序。美股比较前收与次日开盘，加密货币比较相邻 UTC 日收盘。盘中不估算当日缺口。</p>
-    {data.moves.length > 0 && <DataTable caption="最近归档的隔夜变化" stickyFirst numericColumns={[1, 2, 3]}
-      labels={['标的', '变动', '前收盘', '开盘或收盘', '行情来源', '当日收盘证据']}>
-      {data.moves.map(move => <tr key={move.instrumentId}>
-        <th scope="row"><Link className="text-link" to={stockPath(move.instrumentId)}>{move.symbol}</Link>
-          <small className="daily-label">{move.currency}</small></th>
+  const rows = all ? data.moves : data.moves.slice(0, 10);
+  return <div className="daily-table"><Panel title="隔夜变化" action={<Link className="text-link" to="/watchlist">查看自选 <ArrowUpRight size={14} aria-hidden="true" /></Link>}>
+    <p className="daily-explainer">按变动幅度排序。美股对比前收与次日开盘，加密货币对比相邻 UTC 日收盘。</p>
+    {rows.length > 0 && <DataTable caption="最近归档的隔夜变化" numericColumns={[1, 2, 3]}
+      labels={['标的', '变动', '前收盘', '开盘或收盘', '证据']}>
+      {rows.map(move => <tr key={move.instrumentId}>
+        <th scope="row"><div className="daily-instrument">
+          <AssetIcon symbol={move.symbol} size={29} />
+          <div><Link to={stockPath(move.instrumentId)}>{move.symbol}</Link>
+            <small className="daily-label">{move.source === 'demo' ? '本地样例' : sourceLabel[move.source] ?? move.source}</small></div>
+        </div></th>
         <td className="table-number">
           <span className="daily-move">
             {largestMove > 0 && <span className="daily-move-track" aria-hidden="true">
@@ -30,28 +91,33 @@ function Overnight({ data }: { data: DailyDigest }) {
             </span>}
             <Movement value={move.changePct} />
           </span>
-          <small className="daily-label">{move.kind === 'opening_gap' ? '开盘缺口' : 'UTC 日涨跌'}</small></td>
-        <td className="table-number">{formatNumber(move.previousClose)}<small className="daily-label">{move.previousDate}</small></td>
-        <td className="table-number">{formatNumber(move.price)}
-          <small className="daily-label">{move.sessionDate} {move.kind === 'opening_gap' ? '开盘' : '收盘'}</small></td>
-        <td>{move.source === 'demo' ? <FixtureBadge /> : sourceLabel[move.source] ?? move.source}
-          {move.stale && <span className="research-tag" data-tone="warn">已过期</span>}</td>
+          <small className="daily-label">{move.stale ? '已过期 · ' : ''}{move.kind === 'opening_gap' ? '开盘缺口' : 'UTC 日涨跌'}</small></td>
+        <td className="table-number"><span className="daily-only-phone">前收盘 </span>{formatNumber(move.previousClose)}
+          <small className="daily-label">{move.previousDate}</small></td>
+        <td className="table-number"><span className="daily-only-phone">{move.kind === 'opening_gap' ? '开盘' : '收盘'} </span>{formatNumber(move.price)}
+          <small className="daily-label">{move.sessionDate} · {move.currency}</small></td>
         <td>{move.evidenceId ? <EvidenceLinks ids={[move.evidenceId]} evidence={data.evidence}
-          reportId={data.reportId ?? undefined} /> : '—'}</td>
+          reportId={data.reportId ?? undefined} iconOnly /> : '—'}</td>
       </tr>)}
     </DataTable>}
+    {data.moves.length > 10 && <button type="button" className="button-quiet daily-expand" aria-expanded={all}
+      onClick={() => setAll(!all)}>{all ? '只看前 10 项' : `查看全部 ${data.moves.length} 项`}</button>}
     {data.unavailable.length > 0 && <p className="research-meta">
       缺少连续完整行情的标的 · {data.unavailable.map(labelSymbol).join('、')}</p>}
-    <section className="research-subsection">
-      <h3>隔夜事件</h3>
-      <div className="research-meta"><UtcTime value={data.overnightFrom} /> 至 <UtcTime value={data.overnightThrough} />
-        <Link className="text-link" to={`/intelligence?${new URLSearchParams({
-          start: data.overnightFrom.slice(0, 10), end: data.overnightThrough.slice(0, 10),
-        })}`}>{data.hasMoreEvents ? '已列最新 12 条，查看相关日期全部事件' : '查看相关日期情报'}</Link>
-      </div>
-      {data.events.length ? <EventList events={data.events} detailed /> : <p className="research-muted">此时段暂无已归档事件。</p>}
-    </section>
-  </Panel>;
+  </Panel></div>;
+}
+
+function OvernightEvents({ data }: { data: DailyDigest }) {
+  const range = new URLSearchParams({ start: data.overnightFrom.slice(0, 10), end: data.overnightThrough.slice(0, 10) });
+  const stamp = (value: string) => value.slice(5, 16).replace('T', ' ').replace('-', '/');
+  return <div className="daily-events"><Panel title="隔夜事件" action={<Link className="text-link" to={`/intelligence?${range}`}>
+    查看情报 <ArrowUpRight size={14} aria-hidden="true" /></Link>}>
+    <p className="daily-explainer">{stamp(data.overnightFrom)} – {stamp(data.overnightThrough)} UTC</p>
+    {data.events.length ? <>
+      <EventFeed events={data.events} key={data.reportId} compact />
+      {data.hasMoreEvents && <p className="daily-explainer">仅列最近 12 条，更多内容请查看情报中心。</p>}
+    </> : <p className="research-muted">此时段暂无已归档事件。</p>}
+  </Panel></div>;
 }
 
 function CurrencyRisk({ currency, analysis, demo }: { currency: string; analysis: CurrencyAnalysis; demo: boolean }) {
@@ -110,24 +176,27 @@ export function DailyPage() {
   const data = useLoaderData<typeof loadDaily>();
   const reportId = data.reportId ?? undefined;
   return <>
-    <PageHeading title="每日研究摘要" description={`美东日期 ${data.marketDate} · 汇总关注标的、当前持仓与最近的研究判断。`}>
+    <PageHeading title="每日研究摘要" description={`美东 ${data.marketDate} · 关注标的与持仓的最近完整日线${data.reportDemo ? ' · 本地样例' : ''}`}>
+      {reportId && <Link className="secondary-button" to={reportPath(reportId)}>
+        <FileText size={15} aria-hidden="true" />{data.reportPeriod && periodLabel[data.reportPeriod]}原报告
+      </Link>}
       <RefreshReport initial={!reportId} />
     </PageHeading>
     <div className="research-stack daily-stack">
-      {reportId ? <div className="research-row-title daily-intro">
-        <Newspaper size={21} aria-hidden="true" />
-        <h2>{data.headline}</h2>
-        <div className="research-meta">{data.reportDemo && <FixtureBadge />}
-          <Link className="text-link" to={reportPath(reportId)}>{data.reportPeriod && periodLabel[data.reportPeriod]}原报告 <UtcTime value={data.reportCreatedAt} /></Link>
-        </div>
-      </div> : <StatePanel layout="compact" title="尚未生成研究报告" description="生成盘中研究后，这里会显示归档行情和待验证判断。" />}
-      <Overnight data={data} />
+      {reportId ? <DayOverview data={data} /> : <StatePanel layout="compact" title="尚未生成研究报告" description="生成盘中研究后，这里会显示归档行情和待验证判断。" />}
+      <div className="research-grid daily-lead">
+        <Overnight data={data} />
+        <OvernightEvents data={data} />
+      </div>
       <div className="research-grid">
         <PortfolioRisk risk={data.positions} />
         <TodaysEarnings earnings={data.earnings} date={data.marketDate} />
       </div>
       <div className="research-grid">
         <Panel title="待验证判断" action={data.statusLabel && <span className="research-tag">{data.statusLabel}</span>}>
+          {data.headline && <div className="daily-report-title">{data.reportDemo && <FixtureBadge />}
+            <strong>{data.headline}</strong> <UtcTime value={data.reportCreatedAt} />
+          </div>}
           {data.pendingJudgments.length > 0 && <Claims items={data.pendingJudgments} evidence={data.evidence} reportId={reportId} />}
           {data.risks.length > 0 && <section className={data.pendingJudgments.length ? 'research-subsection' : undefined}>
             <h3 className="research-muted">原报告提示的风险</h3>

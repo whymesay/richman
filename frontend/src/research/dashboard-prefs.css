@@ -1,0 +1,114 @@
+.dash-config.secondary-button {
+  width: var(--control-height);
+  padding-inline: 0;
+  background: var(--surface);
+  color: var(--secondary);
+}
+.dash-preferences .ui-dialog-body > p { font-size: .85rem; color: var(--muted); margin: 0 0 14px; }
+.preference-list { display: grid; gap: 7px; }
+.preference-row {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  background: var(--surface-elevated);
+}
+.preference-row[data-picked='true'] { border-color: var(--accent-border); background: var(--accent-soft); }
+.preference-row[data-missing='true'] { border-style: dashed; }
+.preference-row:has(.preference-pick:hover:enabled) { border-color: var(--accent); }
+.preference-pick {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  padding: 9px 11px;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-control);
+  color: inherit;
+  text-align: start;
+  font-size: .875rem;
+  min-height: 48px;
+}
+.preference-pick:disabled { opacity: .62; }
+@media (forced-colors: active) {
+  .preference-row[data-picked='true'] { border-color: Highlight; }
+}
+.preference-description { min-width: 0; overflow-wrap: anywhere; }
+.preference-description small { margin-inline-start: 10px; color: var(--muted); font-size: .8rem; }
+.preference-number {
+  margin-inline-start: auto;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 21px;
+  height: 21px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 630;
+}
+.preference-pick[aria-pressed='true'] .preference-number {
+  background: var(--accent);
+  color: var(--accent-contrast, #151311);
+}
+.preference-move { display: flex; align-items: center; margin-inline-end: 6px; }
+.preference-move::before { content: ''; height: 16px; width: 1px; background: var(--accent-border); margin-inline-end: 5px; }
+.preference-move .icon-control { width: 34px; height: 36px; color: var(--secondary); }
+.preference-move .icon-control:hover { color: var(--ink); background: var(--surface-elevated); }
+.preference-move button[aria-disabled='true'] { opacity: .32; cursor: default; background: none; }
+@media (max-width: 500px) {
+  .preference-move .icon-control { width: 40px; height: 42px; }
+  .preference-pick { gap: 8px; padding-inline: 9px; }
+  .preference-description small { display: block; margin-inline-start: 0; }
+}
+@media (max-width: 360px) {
+  .preference-move { margin-inline-end: 1px; }
+  .preference-move .icon-control { width: 35px; }
+  .preference-pick { gap: 6px; padding-inline: 7px; }
+}
+.dash-preferences .ui-dialog-actions { justify-content: space-between; }
+.dash-preferences h3 { font-size: .9rem; font-weight: 600; margin-bottom: 6px; }
+.dash-preferences .preference-priority { margin-block-end: 20px; }
+.preference-priority .segmented-control { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.preference-priority .segmented-option { padding-inline: 4px; min-height: 36px; }
+.preference-companion { display: flex; justify-content: space-between; align-items: center; margin-block-end: 18px; }
+.preference-companion h3 { margin: 0; }
+.preference-companion .segmented-option { padding-inline: 12px; }
+@media (max-width: 400px) {
+  .dash-preferences .ui-dialog-actions { gap: 5px; }
+  .dash-preferences .ui-dialog-actions button { padding-inline: 9px; }
+}
+
+.preference-quotes { display: flex; gap: 16px; align-items: center; margin-block: 12px 20px; cursor: pointer; }
+.preference-quotes strong { font-size: .9rem; font-weight: 600; }
+.preference-quotes small { margin-top: 4px; display: block; color: var(--muted); font-size: .8rem; line-height: 1.55; }
+.preference-quotes input {
+  appearance: none;
+  flex: none;
+  border: 1px solid var(--control-border);
+  width: 36px;
+  height: 22px;
+  margin: 0;
+  background: var(--surface-soft);
+  border-radius: 22px;
+  cursor: pointer;
+}
+.preference-quotes input::before {
+  content: '';
+  display: block;
+  background: var(--muted);
+  margin: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  transition: transform var(--motion);
+}
+.preference-quotes input:checked { background: var(--accent); border-color: var(--accent); }
+.preference-quotes input:checked::before { transform: translateX(14px); background: var(--accent-contrast, #151311); }
+@media (forced-colors: active) {
+  .preference-quotes input { appearance: auto; }
+  .preference-quotes input::before { content: none; }
+}

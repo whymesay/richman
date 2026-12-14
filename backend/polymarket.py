@@ -5,15 +5,16 @@ from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from math import isfinite
 from os import environ
 from time import monotonic
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, WebSocket
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, WebSocket
 from polymarket import AsyncPublicClient, PolymarketError, Resolution
 from polymarket.models.clob.market_events import (
     MarketBestBidAskEvent, MarketBookEvent, MarketLastTradePriceEvent, MarketPriceChangeEvent, MarketResolvedEvent,
@@ -26,7 +27,10 @@ from .credentials import ApiCredential
 from .live import FeedInactive, FeedUnavailable, relay_live
 from .models import ApiError, UtcDatetime
 from .polymarket_alerts import watch_opportunities
-from .polymarket_source import Book, DemoPolymarket, PredictionSource, PublicPolymarket, SkewtapePolymarket, UpstreamUnavailable
+from .polymarket_source import (
+    HISTORY_BUCKETS, Book, DemoPolymarket, HistoryInterval, MarketTopic, PredictionSource, PublicPolymarket,
+    SkewtapePolymarket, UpstreamUnavailable,
+)
 from .vendor_config import vendor_order
 
 
@@ -52,6 +56,31 @@ class PredictionMarket(BaseModel):
     marketEndUtc: UtcDatetime | None
     tradingStatus: TradingStatus
     outcomeLabels: tuple[str, str]
+
+
+class MarketPreview(BaseModel):
+    """Directory data only. Never used for settlement, depth, research signals, or alerts."""
+    updatedAt: UtcDatetime
+    outcomePrices: tuple[Fraction, Fraction] | None
+    volume24h: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None
+
+
+class ListedMarket(PredictionMarket):
+    preview: MarketPreview | None
+
+
+class HistoryPrice(BaseModel):
+    observedAt: UtcDatetime
+    price: Fraction
+    resolutionSeconds: int = Field(ge=0)
+
+
+class MarketHistory(BaseModel):
+    conditionId: str
+    assetId: str
+    label: str
+    interval: HistoryInterval
+    points: list[HistoryPrice]
 
 
 class OutcomeQuote(BaseModel):
@@ -192,6 +221,43 @@ def market_summary(row: dict[str, Any], source: Literal["demo", "polymarket"]) -
     )
 
 
+def _catalog_prices(raw: object) -> tuple[float, float] | None:
+    try:
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        if not isinstance(raw, list) or len(raw) != 2 or any(type(item) not in (str, float, int) for item in raw):
+            return None
+        first, second = (Decimal(str(item)) for item in raw)
+        if not all(value.is_finite() and 0 <= value <= 1 for value in (first, second)):
+            return None
+        if abs(first + second - 1) > Decimal("0.0001"):
+            return None
+        return float(first), float(second)
+    except (ValueError, InvalidOperation):
+        return None
+
+
+def _preview(row: dict[str, Any], market: PredictionMarket, now: datetime) -> MarketPreview | None:
+    if market.tradingStatus != "open" or not isinstance(row.get("updatedAt"), str):
+        return None
+    try:
+        stamp = UTC_DATETIME.validate_python(row["updatedAt"])
+    except ValidationError:
+        return None
+    if market.source != "demo" and (
+        not now - timedelta(days=1) <= stamp <= now + timedelta(minutes=5)
+        or (market.marketEndUtc is not None and market.marketEndUtc <= now)
+    ):
+        return None
+    volume = row.get("volume24hr")
+    if type(volume) not in (int, float) or not 0 <= volume <= 1e20 or not isfinite(volume):
+        volume = None
+    prices = _catalog_prices(row.get("outcomePrices"))
+    if prices is None and volume is None:
+        return None
+    return MarketPreview(updatedAt=stamp, outcomePrices=prices, volume24h=volume)
+
+
 def valid_price(value: Decimal | None) -> bool:
     return value is not None and value.is_finite() and 0 <= value <= 1
 
@@ -290,19 +356,63 @@ class _PredictionVendor:
         self.now = now
         self.markets = TtlCache[str | None, list[dict[str, Any]]](60, elapsed)
         self.resolutions = TtlCache[str, Resolution | dict[str, Any] | None](60, elapsed)
+        self.history_cache = TtlCache[tuple[str, str, HistoryInterval], list[HistoryPrice]](120, elapsed)
         if isinstance(source, SkewtapePolymarket):
             self.fills = TtlCache[tuple[str, datetime, tuple[str, str]], dict[str, tuple[datetime, Decimal]]](30, elapsed)
         else:
             self.notes = TtlCache[str, list[str]](60, elapsed)
             self.quotes = TtlCache[tuple[str, str, str], OutcomeQuote](30, elapsed)
 
-    async def list(self) -> list[PredictionMarket]:
-        rows = await self.markets.read(None, self.source.markets)
+    async def list(self, topic: MarketTopic | None = None) -> list[ListedMarket]:
+        if topic is not None:
+            official = self.source
+            if not isinstance(official, PublicPolymarket):
+                return []
+            rows = await self.markets.read(f"topic:{topic}", lambda: official.by_topic(topic))
+        else:
+            rows = await self.markets.read(None, self.source.markets)
         markets = {}
+        now = self.now()
         for row in rows:
             if market := market_summary(row, self.source.name):
-                markets.setdefault(market.conditionId, market)
+                markets.setdefault(market.conditionId, ListedMarket(
+                    **market.model_dump(), preview=_preview(row, market, now),
+                ))
         return list(markets.values())[:30]
+
+    async def history(self, condition_id: str, outcome: int, interval: HistoryInterval) -> MarketHistory | None:
+        source = self.source
+        if not isinstance(source, PublicPolymarket):
+            return None
+        market = await self.detail(condition_id, metadata_only=True)
+        if market is None:
+            return None
+        selected = market.outcomes[outcome]
+        asset_id = selected.assetId
+        if not asset_id:
+            return None
+
+        async def load() -> list[HistoryPrice]:
+            series = await source.price_history(asset_id, interval)
+            now = self.now()
+            # The first sample can be the start of the bucket containing the window boundary.
+            start = now - timedelta(days={"1d": 1, "1w": 7, "1m": 31}[interval], seconds=HISTORY_BUCKETS[interval])
+            points = {}
+            for stamp, price, resolution in series:
+                if not valid_price(price) or stamp > now or resolution not in (0, HISTORY_BUCKETS[interval]):
+                    raise UpstreamUnavailable
+                if stamp < start:
+                    continue
+                point = HistoryPrice(observedAt=stamp, price=float(price), resolutionSeconds=resolution)
+                if stamp in points and points[stamp] != point:
+                    raise UpstreamUnavailable
+                points[stamp] = point
+            if series and not points:
+                raise UpstreamUnavailable
+            return [points[stamp] for stamp in sorted(points)]
+
+        points = await self.history_cache.read((condition_id, asset_id, interval), load)
+        return MarketHistory(conditionId=condition_id, assetId=asset_id, label=selected.label, interval=interval, points=points)
 
     async def _quote(self, source: PredictionSource, condition_id: str, asset_id: str, label: str) -> OutcomeQuote:
         async def load() -> OutcomeQuote:
@@ -480,7 +590,7 @@ class _SkewtapeVendor:
             raise UpstreamUnavailable
         return self._vendor
 
-    async def list(self) -> list[PredictionMarket]:
+    async def list(self) -> list[ListedMarket]:
         return await self._current().list()
 
     async def detail(self, condition_id: str) -> PredictionDetail | None:
@@ -498,7 +608,13 @@ class PredictionMarkets:
             for item in (source, *fallbacks)
         )
 
-    async def list(self) -> list[PredictionMarket]:
+    async def list(self, topic: MarketTopic | None = None) -> list[ListedMarket]:
+        if topic is not None:
+            # Only Gamma supports these categories. Never present an unrelated fallback as a filtered list.
+            for vendor in self.vendors:
+                if isinstance(vendor, _PredictionVendor) and isinstance(vendor.source, PublicPolymarket):
+                    return await vendor.list(topic)
+            return []
         reachable = False
         for vendor in self.vendors:
             try:
@@ -511,6 +627,12 @@ class PredictionMarkets:
         if not reachable:
             raise UpstreamUnavailable
         return []
+
+    async def history(self, condition_id: str, outcome: int, interval: HistoryInterval) -> MarketHistory | None:
+        for vendor in self.vendors:
+            if isinstance(vendor, _PredictionVendor) and isinstance(vendor.source, PublicPolymarket):
+                return await vendor.history(condition_id.lower(), outcome, interval)
+        return None
 
     async def probability_detail(self, condition_id: str, outcome: str) -> PredictionDetail | None:
         # 研究监控只使用带盘口时间和深度的指定结果报价。
@@ -682,11 +804,29 @@ UNAVAILABLE = {"model": ApiError, "description": "Official market metadata unava
 
 
 @router.get("/prediction-markets", responses={503: UNAVAILABLE}, summary="List binary prediction markets")
-async def list_prediction_markets(service: Service) -> list[PredictionMarket]:
+async def list_prediction_markets(service: Service, topic: MarketTopic | None = None) -> list[ListedMarket]:
     try:
-        return await service.list()
+        return await service.list(topic)
     except UpstreamUnavailable as error:
         raise HTTPException(503, "prediction_markets_unavailable") from error
+
+
+@router.get(
+    "/prediction-markets/{conditionId}/history", summary="Read historical prices for one binary outcome",
+    responses={404: {"model": ApiError, "description": "No official market or outcome token."},
+               503: {"model": ApiError, "description": "Price history unavailable."}},
+)
+async def prediction_history(
+    conditionId: Annotated[str, Path(pattern=CONDITION_ID)], service: Service,
+    outcome: Annotated[int, Query(ge=0, le=1)] = 0, interval: HistoryInterval = "1w",
+) -> MarketHistory:
+    try:
+        result = await service.history(conditionId, outcome, interval)
+    except UpstreamUnavailable as error:
+        raise HTTPException(503, "prediction_history_unavailable") from error
+    if result is None:
+        raise HTTPException(404, "prediction_history_not_found")
+    return result
 
 
 @router.get(

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLoaderData, useNavigation, useSearchParams } from 'react-router';
-import { DateInput } from '../shared/date-field';
+import { DateInput, lastCompleteEasternDate } from '../shared/date-field';
 import { FixtureBadge, safeSourceUrl, UtcTime } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
@@ -15,7 +15,6 @@ import type { EarningsCalendar, EarningsCalendarRow, EarningsSurpriseStudy } fro
 import { DataTable, Feedback, InstrumentOptions, Panel, formatNumber, labelSymbol, ratio, signed, sourceLabel, useResearchAction } from './ui';
 
 const epsFormat = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 12 });
-const newYorkDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 const partitionLabels = { training: '较早样本', holdout: '样本外' };
 const demoStudy = new URLSearchParams({
   instrument: 'XNAS:AAPL', start: '2026-01-01', end: '2026-11-30',
@@ -218,7 +217,7 @@ function StudyForm({ instruments, instrument, submitted }: {
     kind: submitted.has('instrument') && submitted.has('splitDate') ? 'loading' : 'idle',
   }));
   const busy = state.kind === 'loading';
-  const yesterday = new Date(Date.parse(`${newYorkDate.format(new Date())}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const yesterday = lastCompleteEasternDate();
 
   useEffect(() => {
     if (!busy) return;

@@ -9,7 +9,7 @@ from urllib3.exceptions import HTTPError, InvalidHeader
 from urllib3.util import Retry
 
 from .market import (
-    HISTORY_SESSIONS, NEW_YORK, US_EQUITY_INSTRUMENTS, IntradayPrice, MarketData,
+    HISTORY_SESSIONS, NEW_YORK, EquityCatalog, IntradayPrice, MarketData,
     delayed_equity_window, last_completed_equity_session,
 )
 from .massive_stocks import MassiveUsEquityProvider
@@ -28,13 +28,14 @@ def _coverage(bars: Sequence[DailyBar]) -> tuple[date, int]:
 class AlpacaUsEquityProvider:
     def __init__(
         self, key: str, secret: str, fallback: MassiveUsEquityProvider | None = None, *,
+        catalog: EquityCatalog | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
         self._http = PoolManager(timeout=Timeout(connect=3, read=5))
         self._calendar = get_calendar("XNYS")
         self._clock = clock
-        self._instruments = {instrument.id: instrument for instrument in US_EQUITY_INSTRUMENTS}
+        self._instruments = catalog or EquityCatalog()
         self._fallback = fallback
         self._history: dict[str, CachedFeed[DailyBar]] = {}
         self._retry_after: dict[str, float] = {}
@@ -42,7 +43,7 @@ class AlpacaUsEquityProvider:
         self._lock = Lock()
 
     def instruments(self) -> tuple[Instrument, ...]:
-        return US_EQUITY_INSTRUMENTS
+        return self._instruments.instruments()
 
     def _pause_for_limit(self, response: HTTPResponse) -> None:
         try:

@@ -1,3 +1,4 @@
+import { AssetIcon, instrumentNames } from '../shared/AssetIcon';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { Check, ChevronDown, CornerDownLeft, X } from 'lucide-react';
@@ -5,11 +6,15 @@ import { SearchField, SearchIcon } from '../shared/search-field';
 import { Notice } from '../shared/surfaces';
 import type { Instrument } from './contract';
 import { instrumentMatch } from './instrumentSearch';
+import { DirectoryLookup } from './DirectoryLookup';
+import './instrument-picker.css';
 
-export function InstrumentPicker({ instruments, selected, onSelect }: {
+export function InstrumentPicker({ instruments, selected, onSelect, discovery, forPosition }: {
   instruments: Instrument[];
-  selected: Instrument | undefined;
-  onSelect: (id: string) => void;
+  selected?: Instrument;
+  onSelect: (item: Instrument) => void;
+  discovery: boolean;
+  forPosition?: boolean;
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -51,13 +56,20 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
 
   function select(instrument: Instrument) {
     closePicker();
-    if (instrument.id !== selected?.id) onSelect(instrument.id);
+    if (instrument.id !== selected?.id) onSelect(instrument);
   }
 
   function handleSearchKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (!options.length) return;
+      if (!options.length) {
+        const first = results.current?.querySelector<HTMLButtonElement>('button:enabled');
+        if (first) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       event.preventDefault();
       const next = event.key === 'ArrowDown'
         ? Math.min(activeIndex + 1, options.length - 1)
@@ -77,7 +89,7 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
     <>
       <button ref={trigger} className="secondary-button stock-picker-trigger" type="button" aria-haspopup="dialog" aria-controls={id} onClick={openPicker}>
         <SearchIcon />
-        <span className="stock-picker-label">选择标的</span>
+        <span className="stock-picker-label">{forPosition ? '查找标的' : '选择标的'}</span>
         {selected && <strong>{selected.symbol}</strong>}
         <ChevronDown size={15} aria-hidden="true" />
       </button>
@@ -104,29 +116,34 @@ export function InstrumentPicker({ instruments, selected, onSelect }: {
               autoCapitalize="off" spellCheck={false} value={query} clearLabel="清空搜索"
               onValueChange={updateQuery} onKeyDown={handleSearchKey} />
           </div>
-          {options.length === 0 && <Notice>没有匹配的标的。试试行情代码或公司名称。</Notice>}
-          <div ref={results} id={`${id}-results`} className="stock-picker-results" role="listbox" aria-label="标的搜索结果"
-            tabIndex={-1} hidden={!options.length}>
-            {groups.filter(({ items }) => items.length > 0).map(({ label, items }, index) => (
-              <div key={label} role="group" aria-labelledby={`${id}-group-${index}`}>
-                <div id={`${id}-group-${index}`} className="stock-picker-group">{label}</div>
-                {items.map((instrument) => (
-                  <div key={instrument.id} id={`${id}-option-${instrument.id}`} className="stock-picker-option" role="option"
-                    aria-selected={instrument.id === active?.id} onClick={() => select(instrument)}>
-                    <span className="stock-picker-identity">
-                      <strong>{instrument.symbol}</strong>
-                      {instrument.name !== instrument.symbol && <span className="stock-picker-name">{instrument.name}</span>}
-                    </span>
-                    {instrument.id === selected?.id && <span className="stock-picker-current"><Check size={15} aria-hidden="true" />当前标的</span>}
-                    <CornerDownLeft className="stock-picker-enter" size={15} aria-hidden="true" />
-                  </div>
-                ))}
-              </div>
-            ))}
+          <div ref={results} className="stock-picker-results">
+            <div id={`${id}-results`} role="listbox" aria-label="标的搜索结果" tabIndex={-1} hidden={!options.length}>
+              {groups.filter(({ items }) => items.length > 0).map(({ label, items }, index) => (
+                <div key={label} role="group" aria-labelledby={`${id}-group-${index}`}>
+                  <div id={`${id}-group-${index}`} className="stock-picker-group">{label}</div>
+                  {items.map((instrument) => (
+                    <div key={instrument.id} id={`${id}-option-${instrument.id}`} className="stock-picker-option" role="option"
+                      aria-selected={instrument.id === active?.id} onClick={() => select(instrument)}>
+                      <AssetIcon symbol={instrument.symbol} size={26} />
+                      <span className="stock-picker-identity">
+                        <strong>{instrument.symbol}</strong>
+                        <span className="stock-picker-name">{[instrument.name !== instrument.symbol && instrument.name,
+                          instrumentNames[instrument.symbol] !== instrument.name && instrumentNames[instrument.symbol]].filter(Boolean).join(' · ')}</span>
+                      </span>
+                      {instrument.id === selected?.id && <span className="stock-picker-current"><Check size={15} aria-hidden="true" />当前标的</span>}
+                      <CornerDownLeft className="stock-picker-enter" size={15} aria-hidden="true" />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+            {discovery ? <DirectoryLookup value={query} items={instruments} onAdded={select} action={forPosition ? '添加并选用' : undefined}
+              empty={!options.length && <Notice>没有匹配的标的。试试行情代码或公司名称。</Notice>} /> :
+              !options.length && <Notice>没有匹配的标的。试试行情代码或公司名称。</Notice>}
           </div>
         </div>
         <div className="ui-dialog-actions stock-picker-footer">
-          <span role="status">{options.length} 个匹配标的</span>
+          <span role="status">{options.length} 个匹配标的{discovery ? ' · 本地' : ''}</span>
           <span className="stock-picker-keys" id={`${id}-keys`}>
             <span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span>{' '}
             <span><kbd>Enter</kbd> 确认</span>{' '}

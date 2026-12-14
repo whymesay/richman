@@ -1,11 +1,11 @@
 import {
   Bell, Blocks, BookMarked, BriefcaseBusiness, CalendarDays, ChartCandlestick, ChartNoAxesCombined,
   ChartPie, Check, CircleAlert, CircleDollarSign, Clock3, Database, Globe2, HeartPulse, Inbox,
-  Info, LayoutDashboard, Menu, Newspaper, Radar, Search, Settings2, Sparkles, Star, Sunrise, X,
+  Info, LayoutDashboard, Menu, Newspaper, Radar, ReceiptText, Search, Settings2, Sparkles, Star, Sunrise, Wallet, X,
 } from 'lucide-react';
 
 const icons = {
-  watchlist: Star, daily: Sunrise, alerts: Bell, quality: HeartPulse,
+  wealth: Wallet, cashflow: ReceiptText, watchlist: Star, daily: Sunrise, alerts: Bell, quality: HeartPulse,
   overview: LayoutDashboard, intelligence: Newspaper, radar: Radar, thesis: BookMarked,
   stocks: ChartCandlestick, crypto: CircleDollarSign, polymarket: ChartPie, macro: Globe2,
   derivative: ChartNoAxesCombined, portfolio: BriefcaseBusiness, lab: ChartNoAxesCombined,

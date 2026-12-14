@@ -1,0 +1,8 @@
+The stock marks in this directory are used solely to identify the corresponding
+securities in Richman. They are the property of their respective rights holders,
+and do not imply sponsorship or endorsement. Source: LogoAPI, by ticker
+https://logoapi.sh/docs/logo-by-stock-ticker
+
+btc.svg and eth.svg: Cryptocurrency Icons 0.18.1 (CC0 1.0).
+https://github.com/spothq/cryptocurrency-icons
+https://creativecommons.org/publicdomain/zero/1.0/

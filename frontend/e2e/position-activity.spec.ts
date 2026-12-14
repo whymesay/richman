@@ -23,7 +23,11 @@ test('records local purchases, blocks a duplicate or oversale, and retains profi
   await dialog.getByRole('button', { name: '确认记录买入' }).click();
   await expect(activity).toContainText('持有 10 → 20');
   await page.setViewportSize({ width: 390, height: 844 });
+  const ledger = page.getByRole('region', { name: '个人持仓与每日收益贡献' });
+  await expect(ledger.getByRole('rowheader', { name: /AAPL/ })).toBeVisible();
+  await expect.poll(() => ledger.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
   await page.getByRole('button', { name: '减仓 AAPL' }).click();
+  expect(await ledger.evaluate(el => el.scrollLeft)).toBe(0);
   await dialog.getByLabel('卖出数量').fill('21');
   await dialog.getByLabel('成交单价').fill('110');
   await expect(dialog.getByRole('button', { name: '确认记录卖出' })).toBeDisabled();

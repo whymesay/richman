@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from backend.crypto import CryptoMarketProvider
 from backend.demo import DemoUsEquityProvider
-from backend.research_sources import SourceBatch, SourceDocument
+from backend.research_sources import CalendarRelease, SourceBatch, SourceDocument
 from backend.research_store import ResearchStore
 from backend.tests.test_research_terminal import timing_snapshot
 
@@ -99,6 +99,26 @@ class ResearchBoardTest(TestCase):
         evidence = self.read(f"evidence/{rows[AMD]['evidenceId']}", reportId=report["id"])
         self.assertEqual((evidence["eventDate"], evidence["value"]),
                          (rows[AMD]["sessionDate"], rows[AMD]["closeHistory"][-1]["close"]))
+
+    def test_daily_upcoming_macro_respects_date_only_releases_and_exact_publication_times(self):
+        def release(name, day, stamp=None, instruments=()):
+            return CalendarRelease(id=name, title=name, date=day, scheduledAt=stamp, source="calendar:mock",
+                                   url="https://example.org/", instruments=list(instruments))
+
+        today = self.now.date()
+        upcoming = self.now + timedelta(minutes=12)
+        calendar = [
+            release("next", today + timedelta(days=2)), release("earlier", today, self.now - timedelta(minutes=30)),
+            release("unknown time", today), release("upcoming", today, upcoming), release("issuer", today, None, (MU,)),
+            release("old", today - timedelta(days=1)), release("further", today + timedelta(days=3)),
+        ]
+        self.engine.sources = Mock(collect=Mock(return_value=SourceBatch(calendar=calendar)))
+        self.assertEqual(self.read("daily")["upcomingMacro"], [])
+        self.run_report()
+        self.assertEqual([item["id"] for item in self.read("daily")["upcomingMacro"]], ["upcoming", "unknown time", "next"])
+        self.now = upcoming
+        self.assertEqual([item["id"] for item in self.read("daily")["upcomingMacro"]], ["unknown time", "next", "further"])
+        self.engine.sources.collect.assert_called_once()
 
     def test_weekly_report_uses_opening_gap_and_utc_day_instead_of_weekly_return(self):
         self.app.state.prediction_markets = Mock(source=Mock())

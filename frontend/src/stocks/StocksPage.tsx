@@ -11,6 +11,7 @@ import { RetryButton, StatePanel } from '../shared/states';
 import { TabList } from '../shared/tabs';
 import { useLiveFeed } from '../shared/useLiveFeed';
 import type { LiveStatus } from '../shared/useLiveFeed';
+import { newerQuote } from './latestQuote';
 import { instrumentLivePath } from './api';
 import type { InstrumentDetail, loadInstruments } from './api';
 import { barsInRange } from './chartRange';
@@ -18,6 +19,7 @@ import type { ChartRange, DailyView } from './chartRange';
 import { cryptoPath, stockPath } from './contract';
 import type { Evidence, Instrument, LatestQuote, Overview } from './contract';
 import { InstrumentPicker } from './InstrumentPicker';
+import { StockShortcuts } from './StockShortcuts';
 import { StockBrief, useStockBrief } from './StockBrief';
 import { StockDaily, StockQuote } from './StockDaily';
 import { SourceNote, barTarget, briefTarget, indicatorTarget, newsHref } from './display';
@@ -44,8 +46,9 @@ export function StockLayout() {
   return (
     <>
       <PageHeading title={crypto ? '加密货币' : '行情研究'}>
+        {selected && selected.id === activeInstrument && <StockShortcuts key={selected.id} instrument={selected} />}
         {pickerInstruments.length > 0 && (
-          <InstrumentPicker instruments={pickerInstruments} selected={selected} onSelect={(id) => void navigate(stockPath(id))} />
+          <InstrumentPicker instruments={pickerInstruments} discovery={!crypto} selected={selected} onSelect={({ id }) => void navigate(stockPath(id))} />
         )}
       </PageHeading>
       <Outlet context={instruments} />
@@ -260,18 +263,6 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
       </div>
     </div>
   );
-}
-
-function quoteTime(asOf: string) {
-  // Date.parse truncates the microseconds present in some crypto trades.
-  const micros = asOf.match(/\.\d{3}(\d{1,3})/)?.[1];
-  return Date.parse(asOf) * 1000 + Number(micros?.padEnd(3, '0') ?? 0);
-}
-
-function newerQuote(previous: LatestQuote | null, next: LatestQuote | null) {
-  if (!next || typeof next.asOf !== 'string' || !Number.isFinite(next.price) || next.price <= 0) return previous;
-  const time = quoteTime(next.asOf);
-  return Number.isFinite(time) && (!previous || time >= quoteTime(previous.asOf)) ? next : previous;
 }
 
 function InstrumentResearch({ overview, latestQuote }: InstrumentDetail) {

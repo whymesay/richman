@@ -1,6 +1,8 @@
 .screener-trend {
   display: block;
   inline-size: 68px;
+  aspect-ratio: 3.5;
+  stroke-width: 1.45px;
   margin: 2px 0 0 auto;
   color: var(--secondary);
 }

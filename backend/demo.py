@@ -1,4 +1,6 @@
 from datetime import UTC, date, datetime, timedelta
+from math import exp
+from random import Random
 from typing import NamedTuple
 
 from .market import US_EQUITY_INSTRUMENTS, MarketData, evidence_id
@@ -21,24 +23,40 @@ class DemoArticle(NamedTuple):
     body: str
 
 
-def demo_bars(seed: int) -> tuple[DailyBar, ...]:
+def sample_history(
+    sessions: list[date], seed: int, last: float, previous: float, *, crypto: bool = False,
+) -> tuple[DailyBar, ...]:
+    """A reproducible, wholly synthetic path with a shared market factor and asset-specific noise."""
+    factor = Random(903 if crypto else 351)
+    noise = Random(seed)
+    volatility = 0.019 if crypto else 0.009
+    closes = [last, previous]
+    while len(closes) < len(sessions):
+        change = 0.0009 + volatility * (factor.gauss(0, 0.62) + noise.gauss(0, 0.85))
+        closes.append(round(closes[-1] * exp(-change), 2))
+    closes.reverse()
     bars = []
-    for offset in range((DEMO_LAST_CLOSE.date() - DEMO_FIRST_SESSION).days + 1):
-        session = DEMO_FIRST_SESSION + timedelta(days=offset)
-        if session.weekday() >= 5 or session in DEMO_HOLIDAYS:
-            continue
-        index = len(bars)
-        close = round(85 + seed * 17 + index * 0.13 + ((index * 7 + seed) % 19 - 9) * 0.29, 2)
-        opening = round(close + ((index + seed) % 7 - 3) * 0.37, 2)
+    for i, (day, close) in enumerate(zip(sessions, closes, strict=True)):
+        before = closes[max(0, i - 1)]
+        opening = before if crypto else round(before * exp(noise.gauss(0, 0.0038)), 2)
+        volume = noise.uniform(0.55, 1.25) + abs(close / before - 1) / volatility * 0.32
         bars.append(DailyBar(
-            sessionDate=session,
-            open=opening,
-            high=round(max(opening, close) + 0.91, 2),
-            low=round(min(opening, close) - 0.81, 2),
-            close=close,
-            volume=1_600_000 + (index * 15_031 + seed * 104_729) % 2_500_000,
+            sessionDate=day, open=opening, close=close,
+            high=round(max(opening, close) * (1 + noise.uniform(.001, volatility)), 2),
+            low=round(min(opening, close) * (1 - noise.uniform(.001, volatility)), 2),
+            volume=700 if crypto else round(volume * 2_500_000),
         ))
     return tuple(bars)
+
+
+def demo_bars(seed: int) -> tuple[DailyBar, ...]:
+    days = (DEMO_FIRST_SESSION + timedelta(days=i) for i in range((DEMO_LAST_CLOSE.date() - DEMO_FIRST_SESSION).days + 1))
+    sessions = [day for day in days if day.weekday() < 5 and day not in DEMO_HOLIDAYS]
+
+    def anchor(index: int) -> float:
+        return round(85 + seed * 17 + index * 0.13 + ((index * 7 + seed) % 19 - 9) * 0.29, 2)
+
+    return sample_history(sessions, seed, anchor(len(sessions) - 1), anchor(len(sessions) - 2))
 
 
 def demo_articles(symbol: str) -> tuple[DemoArticle, ...]:

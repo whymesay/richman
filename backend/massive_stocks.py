@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from urllib3.exceptions import HTTPError
 
 from .market import (
-    DISPLAY_SESSIONS, HISTORY_SESSIONS, NEW_YORK, NEWS_WINDOW, US_EQUITY_INSTRUMENTS, WILDER_PERIOD,
+    DISPLAY_SESSIONS, HISTORY_SESSIONS, NEW_YORK, NEWS_WINDOW, EquityCatalog, WILDER_PERIOD,
     MarketData, ProviderIndicator, ProviderIndicators, last_completed_equity_session, latest_news,
 )
 from .massive_client import REQUEST_WINDOW, MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, indicator_values, massive_client
@@ -39,6 +39,7 @@ def _source_meta(fetched_at: datetime | None, through: datetime | None, current:
 class MassiveUsEquityProvider:
     def __init__(
         self, api_key: str, cache_path: Path, *,
+        catalog: EquityCatalog | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         ticks: Callable[[], float] = monotonic,
     ) -> None:
@@ -47,21 +48,21 @@ class MassiveUsEquityProvider:
         self._calendar = get_calendar("XNYS")
         self._cache = StockCache(cache_path, api_key)
         self._sdk = massive_client(api_key, ticks, request_limit=STOCK_REQUEST_LIMIT)
-        self._instruments = {instrument.id: instrument for instrument in US_EQUITY_INSTRUMENTS}
+        self._instruments = catalog or EquityCatalog()
         self._lock = Lock()
         self._retry_after: dict[CacheKey, float] = {}
         self._blocked_until: dict[str, float] = {}
 
     @classmethod
-    def from_env(cls, api_key: str = "") -> Self | None:
+    def from_env(cls, api_key: str = "", *, catalog: EquityCatalog | None = None) -> Self | None:
         api_key = api_key.strip()
         if not api_key:
             return None
         path = getenv("RICHMAN_MASSIVE_CACHE") or str(Path.home() / ".cache/richman/massive-stocks.sqlite3")
-        return cls(api_key, Path(path).expanduser())
+        return cls(api_key, Path(path).expanduser(), catalog=catalog)
 
     def instruments(self) -> tuple[Instrument, ...]:
-        return US_EQUITY_INSTRUMENTS
+        return self._instruments.instruments()
 
     def _bars_current(self, cache: CachedFeed[DailyBar], expected: date) -> bool:
         if cache.rows:

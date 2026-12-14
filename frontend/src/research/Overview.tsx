@@ -1,22 +1,31 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowDown, ArrowDownRight, ArrowUp, ArrowUpRight, Bitcoin, CalendarDays, ChartBar, Sparkles } from 'lucide-react';
+import { ArrowDown, ArrowDownRight, ArrowUp, ArrowUpRight, CalendarDays, ChartNoAxesCombined, ChevronDown, Sparkles } from 'lucide-react';
 import { Link, useLoaderData, useLocation, useSearchParams } from 'react-router';
+import { TrendLine } from '../shared/TrendLine';
+import { AssetIcon, instrumentNames } from '../shared/AssetIcon';
 import { BrandIcon } from '../shared/brand-icon';
 import type { BrandIconName } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
-import { LoadingSkeleton, StatePanel } from '../shared/states';
+import { StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
 import type { loadEvidence, loadHistory, loadOverview, loadRadar, loadReport } from './api';
 import { readOverview, readResearchStatus, writeResearch } from './api';
 import { comparisonPath } from './comparison';
 import type { Evidence, Mark, Period, Report, ScreenerRow, Signal } from './contract';
-import { MarketTrend, TrendLine, useReportTrends } from './MarketTrend';
+import type { Companion } from './DashboardPrefs';
+import { DashboardPrefs, companionFor, savedCompanion, savedFavorites, savedQuotes, visibleFavorites } from './DashboardPrefs';
+import { savedPriority, viewPriority, views } from './dashboardViews';
+import type { Priority } from './dashboardViews';
+import { PersonalHeader } from './DashboardActions';
+import { DashboardQuote } from './DashboardQuote';
+import { CashflowGlance, CurrencyPanel, HomeFinance } from './FinancePanels';
+import { MarketTrend, useReportTrends } from './MarketTrend';
 import { reportPath } from './researchActions';
 import {
-  ArchiveForm, ArchivePager, CalendarList, Claims, DataTable, EventList, EvidenceLinks, EvidenceRow, Feedback, LocalTime, MethodLabel,
+  ArchiveForm, ArchivePager, CalendarList, Claims, DataTable, EventList, EvidenceLinks, EvidenceRow, Feedback, MethodLabel,
   NewResearchNotice, Panel, SourcesTable, ThesisReviewDetails, archiveClearPath, formatNumber, labelSymbol,
   modelDiagnosticLabel, periodLabel, signed, sourceLabel, useResearchAction,
 } from './ui';
@@ -50,7 +59,7 @@ function markDestination(mark: Mark): string | null {
     const conditionId = mark.id.split(':')[0];
     return conditionId.startsWith('0x') ? `/prediction-markets/${encodeURIComponent(conditionId)}` : '/prediction-markets';
   }
-  if (mark.category === 'macro') return '/macro';
+  if (mark.category === 'macro') return `/macro?${new URLSearchParams({ series: mark.id })}`;
   return null;
 }
 
@@ -68,72 +77,83 @@ function MarkTime({ mark }: { mark: Mark }) {
   return mark.asOf ? <UtcTime value={mark.asOf} /> : mark.date ?? '—';
 }
 
-function Tile({ mark, report, row }: { mark: Mark; report: Report; row?: ScreenerRow }) {
+function Tile({ mark, report, row, quotes }: { mark: Mark; report: Report; row?: ScreenerRow; quotes: boolean }) {
+  const showQuote = quotes && mark.source !== 'demo' && !mark.id.endsWith(':intraday')
+    && (mark.category === 'equity' || mark.category === 'crypto');
   const contextId = useId();
   const probability = mark.category === 'probability';
-  const change = report.changes.find((item) => item.id === mark.id);
+  const change = report.changes.find(item => item.id === mark.id);
   const move = probability ? change?.delta ?? null : mark.move;
   const unit = probability ? 'pp' : mark.moveUnit;
-  const direction = move && move < 0 ? 'down' : move && move > 0 ? 'up' : undefined;
-  const changeLabel = probability ? '较上次' : report.period === 'weekly' ? '周涨跌' : '本期变动';
+  const direction = move ? move < 0 ? 'down' : 'up' : undefined;
+  const changeLabel = probability ? '较上次' : report.period === 'weekly' ? '周涨跌'
+    : mark.id.endsWith(':intraday') ? '盘中' : row ? '收盘涨跌' : '本期变动';
   const to = markDestination(mark);
+  const status = mark.currentStatus ?? mark.status;
+  const currency = mark.unit === 'USD';
+  const history = row && row.closeHistory.length > 1 ? row.closeHistory.slice(-31) : undefined;
+  const subtitle = instrumentNames[mark.name] ?? categoryLabels[mark.category];
   const identity = <>
-    <span className="tile-icon" aria-hidden="true">
-      {mark.id === 'CRYPTO:BTC-USD' ? <Bitcoin size={19} /> : <BrandIcon name={categoryIcons[mark.category]} />}
+    <AssetIcon symbol={probability ? 'probability' : mark.name} size={30} />
+    <span className="tile-identity-copy">
+      <strong>{mark.name}</strong>
+      {!probability && <small>{subtitle}</small>}
     </span>
-    <strong>{mark.name}</strong>
-    {!probability && <span className="tile-category">{categoryLabels[mark.category]}</span>}
   </>;
-
   return <li className="research-tile" data-category={mark.category}>
     <div className="research-tile-top">
       {to ? <Link className="dash-tile-identity dash-tile-link" to={to} aria-label={mark.name}
         aria-describedby={contextId} title={mark.name}>{identity}</Link> : <div className="dash-tile-identity">{identity}</div>}
-      {!probability && move !== null && <div className="tile-movement" title={changeLabel}>
-        <span className="research-delta" data-direction={direction}>
-          {direction === 'up' && <ArrowUpRight size={14} aria-hidden="true" />}
-          {direction === 'down' && <ArrowDownRight size={14} aria-hidden="true" />}
-          {signed(move, unit)}
-        </span>
-        <span className={report.period === 'weekly' ? undefined : 'sr-only'}>{changeLabel}</span>
-      </div>}
       <EvidenceLinks ids={[mark.evidenceId]} evidence={report.evidence} reportId={report.id} iconOnly />
     </div>
     <div className="research-tile-value">
       <div className="research-tile-price">
-        <strong>{formatNumber(mark.value)}{probability && mark.unit}</strong>
-        {!probability && <> {mark.unit}</>}
-        {probability && move !== null && <small>{changeLabel} <span className="research-delta" data-direction={direction}>{signed(move, unit)}</span></small>}
+        <strong>{currency && '$'}{formatNumber(mark.value)}{mark.unit === '%' && '%'}</strong>
+        {!currency && mark.unit !== '%' && <small>{mark.unit}</small>}
       </div>
-      {row && <div className="tile-trend">
-        <TrendLine bars={row.closeHistory.slice(-21)} />
+      <div className="tile-movement">
+        {move !== null && <span className="research-delta delta-badge" data-direction={direction} title={changeLabel}>
+          {direction === 'up' && <ArrowUpRight size={14} aria-hidden="true" />}
+          {direction === 'down' && <ArrowDownRight size={14} aria-hidden="true" />}
+          {signed(move, unit)}
+        </span>}
+        {status !== 'fresh' && mark.source !== 'demo'
+          ? <span className="tile-delay">{sourceLabel[status] ?? status}</span>
+          : <span>{move !== null ? changeLabel : mark.date ?? '暂无变动'}</span>}
+      </div>
+      {history && <div className="tile-trend" data-down={history.at(-1)!.close < history[0].close}>
+        <TrendLine bars={history} />
+        <small>近 {history.length - 1} 日</small>
       </div>}
       {probability && <div className="tile-probability" aria-hidden="true">
         <div className="dash-prob-meter"><span style={{ width: `${Math.max(0, Math.min(mark.value, 100))}%` }} /></div>
       </div>}
     </div>
-    <div className="research-tile-bottom" id={contextId}>
-      <MarkFreshness mark={mark} compact />
-      <span className="research-tile-time"><MarkTime mark={mark} /></span>
-      <span className="tile-source">{sourceLabel[mark.source] ?? mark.source}</span>
-      {probability && <span className="tile-history">隐含概率</span>}
-      {row && <span className="tile-history">近 {Math.min(20, row.closeHistory.length - 1)} 日收盘</span>}
-    </div>
+    {showQuote && <DashboardQuote mark={mark} />}
+    <span className="sr-only" id={contextId}>
+      {subtitle}，{formatNumber(mark.value)} {mark.unit}，{changeLabel} {signed(move, unit)}，
+      <MarkTime mark={mark} />，{sourceLabel[mark.source] ?? mark.source}，<MarkFreshness mark={mark} compact />
+      {history && <>近 {history.length} 个收盘价</>}
+    </span>
   </li>;
 }
 
-function MarketHighlights({ report, highlights }: { report: Report; highlights: Mark[] }) {
+function MarketHighlights({ report, highlights, quotes }: { report: Report; highlights: Mark[]; quotes: boolean }) {
   const hasDaily = report.marks.some(mark => (mark.category === 'equity' || mark.category === 'crypto')
     && !mark.id.endsWith(':intraday'));
   const trends = useReportTrends(hasDaily ? report.id : null);
+  const series = new Map(trends.rows?.map(row => [row.instrumentId, row]));
+  function rowFor(mark: Mark) {
+    const row = series.get(mark.id);
+    return row?.evidenceId === mark.evidenceId ? row : undefined;
+  }
   return <>
     <ul className="research-tiles" aria-label="主要市场观察">
-      {highlights.map(mark => <Tile key={mark.id} mark={mark} report={report}
-        row={trends.rows?.find(row => row.instrumentId === mark.id && row.evidenceId === mark.evidenceId)} />)}
+      {highlights.map(mark => <Tile key={mark.id} mark={mark} report={report} row={rowFor(mark)} quotes={quotes} />)}
     </ul>
     {hasDaily && <div className="dash-hero">
-      <MarketTrend {...trends} />
-      <MarketMoves report={report} />
+      <MarketTrend {...trends} reportId={report.id} />
+      <MarketMoves report={report} rowFor={rowFor} />
     </div>}
   </>;
 }
@@ -189,7 +209,8 @@ function MarketMatrix({ report }: { report: Report }) {
                   <tr key={mark.id}>
                     <th scope="row">
                       <div className="dash-asset-cell">
-                        <MarketCategoryIcon category={mark.category} />
+                        {mark.category === 'equity' || mark.category === 'crypto'
+                          ? <AssetIcon symbol={mark.name} size={26} /> : <MarketCategoryIcon category={mark.category} />}
                         <div className="dash-tile-identity-text">
                           {to ? <Link className="dash-asset-link" to={to}>{mark.name}</Link> : <span>{mark.name}</span>}
                           <span className="dash-tile-category">{categoryLabels[mark.category]}</span>
@@ -221,64 +242,73 @@ function MarketMatrix({ report }: { report: Report }) {
   );
 }
 
-function MarketMoves({ report }: { report: Report }) {
+function MarketMoves({ report, rowFor }: { report: Report; rowFor: (mark: Mark) => ScreenerRow | undefined }) {
   const headingId = useId();
   const [ascending, setAscending] = useState(false);
-  const moves = report.marks.flatMap((mark) =>
+  const moves = report.marks.flatMap(mark =>
     mark.moveUnit === 'percent' && mark.move !== null && !mark.id.endsWith(':intraday') &&
       (mark.category === 'equity' || mark.category === 'crypto')
       ? [{ mark, move: mark.move }] : []);
   if (!moves.length) return null;
-
   const largest = moves.sort((a, b) => Math.abs(b.move) - Math.abs(a.move)).slice(0, 8);
-  const extent = Math.max(1, Math.ceil(Math.abs(largest[0]?.move ?? 0)));
-  const compare = largest.length > 1;
   const sameUnit = largest.every(({ mark }) => mark.unit === largest[0].mark.unit);
   const SortArrow = ascending ? ArrowUp : ArrowDown;
   const basis = report.period === 'weekly' ? '周累计' : '最近完整日线';
-  const samples = largest.filter(({ mark }) => mark.source === 'demo').length;
   const dates = largest.flatMap(({ mark }) => mark.date ? [mark.date] : []).sort();
   const firstDate = dates[0];
   const lastDate = dates.at(-1);
+  const up = largest.filter(item => item.move > 0).length;
+  const down = largest.filter(item => item.move < 0).length;
+  const stale = largest.filter(({ mark }) => mark.source !== 'demo' && (mark.currentStatus ?? mark.status) !== 'fresh').length;
+  const demo = largest.some(item => item.mark.source === 'demo');
 
   return <section className="research-panel dash-moves" aria-labelledby={headingId}>
     <div className="research-panel-heading">
-      <h2 id={headingId}><ChartBar size={18} aria-hidden="true" />市场涨跌</h2>
+      <h2 id={headingId}>市场涨跌</h2>
       <span className="dash-moves-meta">
-        <span>{basis}</span>{moves.length > largest.length && ` · 幅度前 ${largest.length} 项`}
-        {samples > 0 && <> · {samples === largest.length ? sourceLabel.demo : `含 ${samples} 项样例`}</>}
+        {basis}{moves.length > largest.length && ` · 幅度前 ${largest.length} 项`}{demo && ' · 含样例'}
       </span>
     </div>
     <div className="dash-moves-plot">
-      {compare && <div className="dash-moves-axis">
+      <div className="dash-moves-axis">
         <span>标的</span>
+        <span>近 20 日</span>
         <span>收盘价{sameUnit && ` · ${largest[0].mark.unit}`}</span>
-        <span aria-hidden="true">±{extent}%</span>
         <button type="button" title={ascending ? '涨幅优先' : '跌幅优先'} aria-label={ascending ? '按涨跌幅降序排列' : '按涨跌幅升序排列'}
           onClick={() => setAscending(!ascending)}>涨跌幅<SortArrow size={13} aria-hidden="true" /></button>
-      </div>}
+      </div>
       <ul className="dash-moves-list" role="list">
         {largest.sort((a, b) => ascending ? a.move - b.move : b.move - a.move).map(({ mark, move }, index) => {
           const detailId = `${headingId}-mark-${index}`;
           const direction = move > 0 ? 'up' : move < 0 ? 'down' : undefined;
+          const history = rowFor(mark)?.closeHistory.slice(-21);
+          const status = mark.currentStatus ?? mark.status;
           return <li key={mark.id}>
             <Link className="dash-move-row" to={stockPath(mark.id)} aria-describedby={detailId}>
-              <span>{mark.name}</span>
+              <span className="dash-move-name"><AssetIcon symbol={mark.name} size={25} />
+                <strong>{mark.name}</strong>
+                {status !== 'fresh' && mark.source !== 'demo' && <span className={`dash-dot is-${status}`} title={sourceLabel[status]} />}
+              </span>
+              <span className="dash-move-spark" data-down={history && history.at(-1)!.close < history[0].close} aria-hidden="true">
+                {history && <TrendLine bars={history} />}
+              </span>
               <span className="dash-move-price">{formatNumber(mark.value)}{!sameUnit && ` ${mark.unit}`}</span>
-              {compare && <span className="dash-move-track" aria-hidden="true">
-                {direction && <span data-direction={direction} style={{ inlineSize: `${Math.abs(move) / extent * 50}%` }} />}
-              </span>}
-              <span className="dash-move-value research-delta" data-direction={direction}>{signed(move)}</span>
+              <span className="dash-move-value research-delta delta-badge" data-direction={direction}>{signed(move)}</span>
             </Link>
             <span className="dash-move-detail dash-moves-meta" id={detailId}>
-              <MarkTime mark={mark} /> · {sourceLabel[mark.source] ?? mark.source}
+              {mark.name} · <MarkTime mark={mark} /> · {sourceLabel[mark.source] ?? mark.source} · {sourceLabel[status]}
             </span>
           </li>;
         })}
       </ul>
-      <p className="dash-moves-dates dash-moves-meta"><span>
-        观测日期 {firstDate ?? '—'}{lastDate !== firstDate && ` 至 ${lastDate}`}
-      </span></p>
+      <div className="dash-moves-dates dash-moves-meta">
+        <span>{firstDate ?? '—'}{lastDate !== firstDate && ` 至 ${lastDate}`}{stale > 0 && ` · ${stale} 项已过期`}</span>
+        <span className="dash-breadth">
+          <span data-direction="up">{up} 涨</span>
+          {up + down < largest.length && <span>{largest.length - up - down} 平</span>}
+          <span data-direction="down">{down} 跌</span>
+        </span>
+      </div>
     </div>
   </section>;
 }
@@ -365,14 +395,12 @@ function ResearchShortcuts() {
   </nav>;
 }
 
-function ReportContent({ report, archived = false }: { report: Report; archived?: boolean }) {
+function ReportContent({ report, archived = false, selection = [], priority = 'market', quotes = false, companion }: {
+  report: Report; archived?: boolean; selection?: string[]; priority?: Priority; quotes?: boolean; companion?: Companion;
+}) {
   const intraday = report.marks.find((mark) => mark.id === 'XNAS:QQQ:intraday');
   const availableIntraday = intraday && (intraday.currentStatus ?? intraday.status) === 'fresh' ? intraday : undefined;
-  const headlineMarks = [availableIntraday ?? report.marks.find((mark) => mark.id === 'XNAS:QQQ') ?? intraday,
-    report.marks.find((mark) => mark.id === 'CRYPTO:BTC-USD'),
-    report.marks.find((mark) => mark.category === 'probability') ?? report.marks.find((mark) => mark.id === 'DGS10') ?? report.marks.find((mark) => mark.id === 'XNAS:SOXX')];
-  const highlights = [...new Map(headlineMarks.filter((mark) => mark !== undefined).map((mark) => [mark.id, mark])).values()];
-  if (!highlights.length) highlights.push(...report.marks.slice(0, 3));
+  const highlights = visibleFavorites(report.marks, selection);
   const events = archived ? report.events : report.events.slice(0, 4);
   const theses = archived ? report.theses : report.theses.slice(0, 5);
   const radarPath = `/radar?${new URLSearchParams({ reportId: report.id })}`;
@@ -382,7 +410,8 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
     : report.signals.slice(0, 3);
 
   return <div className="research-stack research-report">
-    {highlights.length > 0 && <MarketHighlights key={report.id} report={report} highlights={highlights} />}
+    {highlights.length > 0 && <MarketHighlights key={report.id} report={report} highlights={highlights} quotes={quotes && !archived} />}
+    {!archived && priority === 'market' && <HomeFinance report={report} cashflow={companion === 'cashflow'} />}
     <section className="research-lead" aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
         <div className="research-meta">
@@ -481,76 +510,144 @@ function ReportContent({ report, archived = false }: { report: Report; archived?
   </div>;
 }
 
-function useLatestReport(initial: { report: Report | null }, period: Period | null, paused = false) {
+function useLatestReport(initial: { report: Report | null; runningPeriod?: Period | null }, period: Period | null, paused = false) {
   return useVisibleResearch(initial, async (current, options) => {
-    const { reportId, freshnessCheckedAt, markStatuses } = await readResearchStatus(period, options);
+    const { reportId, freshnessCheckedAt, markStatuses, runningPeriod } = await readResearchStatus(period, options);
     if (options.signal?.aborted) return current;
     const { report } = current;
     if (reportId !== (report?.id ?? null)) {
-      return { report: reportId === null ? null : await readOverview(period, options) };
+      return { report: reportId === null ? null : await readOverview(period, options), runningPeriod };
     }
-    if (!report) return current;
+    if (!report) return runningPeriod === current.runningPeriod ? current : { report, runningPeriod };
     const marks = report.marks.map((mark) => {
       const currentStatus = markStatuses[mark.id] ?? null;
       return mark.currentStatus === currentStatus ? mark : { ...mark, currentStatus };
     });
-    return { report: { ...report, marks, freshnessCheckedAt } };
-  }, paused).report;
+    return { report: { ...report, marks, freshnessCheckedAt }, runningPeriod };
+  }, paused);
+}
+
+function PendingReport({ period }: { period: Period }) {
+  return <section className="ui-state dash-pending" role="status">
+    <span className="dash-progress-icon" aria-hidden="true"><ChartNoAxesCombined size={24} /></span>
+    <div className="ui-state-copy">
+      <h2>正在生成{periodLabel[period]}报告</h2>
+      <div className="ui-state-description">后台正在汇总行情和研究资料。完成后这里会自动更新。</div>
+    </div>
+  </section>;
 }
 
 export function OverviewPage() {
   const initial = useLoaderData<typeof loadOverview>();
   const { settings } = initial;
+  const [selection, setSelection] = useState(savedFavorites);
+  const [preferred, setPriority] = useState(savedPriority);
+  const [companion, setCompanion] = useState(savedCompanion);
+  const [quotes, setQuotes] = useState(savedQuotes);
+  const [ledgerVersion, setLedgerVersion] = useState(0);
+  const live = settings.dataMode === 'live';
   const [query, setQuery] = useSearchParams();
+  const priority = viewPriority(query.get('view')) ?? preferred;
+  const cashflow = companionFor(priority, companion) === 'cashflow';
+  useEffect(() => { document.title = `${views[priority]} · richman`; }, [priority]);
   const requested = query.get('period') as Period | null;
   const task = useResearchAction();
-  const report = useLatestReport(initial, requested, task.busy);
-  const period = requested ?? report?.period ?? 'intraday';
+  const { report, runningPeriod } = useLatestReport(initial, requested, task.busy);
+  const period = requested ?? report?.period ?? runningPeriod ?? 'intraday';
+  const busy = task.busy || Boolean(runningPeriod);
+  const pending = task.busy || runningPeriod === period;
   const sampleCount = report?.marks.filter((mark) => mark.source === 'demo').length ?? 0;
   const realCount = (report?.marks.length ?? 0) - sampleCount;
   const freshCount = report?.marks.filter((mark) => mark.source !== 'demo' && (mark.currentStatus ?? mark.status) === 'fresh').length ?? 0;
+  const sample = sampleCount > 0 ? realCount > 0 ? <span className="fixture-badge">含 {sampleCount} 项样例</span>
+    : <FixtureBadge /> : settings.dataMode === 'demo' && <FixtureBadge />;
+  const heading = <div className="heading-line">
+    <div className="dash-view">
+      <h1 tabIndex={-1}>{views[priority]}</h1><ChevronDown size={17} aria-hidden="true" />
+      <select aria-label="切换首页视图" title="临时切换首页视图。可在自定义看板中保存默认选择。" value={priority}
+        onChange={event => {
+          const next = new URLSearchParams(query);
+          next.set('view', event.currentTarget.value);
+          setQuery(next, { preventScrollReset: true });
+        }}>
+        {Object.entries(views).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      </select>
+    </div>
+    {priority === 'market' && sample}
+  </div>;
+  const status = report ? <div className="dash-status-strip">
+    <span><CalendarDays aria-hidden="true" size={14} /><span className="dash-timestamp-label">研究更新于</span><UtcTime value={report.createdAt} /></span>
+    <span>{report.marks.length} 项观测</span>
+    <span><Link to="/sources">{new Set(report.marks.map(mark => mark.source.split(':')[0])).size} 个数据源</Link></span>
+    {realCount > 0 && <span>{freshCount}/{realCount} 项可用</span>}
+  </div> : null;
+  const periods = <div className="research-periods" role="group" aria-label="研究时段">
+    {(Object.entries(periodLabel) as [Period, string][]).map(([value, label]) => <button key={value} type="button"
+      aria-pressed={period === value} disabled={task.busy} onClick={() => setQuery(current => {
+        const next = new URLSearchParams(current);
+        next.set('period', value);
+        return next;
+      }, { preventScrollReset: true })}>{label}</button>)}
+  </div>;
+  const config = <DashboardPrefs report={report} selection={selection}
+    priority={priority} quotes={live ? quotes : null} companion={companion}
+    onSave={(items, first, active, card) => {
+      setSelection(items); setPriority(first); setQuotes(active); setCompanion(card);
+      if (query.has('view')) {
+        const next = new URLSearchParams(query);
+        next.delete('view');
+        setQuery(next, { replace: true, preventScrollReset: true });
+      }
+    }} />;
+  const generate = <button className={priority === 'market' ? 'research-primary' : 'secondary-button'}
+    type="button" aria-busy={busy} disabled={busy} onClick={() => void task.execute(async () => {
+      await writeResearch('/run', { period });
+      await task.refresh();
+    }, '报告已更新。')}>{busy ? '正在研究…' : <><Sparkles size={16} aria-hidden="true" />生成研究</>}</button>;
+
   return <div className="dashboard-overview" data-demo={sampleCount > 0 && !realCount}>
-    <header className="page-heading dash-heading">
+    {priority === 'market' ? <header className="page-heading dash-heading">
       <div className="page-heading-content">
-        <div className="heading-line">
-          <h1 tabIndex={-1}>市场总览</h1>
-          {sampleCount > 0 && (realCount > 0 ? <span className="fixture-badge">含 {sampleCount} 项样例</span> : <FixtureBadge />)}
-        </div>
-        {report ? <div className="dash-status-strip">
-          <span><CalendarDays aria-hidden="true" size={14} /><span className="dash-timestamp-label">生成于</span><UtcTime value={report.createdAt} /></span>
-          <span>{report.marks.length} 项观测</span>
-          <span>{report.sources.length} 个数据源</span>
-          {realCount > 0 && <span>真实观测可用 {freshCount}/{realCount}</span>}
-        </div> : <p>跨市场行情、研究信号与可追溯证据</p>}
+        {heading}
+        {status ?? <p>跨市场行情、研究信号与可追溯证据</p>}
       </div>
-      <div className="research-periods" role="group" aria-label="研究时段">
-        {(Object.entries(periodLabel) as [Period, string][]).map(([value, label]) => <button key={value} type="button"
-          aria-pressed={period === value} onClick={() => setQuery((current) => {
-            const next = new URLSearchParams(current);
-            next.set('period', value);
-            return next;
-          }, { preventScrollReset: true })}>{label}</button>)}
+      {periods}
+      <div className="dash-actions">{config}{generate}</div>
+    </header> : <>
+      <PersonalHeader key={priority} priority={priority} heading={heading} config={config} demo={!live}
+        refresh={() => setLedgerVersion(value => value + 1)} />
+      <div className="research-report">
+        <HomeFinance key={priority} report={report ?? undefined} wealth={priority === 'wealth'} cashflow={cashflow}
+          ledgerVersion={ledgerVersion} />
       </div>
-      <button className="research-primary" type="button" aria-busy={task.busy} disabled={task.busy} onClick={() => void task.execute(async () => {
-        await writeResearch('/run', { period });
-        await task.refresh();
-      }, '报告已更新。')}>{task.busy ? '正在研究…' : <><Sparkles size={16} aria-hidden="true" />生成研究</>}</button>
-    </header>
+      <header className="dash-market-head">
+        <div><div className="heading-line"><h2>市场行情</h2>{sample}</div>{status}</div>
+        {periods}{generate}
+      </header>
+    </>}
     <Feedback {...task} />
     <NewResearchNotice reportId={report?.id} initialId={initial.report?.id} />
-    {report ? <ReportContent report={report} /> : task.busy ? <LoadingSkeleton variant="overview" label="正在生成研究报告…" /> :
-      <div className="dash-empty">
-        <StatePanel title={`暂无${periodLabel[period]}报告`}
-          description={settings.automatic && !requested ? '启动时会自动生成研究，也可以手动发起。' : '点击「生成研究」，查看这一时段的行情、新闻和研究判断。'}
-          actions={requested && <Link className="secondary-button" to="/">查看最新报告</Link>} />
-        <ResearchShortcuts />
+    {report ? <ReportContent report={report} selection={selection} priority={priority} quotes={live && quotes}
+      companion={companionFor(priority, companion)} /> :
+      <div className="research-stack research-report">
+        <div className={priority === 'market' ? 'finance-panels dash-no-report' : 'dash-no-report'}>
+          <div className="dash-empty">
+            {pending ? <PendingReport period={period} /> :
+              <StatePanel title={`暂无${periodLabel[period]}报告`}
+                description={runningPeriod ? `正在生成${periodLabel[runningPeriod]}报告，完成后可为当前时段生成研究。`
+                  : '点击「生成研究」，查看这一时段的行情、新闻和研究判断。'}
+                actions={requested && <Link className="secondary-button" to={query.has('view') ? `/?view=${priority}` : '/'}>查看最新报告</Link>} />}
+            <ResearchShortcuts />
+          </div>
+          {priority === 'market' && (cashflow ? <CashflowGlance /> : <CurrencyPanel />)}
+        </div>
       </div>}
   </div>;
 }
 
 export function RadarPage() {
   const initial = useLoaderData<typeof loadRadar>();
-  const report = useLatestReport(initial, null, initial.archived);
+  const { report } = useLatestReport(initial, null, initial.archived);
   const [query, setQuery] = useSearchParams();
   const kind = query.get('kind') ?? '';
   const signals = report ? (kind ? report.signals.filter((signal) => signal.kind === kind) : report.signals) : [];

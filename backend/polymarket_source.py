@@ -7,6 +7,14 @@ from typing import Any, Awaitable, Literal, Protocol
 
 import httpx
 from polymarket import AsyncPublicClient, Event, Market, OrderBook, PolymarketError, Resolution
+from pydantic import ValidationError
+
+
+MarketTopic = Literal["finance", "economy", "crypto"]
+HistoryInterval = Literal["1d", "1w", "1m"]
+HISTORY_BUCKETS: dict[HistoryInterval, int] = {"1d": 300, "1w": 1800, "1m": 10800}
+# Official Gamma tag IDs, resolved via /tags/slug/{slug}. Keep tag lookups out of the request path.
+TOPIC_TAGS: dict[MarketTopic, str] = {"finance": "120", "economy": "100328", "crypto": "21"}
 
 
 class UpstreamUnavailable(Exception):
@@ -47,6 +55,15 @@ class PublicPolymarket:
             if condition_id is not None
             else {"closed": "false", "limit": "50", "order": "liquidityNum", "ascending": "false"}
         )
+        return await self._market_rows(params)
+
+    async def by_topic(self, topic: MarketTopic) -> list[dict[str, Any]]:
+        return await self._market_rows({
+            "closed": "false", "limit": "50", "order": "volume24hr",
+            "ascending": "false", "tag_id": TOPIC_TAGS[topic],
+        })
+
+    async def _market_rows(self, params: dict[str, str]) -> list[dict[str, Any]]:
         try:
             response = await self.gamma.get("/markets/keyset", params=params)
             response.raise_for_status()
@@ -107,6 +124,21 @@ class PublicPolymarket:
 
     async def order_books(self, asset_ids: tuple[str, str]) -> tuple[OrderBook, ...]:
         return await self._sdk(self.client.get_order_books(asset_ids=asset_ids))
+
+    async def price_history(self, asset_id: str, interval: HistoryInterval) -> list[tuple[datetime, Decimal, int]]:
+        pages = self.client.list_price_history(
+            asset_id=asset_id, interval=interval, bucket_seconds=HISTORY_BUCKETS[interval], page_size=400,
+        )
+        points = []
+        try:
+            async with asyncio.timeout(6):
+                async for point in pages.iter_items():
+                    if len(points) >= 400:
+                        raise UpstreamUnavailable
+                    points.append((point.timestamp, point.price, point.resolution_seconds))
+        except (PolymarketError, TimeoutError, ValidationError, OverflowError) as error:
+            raise UpstreamUnavailable from error
+        return points
 
     async def last_trade(self, asset_id: str) -> Decimal | None:
         trade = await self._sdk(self.client.get_last_trade_price(asset_id=asset_id))
@@ -227,6 +259,9 @@ DEMO_MARKETS = [
         "events": [{"title": "样例观测站", "slug": "synthetic-observatory"}],
         "question": "样例观测站的读数会高于 100 吗？",
         "outcomes": ["Yes", "No"],
+        "outcomePrices": ["0.47", "0.53"],
+        "updatedAt": "2026-12-01T12:00:00Z",
+        "volume24hr": 12340.50,
         "clobTokenIds": ["9007199254740993", "9007199254740992"],
         "description": "以 2026-12-01 21:00 UTC 的样例读数为准。超过 100 为 Yes，等于或低于 100 为 No。",
         "resolutionSource": "样例观测站",

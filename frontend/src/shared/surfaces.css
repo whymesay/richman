@@ -192,7 +192,7 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   .ui-dialog:not([data-placement='top'], [data-placement='start']) {
     --dialog-offset-x: 0px;
     --dialog-offset-y: 8px;
-      inset: auto 0 0;
+    inset: auto 0 0;
     inline-size: 100%;
     block-size: fit-content;
     max-block-size: 88dvh;

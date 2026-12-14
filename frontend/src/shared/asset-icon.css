@@ -1,0 +1,21 @@
+.asset-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  overflow: hidden;
+  color: var(--secondary);
+  background: var(--surface-soft);
+}
+.asset-icon:has(img) { background: #fff; }
+.asset-icon > b { color: #fff; font-weight: 700; line-height: 1; letter-spacing: -.035em; }
+.asset-icon img { width: 67%; height: 67%; object-fit: contain; }
+.asset-icon:is([data-symbol='BTC'], [data-symbol='ETH']) { background: transparent; }
+.asset-icon:is([data-symbol='BTC'], [data-symbol='ETH']) img { width: 100%; height: 100%; }
+.asset-icon:is([data-symbol='IBM'], [data-symbol='MU'], [data-symbol='AMD']) img { width: 82%; height: 80%; }
+.asset-icon[data-symbol='QQQ'] { color: #fff; background: #416ce6; }
+.asset-icon[data-symbol='SPY'] { color: #fff; background: #dd4356; }
+.asset-icon[data-symbol='TLT'] { color: #fff; background: #228588; }
+.asset-icon[data-symbol='SOXX'] { color: #fff; background: #7760ce; }
+.asset-icon[data-symbol='WDC'] { color: #fff; background: #317fb8; }
+.asset-icon[data-symbol='probability'] { color: #fff; background: #5e62da; }

@@ -16,7 +16,9 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import TypeAdapter, ValidationError
 
 from .credentials import ApiCredential, CredentialProvider, CredentialStore
-from .crypto import CRYPTO_VENDORS, SOURCE_ORDER
+from .crypto import CRYPTO_VENDORS, SOURCE_ORDER, VENDORS_BY_QUOTE
+from .exchange_rates import ExchangeRates
+from .feed_preferences import FeedPreferences
 from .market import NEW_YORK, IntradayPrice
 from .market_vendors import EQUITY_VENDORS, NEWS_VENDORS
 from .models import Instrument, Overview, SourceMeta
@@ -128,6 +130,7 @@ class ResearchEngine:
         overview_from: Callable[[str, str], Overview | None] | None = None,
         minute_closes: Callable[[str, datetime, datetime], tuple[str, float, float] | None] | None = None,
         credentials: CredentialStore | None = None, expectation_provider: ExpectationProvider | None = None,
+        feed_preferences: FeedPreferences | None = None,
     ):
         self.store = store
         self.instruments = instruments
@@ -141,6 +144,8 @@ class ResearchEngine:
         self.sources = sources if sources is not None else self._configured_sources()
         self.now = clock or (lambda: datetime.now(UTC))
         offline = demo_data_enabled() or store.read_only
+        self.feed_preferences = feed_preferences
+        self.fx = self._exchange_rates()
         if not offline and expectation_provider is None:
             expectation_provider = configured_provider(lambda: self.now())
         self.cpi_sync = CpiSync(store, lambda: self.sources, lambda: self.now(),
@@ -175,9 +180,26 @@ class ResearchEngine:
             calendars=self.store.calendar_subscriptions,
         )
 
+    def _exchange_rates(self) -> ExchangeRates:
+        order = self.feed_preferences.orders.get("fx", ()) if self.feed_preferences else ()
+        return ExchangeRates(self.credentials, lambda: self.now(), offline=demo_data_enabled() or self.store.read_only,
+                             order=order)
+
+    def save_feed(self, feed: str, vendors: list[str] | None, previous: list[str] | None) -> None:
+        with self._credential_lock:
+            if not self.feed_preferences:
+                raise ResearchConflict("feed_order_locked")
+            try:
+                self.feed_preferences.save(feed, vendors, previous)
+            finally:
+                if feed == "fx" and self.fx.order != self.feed_preferences.orders.get("fx", ()):
+                    self.fx = self._exchange_rates()
+
     def set_credential(self, provider: CredentialProvider, credential: ApiCredential | None) -> None:
         with self._credential_lock:
             self.credentials.set(provider, credential)
+            if provider == "alpha_vantage" and "alpha_vantage" in self.fx.order:
+                self.fx = self._exchange_rates()
             if provider in ("fred", "gdelt_cloud"):
                 self.sources = self._configured_sources()
             if provider == "local_model":
@@ -198,18 +220,22 @@ class ResearchEngine:
         return calendar
 
     def settings(self) -> SourceSettings:
-        equity = vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
-        crypto = vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
-        news = vendor_order("RICHMAN_NEWS_VENDORS", NEWS_VENDORS)
+        preferences = self.feed_preferences
+        equity, news, crypto = preferences.market_orders() if preferences else ((), (), ())
+        equity = equity or vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
+        crypto = crypto or vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
+        news = news or vendor_order("RICHMAN_NEWS_VENDORS", NEWS_VENDORS)
         prediction = vendor_order("RICHMAN_PREDICTION_VENDORS", PREDICTION_VENDORS)
         exchanges = (*SOURCE_ORDER["USD"], *SOURCE_ORDER["USDT"])
         if not crypto:
-            crypto = vendor_order("RICHMAN_CRYPTO_SOURCES", exchanges)
-        market_vendors = set(equity).union(crypto, news)
+            enabled = vendor_order("RICHMAN_CRYPTO_SOURCES", exchanges)
+            crypto = tuple(name for name in exchanges if name in enabled)
+        market_vendors = set(equity).union(crypto, news, self.fx.order)
         credentials = self.credentials.configured()
         calendars = self.store.calendar_subscriptions()
         channels = {
             "Yahoo Finance": "yfinance" in market_vendors,
+            "Frankfurter": "frankfurter" in self.fx.order,
             "Alpha Vantage": "alpha_vantage" in market_vendors and "alpha_vantage" in credentials,
             "Finnhub": "finnhub" in market_vendors and "finnhub" in credentials,
             "Alpaca": (not equity or "alpaca" in equity) and "alpaca" in credentials,
@@ -228,7 +254,26 @@ class ResearchEngine:
         latest = self.store.latest()
         watched = self._watched_assets()
         model = self.local_model
+        feed_routes = {
+            "equity": list(equity),
+            "cryptoUsd": [name for name in crypto if name in VENDORS_BY_QUOTE["USD"]],
+            "cryptoUsdt": [name for name in crypto if name in VENDORS_BY_QUOTE["USDT"]],
+            "news": list(news),
+            "fx": list(self.fx.order),
+            "macro": list(self.sources.macro_vendors),
+            "prediction": list(prediction) or ["polymarket" if getenv("RICHMAN_POLYMARKET_MODE") == "live" else "demo"],
+        }
+        if demo_data_enabled():
+            if not equity:
+                feed_routes["equity"] = [name for name in ("alpaca", "massive") if name in credentials] or ["demo"]
+            if not crypto:
+                feed_routes["cryptoUsd"] = feed_routes["cryptoUsdt"] = ["demo"]
+            if not news:
+                feed_routes["news"] = (["aihot"] if channels["AIHOT"] else []) + (["massive"] if "massive" in credentials else ["demo"])
         return SourceSettings(automatic=self.automatic, localModel=model.name if model else None,
+                              feedRoutes=feed_routes, dataMode="demo" if demo_data_enabled() else "live",
+                              feedChoices=preferences.choices if preferences else {},
+                              feedOverrides=sorted(preferences.orders) if preferences else [],
                               modelConfigError=self.model_config_error,
                               notify=bool(self.notification_channels), configured=[name for name, active in channels.items() if active],
                               credentials=credentials,

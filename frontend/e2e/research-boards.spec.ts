@@ -59,3 +59,29 @@ test('shows the daily digest on mobile and follows its report-specific evidence'
   await main.getByRole('link', { name: '查看财报日历' }).click();
   await expect(page).toHaveURL(/\/earnings\?start=(\d{4}-\d{2}-\d{2})&end=\1$/);
 });
+
+test('checks the daily summary then opens a source and advanced filters on a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/daily');
+  const summary = page.getByRole('region', { name: '隔夜概览' });
+  await expect(summary).toContainText('美股开盘缺口');
+  await expect(summary).toContainText('加密货币日涨跌');
+  await expect(summary.getByRole('link', { name: '全部' })).toHaveAttribute('href', '/macro');
+  await page.goto('/intelligence');
+  const main = page.getByRole('main');
+  await main.getByRole('combobox', { name: '标的', exact: true }).selectOption('XNAS:MU');
+  await main.getByRole('button', { name: '应用筛选' }).click();
+  await expect(page).toHaveURL(/instrument=XNAS%3AMU/);
+  const event = main.locator('.event-entry').first();
+  await expect(event.getByRole('link', { name: 'MU', exact: true })).toHaveAttribute('href', '/stocks/XNAS%3AMU');
+  await event.getByText('影响逻辑与证据').click();
+  await expect(event.getByText('后续验证')).toBeVisible();
+  const details = main.getByRole('combobox', { name: '研究任务', exact: true });
+  await expect(details).not.toBeVisible();
+  await main.getByText('投资主题与研究任务').click();
+  await expect(details).toBeVisible();
+  await main.getByRole('button', { name: '近 7 天' }).click();
+  await expect(main.getByLabel('开始日期', { exact: true })).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+  await expect(main.getByLabel('结束日期', { exact: true })).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

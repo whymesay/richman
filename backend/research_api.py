@@ -17,19 +17,22 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from .credentials import ApiCredential, CredentialProvider
-from .market import NEW_YORK
-from .models import ApiError, Overview, SourceMeta, UtcDatetime
+from .exchange_rates import FxCurrency, FxReference
+from .market import DISPLAY_SESSIONS, NEW_YORK
+from .market_live import equity_hours
+from .models import ApiError, DailyBar, Overview, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .polymarket_source import UpstreamUnavailable
 from .research import ResearchEngine, next_run
 from .research_analysis import BENCHMARK_ID, BTC_ID, MACRO_NAMES, current_mark_status
 from .research_cpi import CpiRange, CpiStudyRequest, CpiStudyResult, CpiSyncResult
+from .research_csv import unescape_text
 from .research_earnings_archive import EarningsCalendar
 from .research_earnings_study import EarningsSurpriseResult, earnings_surprise_study
 from .research_metrics import (
     BacktestResult, EventStudy, PortfolioAnalysis, PortfolioPosition, Prediction, PredictionDraft, PredictionEvaluation,
     PredictionStats, PredictionStatus, analyze_portfolio, event_study, pending_prediction_status, prediction_baseline,
-    prediction_close_at, prediction_window, summarize_predictions,
+    prediction_close_at, prediction_window, summarize_predictions, trailing_completed_closes,
 )
 from .research_models import (
     AnswerFavorite, AnswerPage,
@@ -38,7 +41,9 @@ from .research_models import (
     ResearchReport, RunRecord, RunRequest, SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit,
     WatchlistEntry, WorkspaceResult,
 )
-from .research_positions import OperationPage, PositionConflict, PositionLedger, PositionOperation, PositionTrade
+from .research_positions import (
+    OperationPage, PositionConflict, PositionImportPreview, PositionLedger, PositionOperation, PositionTrade, preview_import,
+)
 from .research_query import InvalidWorkspaceDateRange
 from .research_screener import ResearchScreener, build_screener
 from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, FundamentalFact, MacroSeries
@@ -122,16 +127,17 @@ def _claim(engine: ResearchEngine, source: ReportClaimRef) -> Claim:
 
 class ResearchStatus(BaseModel):
     reportId: str | None
+    runningPeriod: ResearchPeriod | None
     freshnessCheckedAt: UtcDatetime
     markStatuses: dict[str, MarkStatus]
 
 
 @router.get("/status")
 def research_status(engine: Engine, period: ResearchPeriod | None = None) -> ResearchStatus:
-    report_id, marks = engine.store.latest_report_marks(period)
     now = engine.now().astimezone(UTC)
+    report_id, marks, running_period = engine.store.latest_report_status(period, now)
     statuses = {mark.id: current for mark in marks if (current := current_mark_status(mark, now)) is not None}
-    return ResearchStatus(reportId=report_id, freshnessCheckedAt=now, markStatuses=statuses)
+    return ResearchStatus(reportId=report_id, runningPeriod=running_period, freshnessCheckedAt=now, markStatuses=statuses)
 
 
 @router.get("/overview")
@@ -142,6 +148,47 @@ def overview(engine: Engine, period: ResearchPeriod | None = None) -> ResearchRe
     now = engine.now().astimezone(UTC)
     marks = [mark.model_copy(update={"currentStatus": current_mark_status(mark, now)}) for mark in report.marks]
     return report.model_copy(update={"marks": marks, "freshnessCheckedAt": now})
+
+
+class MarketSession(BaseModel):
+    asOf: UtcDatetime
+    isOpen: bool
+    opensAt: UtcDatetime
+    closesAt: UtcDatetime
+    nextOpen: UtcDatetime
+
+
+@router.get("/session", summary="US equity regular trading session and next open")
+def market_session(engine: Engine) -> MarketSession:
+    now = engine.now().astimezone(UTC)
+    opens, closes, following = equity_hours(now.astimezone(NEW_YORK).date())
+    return MarketSession(asOf=now, isOpen=opens <= now < closes, opensAt=opens, closesAt=closes,
+                         nextOpen=opens if now < opens else following)
+
+
+@router.get("/fx", summary="Reference rates per US dollar, for display only")
+def exchange_rates(engine: Engine, quote: FxCurrency = "CNY") -> FxReference:
+    return engine.fx.reference(quote)
+
+
+class ArchivedChart(BaseModel):
+    reportId: str
+    snapshotId: str
+    instrumentId: str
+    source: str
+    bars: list[DailyBar]
+
+
+@router.get("/chart/{instrument_id}", summary="Completed daily bars from one archived research report")
+def archived_chart(engine: Engine, instrument_id: str, report_id: Annotated[str, Query(alias="reportId")]) -> ArchivedChart:
+    report = _archived_report(engine, report_id)
+    snapshot = engine.store.report_snapshot(report.id, instrument_id)
+    if snapshot is None:
+        raise HTTPException(404, "report_instrument_not_found")
+    cutoff = min(engine.now(), report.createdAt)
+    bars = trailing_completed_closes(snapshot, cutoff, DISPLAY_SESSIONS)
+    return ArchivedChart(reportId=report.id, snapshotId=snapshot.snapshotId, instrumentId=instrument_id,
+                         source=snapshot.marketMeta.source, bars=bars)
 
 
 @router.get("/screener")
@@ -435,6 +482,27 @@ def runs(engine: Engine) -> list[RunRecord]:
 @router.get("/settings")
 def settings(engine: Engine) -> SourceSettings:
     return engine.settings()
+
+
+class FeedOrderEdit(Input):
+    vendors: list[str] | None
+    previous: list[str] | None
+
+
+@router.put("/settings/feeds/{feed}", status_code=204, responses={
+    409: {"model": ApiError, "description": "Order unavailable (feed_order_locked) or superseded (feed_order_changed)."},
+    422: {"model": ApiError, "description": "Invalid order for this market (invalid_feed_order)."},
+    503: {"model": ApiError, "description": "Preference storage unavailable (feed_storage_unavailable)."},
+})
+def save_feed_order(feed: str, edit: FeedOrderEdit, engine: Engine) -> None:
+    try:
+        engine.save_feed(feed, edit.vendors, edit.previous)
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
+    except ValueError:
+        raise HTTPException(422, "invalid_feed_order") from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "feed_storage_unavailable") from None
 
 
 @router.put("/settings/calendars", status_code=204, responses={
@@ -776,12 +844,13 @@ class PortfolioCSV(Input):
 
 
 @router.get("/portfolio")
-def portfolio(engine: Engine) -> Portfolio:
+def portfolio(engine: Engine, response: Response) -> Portfolio:
+    response.headers["Cache-Control"] = "no-store"
     now = engine.now()
-    ledger = engine.store.position_ledger()
+    with engine.store.connect() as db:
+        ledger, snapshots = engine.store.priced_ledger(db, BENCHMARK_ID)
     positions = ledger.positions
-    snapshots = {position.instrumentId: snapshot for position in positions if (snapshot := engine.store.snapshot(position.instrumentId))}
-    analysis = analyze_portfolio(positions, snapshots, engine.store.snapshot(BENCHMARK_ID), now=now)
+    analysis = analyze_portfolio(positions, snapshots, snapshots.get(BENCHMARK_ID), now=now)
     ids = {position.instrumentId for position in positions}
     thesis_ids = {position.thesisId for position in positions if position.thesisId}
     relevant = engine.store.search_events(16, instruments=ids, thesis_ids=thesis_ids).items if ids else []
@@ -792,7 +861,10 @@ def portfolio(engine: Engine) -> Portfolio:
 
 
 @router.get("/portfolio/operations")
-def portfolio_operations(engine: Engine, before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None) -> OperationPage:
+def portfolio_operations(
+    engine: Engine, response: Response, before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+) -> OperationPage:
+    response.headers["Cache-Control"] = "no-store"
     return engine.store.position_operations(before)
 
 
@@ -831,10 +903,7 @@ def save_position(
     return position
 
 
-@router.post("/portfolio/import")
-def import_positions(
-    request: PortfolioCSV, engine: Engine, revision: Annotated[int | None, Query(ge=0)] = None,
-) -> list[PortfolioPosition]:
+def _position_csv(request: PortfolioCSV, engine: ResearchEngine) -> tuple[list[PortfolioPosition], dict[str, str]]:
     reader = csv.DictReader(StringIO(request.csv.lstrip("﻿")), strict=True, skipinitialspace=True)
     rows, seen = [], set()
     try:
@@ -845,7 +914,7 @@ def import_positions(
             if None in row or len(rows) >= 100:
                 raise ValueError
             values = {"instrumentId": (row.get("instrumentId") or "").strip(), "quantity": float(row.get("quantity") or 0)}
-            for name, convert, default in (("entryPrice", float, None), ("sector", str, "未分类"),
+            for name, convert, default in (("entryPrice", float, None), ("sector", unescape_text, "未分类"),
                                            ("leverage", float, 1), ("thesisId", str, None)):
                 if (cell := row.get(name)) is not None:
                     value = cell.strip()
@@ -860,8 +929,23 @@ def import_positions(
         raise HTTPException(422, f"portfolio_csv_row:{reader.line_num}") from None
     if not rows:
         raise HTTPException(422, "portfolio_csv_empty")
+    return rows, {item.instrumentId: _currency(engine, item.instrumentId) for item in rows}
+
+
+@router.post("/portfolio/import/preview")
+def preview_positions(request: PortfolioCSV, engine: Engine, response: Response) -> PositionImportPreview:
+    """Validate a local CSV against one ledger revision without modifying the portfolio."""
+    response.headers["Cache-Control"] = "no-store"
+    rows, currencies = _position_csv(request, engine)
+    return preview_import(engine.store.position_ledger(), rows, currencies)
+
+
+@router.post("/portfolio/import")
+def import_positions(
+    request: PortfolioCSV, engine: Engine, revision: Annotated[int | None, Query(ge=0)] = None,
+) -> list[PortfolioPosition]:
+    rows, currencies = _position_csv(request, engine)
     try:
-        currencies = {item.instrumentId: _currency(engine, item.instrumentId) for item in rows}
         return engine.store.save_positions(rows, currencies, engine.now(), revision=revision, importing=True)
     except PositionConflict as error:
         raise HTTPException(409, str(error)) from None

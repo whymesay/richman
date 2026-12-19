@@ -1,0 +1,29 @@
+.theme-desk, .theme-panel { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.theme-desk { color: var(--secondary); line-height: 1.7; font-size: .91rem; }
+.theme-desk nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: var(--surface-soft); border-radius: 10px; }
+.theme-desk nav a { color: var(--secondary); font-size: .84rem; padding: 6px 14px; border-radius: 7px; text-decoration: none; }
+.theme-desk nav a:hover { color: var(--ink); }
+.theme-desk nav a[aria-current] { color: var(--accent-ink); background: var(--surface); font-weight: 600; box-shadow: 0 1px 3px #0001; }
+.theme-panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--gutter); }
+.theme-desk small { color: var(--muted); font-size: .79rem; }
+.theme-desk :is(h2, b, strong) { color: var(--ink); }
+.theme-desk .theme-focus { background: var(--accent-soft); color: var(--accent-ink); padding: 12px 16px; border-radius: 8px; }
+.theme-focus b { color: inherit; }
+.theme-reading, .theme-panel .signal-local { border-top: 1px solid var(--border); padding-top: 16px; }
+.theme-reading > .signal-meta { margin-top: 3px; }
+.theme-columns, .theme-scenario { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.theme-columns > div, .theme-scenario > div { background: var(--surface-soft); padding: 14px; border-radius: 8px; font-size: .86rem; }
+.theme-columns > div { display: grid; gap: 6px; align-content: start; }
+.theme-columns strong, .theme-scenario strong { display: block; font-size: 1.1rem; margin-top: 4px; }
+.theme-columns label { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+.theme-columns input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--accent); }
+.theme-scenario { grid-template-columns: 1.25fr 1fr 1fr; }
+.theme-panel .cycle-review { margin: 0; }
+@media (max-width: 730px) {
+  .theme-columns { grid-template-columns: 1fr; }
+  .theme-scenario { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .theme-scenario div:first-child { grid-column: 1 / -1; }
+  .theme-scenario > div { font-size: .77rem; padding: 10px; }
+  .theme-scenario strong { font-size: .95rem; }
+  .theme-desk nav a { font-size: .77rem; padding: 6px 7px; }
+}

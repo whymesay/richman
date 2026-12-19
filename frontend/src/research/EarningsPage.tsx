@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { Link, useLoaderData, useNavigation, useSearchParams } from 'react-router';
 import { DateInput, lastCompleteEasternDate } from '../shared/date-field';
 import { FixtureBadge, safeSourceUrl, UtcTime } from '../shared/display';
+import { issuerReports, statementPath } from './claude/api';
 import { PageHeading } from '../shared/page-heading';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
@@ -95,8 +96,8 @@ function CalendarProvenance({ row }: { row: EarningsCalendarRow }) {
 }
 
 function CalendarTable({ rows }: { rows: EarningsCalendarRow[] }) {
-  return <DataTable caption="财报日程与一致预期" stickyFirst numericColumns={[4, 5, 6]}
-    labels={['标的', '财报日期（美东）', '报告期', '确认与来源', '来源预期字段', '公告前快照', '实际披露值']}>
+  return <DataTable caption="财报日程与一致预期" stickyFirst numericColumns={[4, 5, 6, 7, 8]}
+    labels={['标的', '财报日期（美东）', '报告期', '确认与来源', '来源预期字段', '公告前快照', '实际披露值', '实际与预期差', '公告前预期修订']}>
     {rows.map((row) => {
       const basis = row.source === 'alpha_vantage:earnings' ? 'EPS 口径未披露' :
         row.source === 'finnhub:earnings' && row.epsMethod === 'adj' ? '非 GAAP' : row.epsMethod && (epsMethodLabels[row.epsMethod] ?? row.epsMethod);
@@ -124,6 +125,10 @@ function CalendarTable({ rows }: { rows: EarningsCalendarRow[] }) {
         <td className="table-number"><EarningsFigures earnings={row.actualEps} revenue={row.actualRevenue} currency={row.currency} />
           {row.actualAvailableAt && <><br /><small className="research-muted">EPS 首次观察 <UtcTime value={row.actualAvailableAt} /></small></>}
         </td>
+        <td className="table-number">EPS {signed(row.comparison.epsSurprisePct)}<br />
+          <small className="research-muted">营收 {signed(row.comparison.revenueSurprisePct)}</small></td>
+        <td className="table-number">EPS {signed(row.comparison.epsRevisionPct)}<br />
+          <small className="research-muted">营收 {signed(row.comparison.revenueRevisionPct)}</small></td>
       </tr>;
     })}
   </DataTable>;
@@ -317,6 +322,9 @@ export function EarningsPage() {
 
   return <>
     <PageHeading title="财报与预期">
+      {issuerReports.includes(instrument)
+        ? <Link className="research-ghost-link" to={statementPath(instrument)}>本公司财报对比</Link>
+        : <Link className="research-ghost-link" to={statementPath('XNAS:MSFT')}>查看微软财报</Link>}
       <a className="research-ghost-link" href="#earnings-study">查看预期差回放</a>
       <Link className="research-ghost-link" to="/settings">来源设置</Link>
     </PageHeading>
@@ -362,6 +370,10 @@ export function EarningsPage() {
           {calendar.status !== 'demo' && 'Alpha Vantage 每两小时最多请求一次。'}</p>
         {calendar.rows.length > 0 ? <CalendarTable rows={calendar.rows} /> : <StatePanel layout="compact" title="暂无匹配的财报日程"
           description="可调整日期或标的，重新查找已归档信息。" />}
+        {calendar.rows.length > 0 && <details className="research-details"><summary>如何读懂预期差与修订</summary>
+          <p className="research-note">实际与预期差比较实际披露值和公告前最后一次归档预期。修订比较公告前最后一次与第一次归档预期。两者均为差额除以基准绝对值，正值表示高于基准。当前供应商预期不参与计算。</p>
+          <p className="research-note">EPS 与营收分别配对。缺少确认日期、财期、币种、相应口径或有效快照，或基准为零时显示「—」。修订幅度只覆盖本机收集期间。</p>
+        </details>}
       </Panel>
       <Panel title="财报预期差回放" headingId="earnings-study" action={calendar.status === 'demo' && query.toString() !== demoStudy &&
         <Link className="research-ghost-link" to={{ search: demoStudy, hash: '#earnings-study' }}>运行 AAPL 样例</Link>}>

@@ -170,13 +170,14 @@ export function AlertsPage() {
   }
   return <>
     <PageHeading title="提醒中心" description="提醒只保存在本机。达到阈值后，需先退出触发区间才会再次提醒。">
+      <Link className="research-ghost-link" to="/workspace/radar">主动预警</Link>
       {hasEarnings && <button type="button" className="secondary-button" disabled={action.busy}
         onClick={() => apply(refreshEarnings, '已核对财报日历。')}>刷新财报日历</button>}
       <button type="button" className="secondary-button" disabled={action.busy || !active.length}
         onClick={() => apply(runAlertCheck, '已生成研究报告并检查提醒。')}>生成报告并检查</button>
     </PageHeading>
     <div className="research-stack alerts-page">
-      <Notice>{center.automatic ? '自动研究已开启，每份新报告都会检查提醒。' : '自动研究已关闭。点击“生成报告并检查”可手动运行。'}
+      <Notice>{center.automatic ? '定时研究报告已开启，每份新报告都会检查提醒。' : '定时研究报告未开启。点击“生成报告并检查”可手动运行。主动预警独立运行。'}
         刷新财报日历时也会检查财报提醒。</Notice>
       <Feedback message={action.message} problem={action.problem} />
       <div className="research-grid alerts-layout">

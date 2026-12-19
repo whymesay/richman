@@ -1,0 +1,22 @@
+.tic-split { container-type: inline-size; margin: 14px 0; padding-block: 12px; border-block: 1px solid var(--border); font-variant-numeric: tabular-nums; font-size: .84rem; }
+.tic-split-head, .tic-split-head > div { display: flex; align-items: center; gap: 6px; }
+.tic-split-head { justify-content: space-between; flex-wrap: wrap; }
+.tic-split-head button { border-radius: 5px; border: 1px solid var(--border); padding: 6px 10px; font: inherit; background: transparent; color: var(--secondary); cursor: pointer; }
+.tic-split-head [aria-pressed=true] { border-color: currentColor; color: var(--primary); }
+.tic-split table { border-collapse: collapse; margin-block: 12px; width: 100%; text-align: right; }
+.tic-split :is(th,td) { padding: 8px 2px; border-bottom: 1px solid var(--border); }
+.tic-split th { font-weight: 500; }
+.tic-split th:first-child { text-align: left; }
+.tic-split tbody tr:last-child { font-weight: 650; }
+.tic-split ol { padding: 0; margin: 8px 0; list-style: none; }
+.tic-split li { display: grid; margin: 0; grid-template-columns: 5em 1fr 6em; gap: 6px; align-items: center; min-height: 25px; }
+.tic-net { position: relative; display: block; height: 100%; }
+.tic-net::before { content: ''; position: absolute; background: var(--secondary); inset: 0 auto 0 50%; width: 1px; }
+.tic-net i { position: absolute; top: 25%; height: 50%; }
+.tic-split li b { font-weight: 500; text-align: right; }
+.tic-split summary { color: var(--primary); cursor: pointer; }
+.tic-split small { display: block; color: var(--secondary); margin-top: 9px; line-height: 1.6; }
+@container (max-width: 430px) {
+  .tic-split table { font-size: .73rem; }
+  .tic-split li { font-size: .76rem; }
+}

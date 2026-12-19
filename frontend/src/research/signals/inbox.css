@@ -1,0 +1,63 @@
+.radar-bell { position: relative; }
+.radar-bell b { position: absolute; right: -3px; top: -2px; min-width: 16px; line-height: 16px; padding-inline: 3px; border-radius: 12px; background: var(--primary); color: var(--primary-on); font-size: 10px; font-weight: 750; }
+.radar-toast { position: fixed; bottom: 18px; right: 16px; z-index: 30; display: flex; gap: 16px; align-items: center; max-width: min(420px, calc(100vw - 32px)); overflow-wrap: anywhere; padding: 14px 18px; border: 1px solid var(--accent-border); background: var(--surface-elevated); color: var(--ink); box-shadow: 0 10px 30px #0002; border-radius: 10px; font-size: .88rem; }
+.radar-toast a { color: inherit; text-decoration: none; line-height: 1.5; }
+.radar-toast a:hover { text-decoration: underline; }
+.radar-toast strong { display: block; color: var(--accent-ink); font-size: .78rem; margin-bottom: 4px; }
+.radar-toast button { background: transparent; color: var(--secondary); border: 0; padding: 6px; cursor: pointer; }
+@media (max-width: 720px) {
+  .radar-toast { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+}
+
+.radar-brief {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  margin: 0 0 18px; padding: 15px var(--gutter); min-width: 0; overflow-wrap: anywhere;
+}
+.radar-brief header, .radar-brief header strong, .radar-brief article > div {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.radar-brief header { justify-content: space-between; font-size: .88rem; }
+.radar-brief > div { display: grid; gap: 14px 28px; grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr)); }
+.radar-brief article { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 12px; min-width: 0; }
+.radar-brief article > div, .radar-brief small, .radar-brief time { color: var(--muted); font-size: .76rem; }
+.radar-brief time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.radar-brief article span { color: var(--accent-ink); font-weight: 600; }
+.radar-brief article[data-direction="opportunity"] span { color: var(--positive, var(--accent-ink)); }
+.radar-brief article[data-direction="risk"] span { color: var(--negative, var(--accent-ink)); }
+.radar-brief p { line-height: 1.65; font-size: .83rem; color: var(--secondary); margin: 6px 0; }
+.radar-brief a { color: var(--accent-ink); text-decoration: none; font-size: .81rem; }
+.radar-brief article a { color: var(--ink); font-weight: 620; display: inline-block; font-size: .93rem; margin-top: 7px; }
+.radar-brief a:hover { text-decoration: underline; }
+.radar-brief summary { color: var(--muted); cursor: pointer; font-size: .79rem; }
+.radar-brief article { display: flex; flex-direction: column; align-items: stretch; }
+.radar-brief article > div:first-child { margin-bottom: 2px; }
+.radar-brief article > p:last-of-type { padding-bottom: 8px; }
+.radar-brief article > .brief-review {
+  border-left: 2px solid var(--accent); padding-left: 10px; margin: auto 0 12px; gap: 3px 10px;
+}
+.brief-review .brief-result { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; width: 100%; flex-wrap: wrap; }
+.brief-result b { color: var(--ink); }
+.brief-result b[data-verdict="supports"] { color: var(--positive, var(--ink)); }
+.brief-result b[data-verdict="challenges"] { color: var(--warn); }
+.brief-review .brief-match { border-top: 1px solid var(--border); padding-top: 8px; }
+.brief-review :is(.brief-baseline, .brief-due) { width: 100%; line-height: 1.55; }
+.radar-brief article .brief-review a { color: var(--accent-ink); font-size: .81rem; margin: 3px 0 0; font-weight: 550; }
+.radar-brief article .brief-review p { width: 100%; }
+.radar-brief article footer { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; margin-top: 2px; }
+.radar-brief article footer a { color: var(--secondary); font-weight: 500; font-size: .76rem; margin: 0 0 0 auto; }
+.radar-brief article footer details[open] { width: 100%; }
+.radar-brief article footer details[open] > summary { margin-bottom: 8px; color: var(--accent-ink); }
+.radar-brief article .brief-due time { color: inherit; margin-left: 0; }
+@media (max-width: 720px) {
+  .radar-brief > div { gap: 6px; }
+  .radar-brief article:not(:first-child) .brief-review { margin-top: 6px; }
+  .radar-brief article footer summary { padding-block: 6px; }
+}
+
+.radar-brief header nav { display: flex; align-items: center; gap: 8px 15px; flex-wrap: wrap; }
+
+.radar-pulse { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; margin-top: 12px; color: var(--muted); font-size: .78rem; line-height: 1.6; }
+.radar-pulse a { color: var(--secondary); font-size: inherit; }
+.radar-pulse a:first-child { color: var(--positive, var(--accent-ink)); }
+.radar-pulse a[data-warning=true], .radar-pulse a[data-warning=true] time { color: var(--warn); }
+.radar-pulse time { margin: 0; font-size: inherit; color: inherit; }

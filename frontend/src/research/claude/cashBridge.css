@@ -1,0 +1,22 @@
+.cash-bridge {
+  color: var(--secondary);
+  font-size: .84rem;
+  line-height: 1.65;
+  margin-block: 12px;
+  padding-block: 12px;
+  border-block: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.cash-bridge > strong { color: var(--text); }
+.cash-bridge summary { color: var(--primary); cursor: pointer; }
+.cash-bridge p { margin: 6px 0; }
+.cash-bridge table { border-collapse: collapse; width: 100%; text-align: right; margin-block: 8px; }
+.cash-bridge :is(th, td) { padding: 6px 2px; border-bottom: 1px solid var(--border); }
+.cash-bridge th:first-child { text-align: left; font-weight: 500; }
+.cash-bridge caption { color: var(--muted); margin: 4px 0; text-align: left; }
+.cash-bridge tfoot { font-weight: 600; }
+.cash-bridge td { white-space: nowrap; }
+@container (max-width: 380px) {
+  .cash-bridge table { font-size: .72rem; }
+}

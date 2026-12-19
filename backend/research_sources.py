@@ -1,7 +1,7 @@
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
@@ -10,6 +10,7 @@ from io import StringIO
 from ipaddress import ip_address
 from itertools import islice
 from os import environ
+from threading import Lock
 from time import monotonic
 from typing import Annotated, Literal, Self
 from urllib.parse import parse_qsl, urlsplit
@@ -18,6 +19,7 @@ from zoneinfo import ZoneInfo
 import csv
 import json
 import re
+import zlib
 
 import httpx
 from icalendar import Calendar, Event
@@ -322,23 +324,39 @@ def _client() -> httpx.Client:
 def _fetch[T](
     client: httpx.Client, url: str, parse: Callable[[bytes], T], *,
     params: dict[str, str] | None = None, headers: dict[str, str] | None = None,
-    max_bytes: int = _MAX_RESPONSE_BYTES, timeout: float = _REQUEST_TIMEOUT,
+    max_bytes: int = _MAX_RESPONSE_BYTES, timeout: float = _REQUEST_TIMEOUT, allow_gzip: bool = False,
 ) -> T | None:
     try:
         deadline = monotonic() + max(_RESPONSE_DEADLINE, timeout)
+        if allow_gzip:
+            headers = {**(headers or {}), "Accept-Encoding": "gzip"}
         with client.stream("GET", url, params=params, headers=headers, timeout=timeout) as response:
             response.raise_for_status()
-            if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+            if encoding != "identity" and not (allow_gzip and encoding == "gzip"):
                 return None
-            if int(response.headers.get("Content-Length", "0")) > max_bytes:
+            if not 0 <= int(response.headers.get("Content-Length", "0")) <= max_bytes:
                 return None
             content = bytearray()
-            for chunk in response.iter_bytes():
+            # HTTPX's decoded iterator can allocate past the limit before it
+            # yields. Bound compressed bytes and decompressed output separately.
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
+            wire = 0
+            for chunk in response.iter_raw() if decoder else response.iter_bytes():
+                wire += len(chunk)
+                if wire > max_bytes or monotonic() > deadline:
+                    return None
+                if decoder:
+                    chunk = decoder.decompress(chunk, max_bytes - len(content) + 1)
+                    if decoder.unconsumed_tail or decoder.unused_data:
+                        return None
                 if len(content) + len(chunk) > max_bytes or monotonic() > deadline:
                     return None
                 content.extend(chunk)
+            if decoder and not decoder.eof:
+                return None
         return parse(bytes(content))
-    except (httpx.HTTPError, httpx.InvalidURL, csv.Error, ET.ParseError, ValueError, RecursionError):
+    except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, csv.Error, ET.ParseError, ValueError, RecursionError, zlib.error):
         return None
 
 
@@ -790,6 +808,16 @@ def _record_documents(batch: SourceBatch, source: str, documents: list[SourceDoc
         batch.documents.extend(documents)
 
 
+@dataclass
+class _ReportSeries:
+    # One slot per catalog series and configured sources instance, bounded even under concurrent tasks.
+    lock: Lock = field(default_factory=Lock)
+    as_of: date | None = None
+    collected: datetime | None = None
+    series: MacroSeries | None = None
+    status: SourceMeta | None = None
+
+
 @dataclass(frozen=True, repr=False)
 class ResearchSources:
     _fred_key: str
@@ -801,6 +829,9 @@ class ResearchSources:
     _gdelt_key: str
     macro_vendors: tuple[str, ...]
     filing_vendors: tuple[str, ...]
+    _report_cache: dict[str, _ReportSeries] = field(
+        default_factory=lambda: {key: _ReportSeries() for key in _DEFAULT_FRED_SERIES}, init=False, compare=False,
+    )
 
     @property
     def has_rss_feeds(self) -> bool:
@@ -1063,6 +1094,23 @@ class ResearchSources:
                     batch.statuses[index] = _status(partial[0].source, partial, partial[0].publishedAt).model_copy(update={"status": "stale"})
                     batch.documents.extend(partial)
 
+    def _report_series(self, client: httpx.Client, series_id: str, as_of: date,
+                       now: datetime) -> tuple[MacroSeries | None, list[SourceMeta]]:
+        slot = self._report_cache[series_id]
+        with slot.lock:
+            if (slot.as_of == as_of and slot.collected is not None and slot.series and slot.status
+                    and timedelta(0) <= now - slot.collected < timedelta(hours=6)):
+                return slot.series.model_copy(deep=True), [slot.status.model_copy()]
+            statuses = []
+            points = self._get_macro(client, series_id, as_of, statuses)
+            series = _series(series_id, points) if points else None
+            # Recheck failovers and partial results on the next collection. Explicit historical
+            # lookups and event verification have their own cutoffs and bypass this cache.
+            if series and len(self.macro_vendors) == 1 and len(statuses) == 1 and statuses[0].status == "fresh":
+                slot.as_of, slot.collected = as_of, now
+                slot.series, slot.status = series.model_copy(deep=True), statuses[0].model_copy()
+            return series, statuses
+
     def collect(self, now: datetime) -> SourceBatch:
         """Collect bounded official and configured sources, treating a naive cutoff as UTC."""
         batch = SourceBatch(statuses=[_status(source, None) for source in self._config_errors])
@@ -1074,19 +1122,19 @@ class ResearchSources:
             today = now.astimezone(_FRED_TIMEZONE).date()
             # Only completed FRED calendar days are safe for a day-granular vintage at an instant cutoff.
             as_of = today - timedelta(days=1)
+            def collect_series(key):
+                return self._report_series(client, key, as_of, now)
+
             if self.macro_vendors == ("fred",) and not self._fred_key:
-                # Public vintage exports can spend several seconds generating each CSV.
-                # Keep the fan-out small and merge in catalog order, not completion order.
+                # Public exports may be slow. Bound the fan-out and preserve catalog order.
                 with ThreadPoolExecutor(max_workers=3) as pool:
-                    results = pool.map(lambda key: self._get_fred(client, key, as_of), _DEFAULT_FRED_SERIES)
-                    for series_id, points in zip(_DEFAULT_FRED_SERIES, results, strict=True):
-                        batch.statuses.append(_status(f"fred:{series_id}", points))
-                        if points:
-                            batch.macro.append(_series(series_id, points))
+                    results = list(pool.map(collect_series, _DEFAULT_FRED_SERIES))
             else:
-                for series_id in _DEFAULT_FRED_SERIES:
-                    if points := self._get_macro(client, series_id, as_of, batch.statuses):
-                        batch.macro.append(_series(series_id, points))
+                results = map(collect_series, _DEFAULT_FRED_SERIES)
+            for series, statuses in results:
+                batch.statuses.extend(statuses)
+                if series:
+                    batch.macro.append(series)
             if self._fred_key:
                 self._collect_fred_calendar(client, batch, today)
             elif "fred" in self.macro_vendors:

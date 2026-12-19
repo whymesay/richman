@@ -78,6 +78,37 @@ class ResearchSourcesTest(TestCase):
         self.assertNotIn("feed-private-token", repr(statuses))
         self.client.assert_not_called()
 
+    def test_reuse_only_successful_completed_vintages_and_preserve_original_metadata(self):
+        def upstream(request):
+            if request.url.path.endswith("/observations"):
+                if request.url.params["series_id"] == "DGS2":
+                    return httpx.Response(503)
+                return httpx.Response(200, json={"observations": [observation("2024-02-12", 4.5)]})
+            return httpx.Response(200, json={"release_dates": []})
+
+        self.upstream = upstream
+        sources = self.sources(fred_key=FRED_KEY)
+        now = datetime(2024, 3, 2, 12, tzinfo=UTC)
+        first = sources.collect(now)
+        fetched = first.macro_status("UNRATE").fetchedAt
+        first.macro_status("UNRATE").status = "stale"
+        first.macro[0].observations[0].value = -1
+        self.requests.clear()
+        second = sources.collect(now + timedelta(hours=1))
+        calls = [r.url.params["series_id"] for r in self.requests if r.url.path.endswith("/observations")]
+        self.assertEqual(calls, ["DGS2"])
+        self.assertEqual(second.macro_status("UNRATE").fetchedAt, fetched)
+        self.assertEqual(second.macro_status("UNRATE").status, "fresh")
+        self.assertEqual(second.macro[0].observations[0].value, 4.5)
+        self.assertTrue(any(r.url.path.endswith("/dates") for r in self.requests))
+        self.requests.clear()
+        sources.macro_at("CPIAUCSL", date(2024, 3, 1))
+        self.assertEqual(len(self.requests), 1)
+        for cutoff in (now + timedelta(hours=6), now + timedelta(hours=17), now + timedelta(hours=18)):
+            self.requests.clear()
+            sources.collect(cutoff)
+            self.assertEqual(sum(r.url.path.endswith("/observations") for r in self.requests), 6)
+
     def test_macro_at_filters_vintages_and_returns_ascending_finite_points(self):
         def upstream(request):
             self.assertEqual(request.url.host, "api.stlouisfed.org")

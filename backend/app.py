@@ -30,9 +30,12 @@ from .massive_stocks import MassiveUsEquityProvider
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, LatestQuote, Overview
 from .notifications import brief_notifier_from_env, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
-from .research import ResearchEngine, research_database_path
+from .research import ResearchEngine, public_database_path, research_database_path
 from .research_api import router as research_router
 from .research_alerts_api import router as alerts_router
+from .research_claude_api import router as claude_router
+from .research_alert_impact import router as impact_router
+from .research_radar_api import router as radar_router
 from .research_cashflow_api import router as cashflow_router
 from .research_wealth_api import router as wealth_router
 from .research_boards import router as boards_router
@@ -70,6 +73,7 @@ def create_app(
     crypto_provider: MarketDataProvider | None = None,
     brief_notifier: Apprise | None = None,
     research_store: ResearchStore | None = None,
+    public_research_store: ResearchStore | None = None,
     research_automatic: bool = False,
     news_vendors: NewsVendors | None = None,
     credentials: CredentialStore | None = None,
@@ -85,6 +89,8 @@ def create_app(
                 yield
         finally:
             app.state.research.store.close()
+            if app.state.research.public_store is not app.state.research.store:
+                app.state.research.public_store.close()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -283,6 +289,7 @@ def create_app(
                      else getattr(initial_market.crypto, "minute_closes", None))
     app.state.research = ResearchEngine(
         store, {item.id: item for item, _ in initial_market.instruments.values()}, current_overview,
+        public_store=public_research_store,
         automatic=research_automatic, intraday=intraday, overview_from=overview_from,
         minute_closes=minute_closes, credentials=credential_store, feed_preferences=feed_preferences, integrations=integrations,
     )
@@ -291,6 +298,9 @@ def create_app(
     app.include_router(alerts_router)
     app.include_router(wealth_router)
     app.include_router(cashflow_router)
+    app.include_router(claude_router)
+    app.include_router(radar_router)
+    app.include_router(impact_router)
     app.include_router(boards_router)
     app.include_router(quality_router)
     return app
@@ -298,6 +308,7 @@ def create_app(
 
 def create_app_from_env(*, credentials: CredentialStore | None = None) -> FastAPI:
     path = research_database_path()
+    public_path = public_database_path()
     credential_store = credentials if credentials is not None else CredentialStore(path)
     integrations = Integrations(credential_store)
     store = ResearchStore(path)
@@ -331,6 +342,8 @@ def create_app_from_env(*, credentials: CredentialStore | None = None) -> FastAP
         directory=directory,
         integrations=integrations,
         research_store=store,
+        public_research_store=(ResearchStore(public_path)
+                               if public_path is not None and public_path.resolve() != path.resolve() else None),
         feed_preferences=preferences,
         research_automatic=integrations.values.get("RICHMAN_RESEARCH_AUTO", "1") == "1",
     )

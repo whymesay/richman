@@ -67,6 +67,11 @@ def research_database_path() -> Path:
     return DEFAULT_DB if demo_data_enabled() else DEFAULT_DB.with_name("research-live.sqlite3")
 
 
+def public_database_path() -> Path | None:
+    path = getenv("RICHMAN_PUBLIC_RESEARCH_DB")
+    return Path(path).expanduser() if path and not demo_data_enabled() else None
+
+
 def next_run(task: MonitorDraft, now: datetime) -> datetime:
     if task.trigger not in ("premarket", "close", "weekly"):
         tracking = task.polymarketTracking
@@ -132,14 +137,21 @@ class ResearchEngine:
         minute_closes: Callable[[str, datetime, datetime], tuple[str, float, float] | None] | None = None,
         credentials: CredentialStore | None = None, expectation_provider: ExpectationProvider | None = None,
         feed_preferences: FeedPreferences | None = None, integrations: Integrations | None = None,
+        public_store: ResearchStore | None = None,
     ):
         self.store = store
+        self.public_store = public_store if public_store is not None else store
         self.instruments = instruments
         self.overview = overview
         self.overview_from = overview_from
         self.intraday = intraday
         self.minute_closes = minute_closes
         self.automatic = automatic
+        self.radar_enabled = (getenv("RICHMAN_RADAR_ENABLED") == "1" and not demo_data_enabled()
+                              and not self.public_store.read_only
+                              and (public_store is not None or (public_database_path() is not None
+                                   and self.public_store.path is not None
+                                   and public_database_path().resolve() == self.public_store.path.resolve())))
         self.credentials = credentials if credentials is not None else CredentialStore(store.path)
         self._credential_lock = Lock()
         self.integrations = integrations or Integrations(self.credentials, automatic=automatic)
@@ -358,6 +370,9 @@ class ResearchEngine:
     @asynccontextmanager
     async def schedule(self, markets: PredictionMarkets):
         tasks = []
+        if self.radar_enabled:
+            from .research_radar import run_radar
+            tasks.append(asyncio.create_task(run_radar(self.public_store, self.now)))
         if self.automatic:
             tasks.append(asyncio.create_task(self._loop(markets)))
             if not self.cpi_sync.offline:

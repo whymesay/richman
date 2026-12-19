@@ -86,6 +86,103 @@ class ResearchBackupTest(TestCase):
             self.assertEqual(client.get('/api/v1/instruments').status_code, 200)
             self.assertEqual(client.get(f'{ROOT}/status').status_code, 500)
 
+    def test_public_only_wal_export_retains_charges_and_omits_private_tables_and_freed_pages(self):
+        from backend.research_claude import analyze
+        from backend.research_public_check import check
+        from backend.research_public_packets import public_packet
+        from backend.tests.test_public_mcp import seed
+        from backend.tests.test_research_claude import CONFIG, result
+
+        public = self.directory / 'public #?.sqlite3'
+        seed(public)
+        store = ResearchStore(public)
+        self.addCleanup(store.close)
+        _, packet = public_packet(store, 'curve', NOW)
+        with patch('backend.research_claude._invoke', return_value=result()):
+            recorded = analyze(store, CONFIG, packet, NOW)
+        with closing(sqlite3.connect(public)) as writer, patch.dict('os.environ', {
+                'RICHMAN_PUBLIC_RESEARCH_DB': str(public)}):
+            writer.executescript("""
+                PRAGMA secure_delete=OFF;
+                INSERT INTO portfolio_position VALUES ('XNAS:MU', 'holding-never-copy');
+                INSERT INTO research_thesis VALUES ('private', 1, 'personal-never-copy');
+                INSERT INTO personal_notes VALUES ('deleted-never-copy');
+                DELETE FROM personal_notes WHERE note='deleted-never-copy';
+                INSERT INTO public_source_pause VALUES ('fred','2026-12-03T10:00:00+00:00');
+                INSERT INTO public_request_hold VALUES ('hold','2026-12-02','2026-12-02T16:01:00+00:00',1);
+                INSERT INTO public_request_usage VALUES ('2026-12-02','treasury',2,1234);
+                INSERT INTO radar_chip_basis VALUES ('market','{}',0);
+                INSERT INTO radar_chip_rates VALUES ('rates','{}');
+                INSERT INTO radar_reserve_funding VALUES ('reserves','{}');
+                INSERT INTO radar_gateway_state VALUES (1,1,'host-never-copy','host-never-copy');
+            """)
+            writer.execute("UPDATE public_request_usage SET attempts=9")
+            main(['backup', '--public-only', str(self.backup)])
+        self.assertFalse(self.database.exists())
+        main(['restore', str(self.backup), str(self.restored)])
+        for path in (self.backup, self.restored):
+            self.assertEqual(S_IMODE(path.stat().st_mode), 0o600)
+            self.assertFalse(path.with_name(path.name + '-wal').exists())
+            raw = path.read_bytes()
+            self.assertNotIn(b'never-copy', raw)
+            self.assertNotIn(b'unrelated private text', raw)
+            with closing(sqlite3.connect(path)) as archive:
+                for name, key in (('chip_basis', 'market'), ('chip_rates', 'rates'), ('reserve_funding', 'reserves')):
+                    self.assertEqual(archive.execute(f'SELECT event FROM radar_{name}').fetchall(), [(key,)])
+            summary = check(path, CONFIG, NOW)
+            self.assertEqual(summary['reports'], {'verified': 1, 'invalid': 0})
+            self.assertTrue(summary['topics']['curve']['reusable'])
+            self.assertEqual(summary['daily']['pendingRequests'], 1)
+            self.assertEqual(summary['daily']['requests'], 2)
+            self.assertEqual(summary['daily']['responseBytes'], 1234)
+            self.assertEqual(summary['daily']['estimatedUsd'], recorded.estimatedUsd)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertFalse(db.execute('SELECT * FROM portfolio_position').fetchall())
+                self.assertFalse(db.execute('SELECT * FROM research_thesis').fetchall())
+                self.assertEqual(db.execute('SELECT provider FROM public_source_pause').fetchall(), [('fred',)])
+        with patch('backend.research_claude._invoke', side_effect=AssertionError('duplicate charge')):
+            restored = ResearchStore(self.restored)
+            self.addCleanup(restored.close)
+            reopened = analyze(restored, CONFIG, packet, NOW)
+            self.assertTrue(reopened.cached)
+            self.assertEqual(reopened.id, recorded.id)
+
+    def test_public_restore_retains_history_and_cash_bases_without_another_request(self):
+        from backend.research_apple_import import attach
+        from backend.research_public import quarter_key, refresh_feed
+        from backend.research_quarters import quarter_series
+        from backend.tests.test_research_apple_cash import batch
+
+        store = ResearchStore(self.database)
+        self.addCleanup(store.close)
+        for q in (4, 2, 1):
+            item = batch(q)
+            key = 'apple_ir' if q == 4 else quarter_key('apple_ir', item.facts[0].date)
+            with patch('backend.research_public.fetch_public', return_value=item):
+                refresh_feed(store, key, NOW)
+        with patch('backend.research_apple_import.apple_report', return_value=batch(3)):
+            attach(self.database, b'fixture', NOW)
+        with patch('backend.research_public.fetch_public', side_effect=AssertionError):
+            original = quarter_series(store, 'XNAS:AAPL', NOW)
+            self.assertTrue(original.continuous)
+            self.assertTrue(original.rows[1].imported)
+            self.assertTrue(all(row.cash for row in original.rows))
+            main(['backup', '--source', str(self.database), '--public-only', str(self.backup)])
+            main(['restore', str(self.backup), str(self.restored)])
+            restored = ResearchStore(self.restored, read_only=True)
+            self.addCleanup(restored.close)
+            self.assertEqual(quarter_series(restored, 'XNAS:AAPL', NOW), original)
+
+    def test_public_only_refuses_overwrite_and_missing_ledger(self):
+        with ResearchStore(self.database).connect() as db:
+            db.execute('DROP TABLE claude_research_call')
+        self.assertIn('Missing public research', self.rejected(
+            'backup', '--public-only', '--source', self.database, self.backup))
+        self.assertFalse(self.backup.exists())
+        with patch.dict('os.environ', {'RICHMAN_PUBLIC_RESEARCH_DB': str(self.backup)}):
+            self.assertIn('configured research database', self.rejected('backup', self.backup))
+        self.assertFalse(self.backup.exists())
+
     def test_read_only_restore_before_cpi_migration_remains_usable_and_unchanged(self):
         with closing(sqlite3.connect(self.database)) as db:
             db.executescript(SCHEMA)

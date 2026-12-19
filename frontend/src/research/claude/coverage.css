@@ -1,0 +1,2 @@
+.coverage-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 12px; margin: 14px 0; }
+.coverage-controls input[type="range"] { width: 100%; min-width: 0; padding: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }

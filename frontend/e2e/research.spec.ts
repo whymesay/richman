@@ -73,6 +73,21 @@ test('generates a demo report and reopens its archived evidence', async ({ page 
   await expect(correlationCitation).toBeFocused();
 });
 
+test('restores the jump trigger after activation without pointer focus and respects a keyboard origin', async ({ page }) => {
+  await page.goto('/macro');
+  const heading = page.getByRole('heading', { name: '宏观经济', exact: true });
+  const trigger = page.getByRole('button', { name: '快速跳转' });
+  const dialog = page.getByRole('dialog', { name: '快速跳转' });
+  await heading.focus();
+  await trigger.evaluate(element => (element as HTMLButtonElement).click());
+  await dialog.getByRole('searchbox').press('Escape');
+  await expect(trigger).toBeFocused();
+  await heading.focus();
+  await page.keyboard.press('Control+k');
+  await dialog.getByRole('searchbox').press('Escape');
+  await expect(heading).toBeFocused();
+});
+
 test('searches and opens a page with the keyboard, and restores focus on Escape', async ({ page }) => {
   const desktopViewport = page.viewportSize()!;
   await page.goto('/macro');

@@ -1,0 +1,36 @@
+.review-print { display: none; }
+
+@media print {
+  @page review { size: A4 portrait; margin: 16mm 17mm; }
+  html:has(.review-print), body:has(> .review-print) {
+    display: block; margin: 0; padding: 0; height: auto; min-height: auto; width: auto;
+    overflow: visible; color-scheme: light; background: white;
+  }
+  body:has(> .review-print) > :not(.review-print) { display: none !important; }
+  .review-print {
+    display: block; page: review; color: #172336; font: 10.8pt/1.7 "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  }
+  .review-print article + article { break-before: page; }
+  .review-print header, .review-print h1, .review-print h2 { display: flex; align-items: baseline; gap: 4mm; }
+  .review-print header { border-bottom: 2pt solid #172336; padding-bottom: 2mm; font-size: 9pt; }
+  .review-print header b { font: 750 16pt Arial, sans-serif; letter-spacing: -.6pt; }
+  .review-print header span:last-child, .review-print h1 small { margin-left: auto; color: #a1430d; }
+  .review-print h1 { font-size: 20pt; margin: 5mm 0 0; }
+  .review-print h1 small { font-size: 10pt; }
+  .review-print .paper-meta, .review-print footer, .review-print small { font-size: 9pt; color: #49596b; }
+  .review-print h2, .review-print caption { font-weight: 650; line-height: 1.6; font-size: 11pt; text-align: left; margin: 0 0 1mm; }
+  .review-print h2 small { font-weight: 400; }
+  .review-print p { margin: 0; }
+  .review-print section, .review-print footer { margin-top: 6mm; break-inside: avoid; }
+  .review-print .paper-update { border-left: 2pt solid #c56229; padding-left: 4mm; }
+  .review-print table { margin-top: 6mm; width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .review-print caption { font-weight: 650; }
+  .review-print tr { break-inside: avoid; }
+  .review-print th, .review-print td { vertical-align: top; border-bottom: .6pt solid #ccd3dc; text-align: left; padding: 2mm 1mm; font-size: 9pt; }
+  .review-print th:first-child { width: 34%; }
+  .review-print th:last-child { width: 14%; }
+  .review-print td small { display: block; font-size: 8.2pt; }
+  .review-print td a { text-decoration: underline; color: #19506c; }
+  .review-print footer div { margin-top: 1.5mm; }
+}

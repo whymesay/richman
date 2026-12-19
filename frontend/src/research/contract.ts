@@ -358,7 +358,153 @@ export interface Portfolio {
     scenarioDefinitions: { id: string; label: string; rateShockBps: number | null }[] };
 }
 
+export interface RiskMember {
+  windowStart: string;
+  availableSessions: number;
+  dailyReturnsPct: number[] | null;
+  instrumentId: string;
+  source: string;
+  snapshotId: string;
+  priceDate: string;
+  stale: boolean;
+  weightPct: number | null;
+  contributionPct: number | null;
+  volatilityPct: number | null;
+  cmf20: number | null;
+  weakDayContributionPp: number | null;
+}
+
+export interface RiskDay {
+  sessionDate: string;
+  changePct: number | null;
+  drawdownPct: number;
+  weakDay: boolean;
+}
+
+export interface CpiReaction {
+  referenceMonth: string;
+  releasedAt: string;
+  sourceUrl: string | null;
+  baseDate: string;
+  dayZero: string;
+  returnD0Pct: number;
+  returnD5Pct: number | null;
+  largestMover: string;
+  contributionPp: number;
+}
+
+interface FactorSlope {
+  per10Bp: number;
+  omitOneMin: number | null;
+  omitOneMax: number | null;
+}
+
+export interface RateCheckpoint {
+  sessionDate: string;
+  nominalPct: number;
+  realPct: number;
+  paired: number;
+  issue: 'short_history' | 'flat' | 'collinear' | null;
+  fit: {
+    start: string;
+    through: string;
+    interceptPp: number;
+    realPer10Bp: number;
+    compensationPer10Bp: number;
+    rSquared: number;
+    realRangeBp: [number, number];
+    compensationRangeBp: [number, number];
+  } | null;
+}
+
+export interface RiskGroup {
+  alignedSessions: number;
+  rateCheckpoints: RateCheckpoint[];
+  rateFactors: {
+    paired: number;
+    start: string | null;
+    end: string | null;
+    issue: 'short_history' | 'flat' | 'collinear' | null;
+    factorCorrelation: number | null;
+    rSquared: number | null;
+    real: FactorSlope | null;
+    compensation: FactorSlope | null;
+  } | null;
+  fomcReactions: {
+    sourceUrl: string;
+    baseDate: string;
+    dayZero: string;
+    dayFive: string | null;
+    returnD0Pct: number;
+    returnD5Pct: number | null;
+    decision: { dateOfStatement: string; lowerBp: number; upperBp: number; changeBp: number } | null;
+    afterD0Pct: number | null;
+    twoYearD0Bp: number | null;
+    twoYearD5Bp: number | null;
+    tenYearD0Bp: number | null;
+    tenYearD5Bp: number | null;
+    largestMover: string;
+    contributionPp: number;
+  }[];
+  rateExposure: {
+    paired: number;
+    start: string | null;
+    end: string | null;
+    correlation: number | null;
+    slopePpPer10Bp: number | null;
+    largestMoves: { start: string; end: string; moveBp: number; groupReturnPct: number }[];
+  } | null;
+  cpiReactions: CpiReaction[];
+  assetClass: 'equity' | 'crypto';
+  currency: string;
+  demo: boolean;
+  members: RiskMember[];
+  issue: 'short_history' | 'dates_mismatch' | null;
+  start: string | null;
+  end: string | null;
+  marketValue: number | null;
+  volatilityPct: number | null;
+  maxDrawdownPct: number | null;
+  worstDay: string | null;
+  worstReturnPct: number | null;
+  peakDate: string | null;
+  troughDate: string | null;
+  recoveryDate: string | null;
+  weakDayMeanPct: number | null;
+  path: RiskDay[] | null;
+}
+
+export interface TradeFlow {
+  currency: string;
+  instrumentId: string;
+  trades: number;
+  bought: number;
+  sold: number;
+  fees: number;
+  netInvested: number;
+}
+
+export interface RiskReview {
+  publicSources: {
+    source: 'treasury' | 'tips' | 'fomc';
+    state: 'ok' | 'empty' | 'unavailable' | 'refreshing';
+    through: string | null;
+    fetchedAt: string | null;
+    observations: number;
+  }[];
+  asOf: string;
+  revision: number;
+  sessions: number;
+  groups: RiskGroup[];
+  missing: string[];
+  leveraged: string[];
+  flowSince: string;
+  flows: TradeFlow[];
+}
+
 export interface ScreenerRow {
+  cmf5: number | null;
+  cmf20: number | null;
   instrumentId: string;
   symbol: string;
   name: string;
@@ -389,6 +535,12 @@ export interface Screener {
 export type EarningsProvider = 'issuer' | 'alpha_vantage:earnings' | 'finnhub:earnings' | 'massive:benzinga';
 
 export interface EarningsCalendarRow {
+  comparison: {
+    epsSurprisePct: number | null;
+    revenueSurprisePct: number | null;
+    epsRevisionPct: number | null;
+    revenueRevisionPct: number | null;
+  };
   id: string;
   instrumentId: string;
   symbol: string;

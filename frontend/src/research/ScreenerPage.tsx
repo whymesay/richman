@@ -24,6 +24,8 @@ const columns = [
   { key: 'return20Pct', label: '20 期涨跌' },
   { key: 'relative20Pp', label: '20 期相对收益' },
   { key: 'relativeVolume20', label: '20 期量比' },
+  { key: 'cmf5', label: 'CMF 5' },
+  { key: 'cmf20', label: 'CMF 20' },
   { key: 'rsi14', label: 'RSI 14' },
 ] as const;
 type SortMetric = typeof columns[number]['key'];
@@ -170,6 +172,8 @@ export function ScreenerPage() {
                   </small>}
                 </td>
                 <td className="table-number">{row.relativeVolume20 === null ? '—' : `${formatNumber(row.relativeVolume20)}×`}</td>
+                <td className="table-number">{row.cmf5?.toFixed(3) ?? '—'}</td>
+                <td className="table-number">{row.cmf20?.toFixed(3) ?? '—'}</td>
                 <td className="table-number">{formatNumber(row.rsi14)}</td>
                 <td>{row.aboveSma50 === null ? '—' : row.aboveSma50 ? '高于均线' : '不高于均线'}</td>
                 <td>{row.sessionDate ? <time dateTime={row.sessionDate}>{row.sessionDate}</time> : '—'}
@@ -188,6 +192,7 @@ export function ScreenerPage() {
         <div className="screener-foot">
           <details className="research-details"><summary>指标口径</summary>
             <p className="research-muted">美股按完整交易日计期，对比 SPY。加密货币按完整 UTC 日线计期，USD 交易对对比 BTC/USD。相对收益是同一窗口两者的 20 期收益率之差，正值表示跑赢基准，负值表示跑输基准。样例与实际行情分别计算。</p>
+            <p className="research-muted">资金流向指标 CMF 用成交量加权计算近 5 或 20 期收盘价在日内区间的位置，范围为 −1 至 1。正值偏向高点，负值偏向低点。平价日按中性处理，缺量或总量为零时留空。指标无法确认真实资金净流入。</p>
             <p className="research-muted">量比以此前 20 期的平均成交量为基准。缺少连续日线、可比基准或指标时显示「—」，缺失值排在最后，不计入涨跌和趋势判断。样例时效按固定样例截点核对。</p>
           </details>
           {freshnessCheckedAt && <span className="research-muted">时效核对 <UtcTime value={freshnessCheckedAt} /></span>}

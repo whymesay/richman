@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "richman": {
+      "type": "stdio",
+      "command": ".venv/bin/python",
+      "args": ["-m", "scripts.sample_mcp"]
+    }
+  }
+}

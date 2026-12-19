@@ -1,0 +1,11 @@
+.load-profile { min-width: 0; margin-block: 12px; border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius); padding: 12px; font-size: .85rem; color: var(--secondary); line-height: 1.65; container-type: inline-size; }
+.load-profile :is(strong, b) { color: var(--ink); }
+.load-profile small { color: var(--muted); }
+.load-profile-pair { display: grid; gap: 6px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-block: 10px; font-variant-numeric: tabular-nums; }
+.load-profile-pair > div { background: var(--surface-soft); padding: 9px; border-radius: 6px; }
+.load-profile-pair strong { display: block; font-size: 1.04rem; }
+.load-profile summary { color: var(--accent-ink); cursor: pointer; }
+@container (max-width: 400px) {
+  .load-profile-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .load-profile-pair > div:last-child { grid-column: 1 / -1; }
+}

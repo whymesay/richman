@@ -10,6 +10,7 @@ from .models import DailyBar, Instrument, Overview, UtcDatetime
 from .research_analysis import BENCHMARK_ID, BTC_ID
 from .research_metrics import trailing_completed_closes
 from .research_models import ResearchReport
+from .research_risk import chaikin_flow
 
 
 CLOSE_HISTORY_LIMIT = 100
@@ -38,6 +39,8 @@ class ScreenerRow(BaseModel):
     relative20Pp: FiniteFloat | None = None
     benchmarkId: str | None = None
     relativeVolume20: FiniteFloat | None = None
+    cmf5: FiniteFloat | None = None
+    cmf20: FiniteFloat | None = None
     rsi14: FiniteFloat | None = None
     aboveSma50: bool | None = None
     evidenceId: str | None = None
@@ -103,6 +106,8 @@ def build_screener(
             row.status = "fresh"
         else:
             row.status = "stale"
+        row.cmf5 = chaikin_flow(bars, 5)
+        row.cmf20 = chaikin_flow(bars, 20)
         row.return1Pct = _return_pct(bars, 1)
         row.return5Pct = _return_pct(bars, 5)
         row.return20Pct = _return_pct(bars, 20)

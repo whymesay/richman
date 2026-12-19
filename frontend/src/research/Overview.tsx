@@ -659,6 +659,7 @@ export function RadarPage() {
   }
 
   return <><PageHeading title="机会雷达" description="从量价异动、跨市场背离和事件线索中筛选值得核对的变化。">
+      <Link className="research-ghost-link" to="/workspace/radar">主动预警</Link>
     {initial.archived && <Link className="research-ghost-link" to="/radar">查看最新信号</Link>}
     <Link className="research-ghost-link" to={initial.archived && report ? `/screener?reportId=${encodeURIComponent(report.id)}` : '/screener'}>标的筛选</Link>
   </PageHeading>

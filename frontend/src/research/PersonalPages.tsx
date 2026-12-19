@@ -668,6 +668,7 @@ export function PortfolioPage() {
       <BriefcaseBusiness size={15} aria-hidden="true" />新增持仓
     </a>}
     {!hasPositions && <Link className="research-ghost-link" to="/wealth"><Wallet size={15} aria-hidden="true" />净资产</Link>}
+    <Link className="research-ghost-link" to="/risk">风险与资金</Link>
     <a className="research-ghost-link" href="#position-activity"><History size={15} aria-hidden="true" />操作记录</a>
     <a className="research-ghost-link" href="#position-import"><FileUp size={15} aria-hidden="true" />导入 CSV</a>
   </PageHeading>

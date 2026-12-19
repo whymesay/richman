@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "richman-public": {
+      "type": "stdio",
+      "command": ".venv/bin/python",
+      "args": ["-m", "backend.research_public_mcp"],
+      "env": {
+        "RICHMAN_DATA_MODE": "live",
+        "RICHMAN_MCP_LOCAL_DATA": "1"
+      }
+    }
+  }
+}

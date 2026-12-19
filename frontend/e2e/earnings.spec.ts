@@ -9,6 +9,9 @@ test('reads archived earnings estimates and evaluates a later holdout', async ({
   const november = calendar.getByRole('row', { name: /2026-11-03/ });
   await expect(november.getByRole('link', { name: 'AAPL' })).toHaveAttribute('href', '/stocks/XNAS%3AAAPL');
   await expect(november.getByText('本地样例')).toBeVisible();
+  await expect(november).toContainText('EPS −16.00%');
+  await expect(november).toContainText('营收 −4.00%');
+  await expect(november).toContainText('EPS +2.04%');
   await expect(november.getByText(/归档 2026-11-01/)).toBeVisible();
   await expect(november.getByText(/首次观察 2026-11-03/)).toBeVisible();
 
@@ -113,6 +116,7 @@ test('distinguishes issuer confirmation from the estimate provider and shows ind
     fiscalYear: 2027, fiscalPeriod: 'Q1', fiscalDateEnding: '2026-11-30', currency: 'USD', epsMethod: null,
     estimatedEps: 12, estimatedRevenue: null, actualEps: null, actualRevenue: null, vendorUpdatedAt: null,
     source: 'alpha_vantage:earnings', sourceUrl: 'https://www.alphavantage.co/documentation/#earnings-calendar', confirmationUrl,
+    comparison: { epsSurprisePct: null, revenueSurprisePct: null, epsRevisionPct: null, revenueRevisionPct: null },
     actualAvailableAt: null, estimate: null, estimateHistory: [],
   };
   const data: EarningsCalendar = {

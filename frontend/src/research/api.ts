@@ -5,7 +5,7 @@ import { loadInstruments } from '../stocks/api';
 import type {
   AnswerPage, ArchivedChart, Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, EarningsCalendar, EarningsSurpriseStudy,
   Evidence, FeedOrderEdit, FinancialEvent, FxCurrency, FxReference, Lab, MacroData, MarketSession, Monitor, Period, Portfolio, Position, PositionImportPreview, PredictionRecord, Report, ReportClaimRef, ReportSummary,
-  IntegrationEdit, Integrations, ResearchStatus, Run, Screener, Settings, Thesis, WorkspaceResult,
+  IntegrationEdit, Integrations, ResearchStatus, RiskReview, Run, Screener, Settings, Thesis, WorkspaceResult,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
@@ -192,9 +192,20 @@ export function readScreener(reportId: string | null, options: ResearchReadOptio
   return readResearch<Screener>(`/screener${search}`, options);
 }
 
+export function loadRisk({ request }: LoaderFunctionArgs) {
+  const query = new URL(request.url).searchParams;
+  const sessions = query.get('sessions') || '60';
+  const days = query.get('days') || '30';
+  return readResearch<RiskReview>(`/portfolio/risk?${new URLSearchParams({ sessions, days })}`,
+    { signal: request.signal, cache: 'no-store' });
+}
+
 export function loadScreener({ request }: LoaderFunctionArgs) {
   return readScreener(new URL(request.url).searchParams.get('reportId'), request);
 }
+
+export const readRiskCalendar = (start: string, end: string, signal: AbortSignal) =>
+  readResearch<EarningsCalendar>(`/earnings?${new URLSearchParams({ start, end })}`, { signal, cache: 'no-store' });
 
 export async function loadEarnings(args: LoaderFunctionArgs) {
   const query = new URL(args.request.url).searchParams;

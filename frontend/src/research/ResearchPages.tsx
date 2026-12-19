@@ -529,6 +529,9 @@ export function MacroPage() {
     </Panel>;
 
   return <><PageHeading title="宏观经济" description="对照美国经济指标的历史走势、发布日期和数据版本。">
+    <Link className="secondary-button" to="/workspace/claude?focus=curve">美债曲线</Link>
+    <Link className="secondary-button" to="/workspace/claude?focus=policy">议息窗口</Link>
+    <Link className="secondary-button" to="/workspace/claude?focus=inflation">通胀与就业研判</Link>
     <Link className="secondary-button" to="/sources">来源设置</Link>
     {configured && <RefreshReport initial={!hasPlot} />}
   </PageHeading>
@@ -590,6 +593,9 @@ export function WorkspacePage() {
     {result && <button type="button" className="research-primary" onClick={() => input.current?.focus()}>
       <Plus size={16} aria-hidden="true" />继续提问
     </button>}
+    <Link className="research-ghost-link" to="/workspace/claude/board">投研速览</Link>
+    <Link className="research-ghost-link" to="/workspace/claude"><Bot size={16} aria-hidden="true" />Claude 公开数据研判</Link>
+    <Link className="research-ghost-link" to="/workspace/claude/review">研判复核</Link>
     <Link className="research-ghost-link" to={{ pathname: '/workspace/history', search: state?.answerSearch ?? '' }}>
       <History size={16} aria-hidden="true" />AI 研究历史
     </Link>
@@ -628,6 +634,12 @@ export function WorkspacePage() {
             </div>
           </Form>
           <Feedback problem={feedback?.problem} />
+          <details className="research-details">
+            <summary>用 Claude Code 研究离线样例</summary>
+            <p className="research-note">在项目根目录运行 <code>bash scripts/claude_sample.sh</code>。需要本机安装 Claude Code 和后端依赖。只读 MCP 会生成独立的临时样例库。</p>
+            <p className="research-note">可尝试提问「比较持仓权重和波动贡献，列出 CPI 公告窗口影响最大的标的，并核对 AAPL 的财报预期差」。</p>
+            <p className="research-muted">Claude Code 由你手动启动，会将提问和工具结果发给配置的模型，可能产生费用。请勿输入个人资金或凭据。</p>
+          </details>
         </Panel>
         <WorkspaceDates question={question} disabled={busy} onApply={text => {
           setQuestion(text);

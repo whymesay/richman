@@ -1,7 +1,10 @@
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, PropsWithChildren } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Bell, ChevronDown, CornerDownLeft, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun, UserRound } from 'lucide-react';
+import { loadSignals } from './research/signals/api';
+import { RadarBrief, RadarInbox } from './research/signals/RadarInbox';
+import type { Inbox } from './research/signals/contract';
+import { ChevronDown, CornerDownLeft, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun, UserRound } from 'lucide-react';
 import {
   Link, NavLink, Outlet, ScrollRestoration, createBrowserRouter, isRouteErrorResponse, matchPath,
   useLocation, useMatches, useNavigate, useNavigation, useNavigationType, useRevalidator, useRouteError,
@@ -21,7 +24,7 @@ import { instrumentMatch } from './stocks/instrumentSearch';
 import { DirectoryLookup } from './stocks/DirectoryLookup';
 import {
   loadEarnings, loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
-  loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadScreener, loadSettings, loadTheses,
+  loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadRisk, loadScreener, loadSettings, loadTheses,
   loadAnswers, loadWorkspace, submitWorkspace, workspacePath,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
@@ -29,6 +32,7 @@ import { loadAlerts } from './research/alerts/api';
 import { loadCashflow } from './research/cashflow/api';
 import { loadWealth } from './research/wealth/api';
 import { savedPriority, viewPriority, views } from './research/dashboardViews';
+import { loadBoard, loadClaude, loadReview } from './research/claude/api';
 import { loadQuality } from './research/quality/api';
 import { loadDaily, loadWatchlist } from './research/boards/api';
 import { BrandIcon } from './shared/brand-icon';
@@ -81,6 +85,7 @@ const navigationGroups: NavigationGroup[] = [
     ['净资产', '/wealth', 'wealth'],
     ['月度收支', '/cashflow', 'cashflow'],
     ['个人持仓', '/portfolio', 'portfolio'],
+    ['风险与资金', '/risk', 'radar'],
     ['每日摘要', '/daily', 'daily'],
   ] },
   { title: '全球市场', items: [
@@ -91,6 +96,7 @@ const navigationGroups: NavigationGroup[] = [
   ] },
   { title: '研究中心', items: [
     ['AI 研究工作台', workspacePath, 'workspace'],
+    ['主动预警', '/workspace/radar', 'alerts'],
     ['情报中心', '/intelligence', 'intelligence'],
     ['标的筛选', '/screener', 'search'],
     ['机会雷达', '/radar', 'radar'],
@@ -116,20 +122,54 @@ const jumpGroups: NavigationGroup[] = [
     [views.wealth, '/?view=wealth', 'wealth'],
     [views.portfolio, '/?view=portfolio', 'portfolio'],
   ] },
-  ...navigationGroups.map(({ title, items }) => ({ title, items: items.filter(([, path]) => path !== '/') })),
+  ...navigationGroups.slice(0, -1).map(({ title, items }) => ({ title, items: items.filter(([, path]) => path !== '/') })),
+  { title: '公开数据研判', items: [
+    ['投研速览', '/workspace/claude/board', 'workspace'],
+    ['研判复核', '/workspace/claude/review', 'workspace'],
+    ['银行准备金', '/workspace/claude?focus=reserves', 'macro'],
+    ['宏观合读', '/workspace/claude?focus=macroBrief', 'macro'],
+    ['Claude Code · 美债收益率曲线', '/workspace/claude', 'workspace'],
+    ['十年期实际利率分解', '/workspace/claude?focus=realRates', 'macro'],
+    ['利率与净仓', '/workspace/claude?focus=positionRates', 'macro'],
+    ['每股收益分解', '/workspace/claude?focus=perShare', 'workspace'],
+    ['营运资金与流动负债覆盖', '/workspace/claude?focus=workingCapital', 'workspace'],
+    ['营业利润分解', '/workspace/claude?focus=profitBridge', 'workspace'],
+    ['美联储议息窗口', '/workspace/claude?focus=policy', 'macro'],
+    ['通胀与就业研判', '/workspace/claude?focus=inflation', 'macro'],
+    ['美国 ETF 净发行', '/workspace/claude?focus=etf', 'portfolio'],
+    ['跨境资金', '/workspace/claude?focus=flows', 'macro'],
+    ['机构期货持仓', '/workspace/claude?focus=positions', 'portfolio'],
+  ] },
+  navigationGroups[navigationGroups.length - 1],
 ];
 const compactNavigation = '(max-width: 1040px)';
 const navigationKeywords: Record<string, string> = {
+  '/workspace/radar': '主动预警 事件传导 产业链 财报 宏观 资金流 持仓风险 AIHOT 自动 Claude',
+  '/workspace/claude/board': '研究主题 证据更新 免费复用 Claude',
+  '/workspace/claude': '美债 期限利差 公开数据 投研 AI treasury rates',
+  '/workspace/claude?focus=reserves': '美联储 资产负债表 H.4.1 TGA 逆回购 银行准备金 流动性',
+  '/workspace/claude?focus=macroBrief': 'CPI 就业 通胀 美债 研判 macro brief',
+  '/workspace/claude?focus=realRates': 'TIPS 通胀补偿 实际利率 real yields breakeven',
+  '/workspace/claude?focus=perShare': 'EPS 稀释 股数 净利润 每股收益',
+  '/workspace/claude?focus=workingCapital': '应收 存货 流动比率 偿债 working capital',
+  '/workspace/claude?focus=profitBridge': '财报 毛利率 收入规模 盈利能力 operating income',
+  '/workspace/claude?focus=positionRates': 'CFTC 十年期 美债净仓 机构杠杆',
+  '/workspace/claude?focus=policy': 'FOMC Fed 利率决议 政策声明 加息 降息',
+  '/workspace/claude?focus=inflation': 'CPI FRED 失业率',
+  '/workspace/claude?focus=etf': 'ETF 净发行 资产流向 美联储 Z.1 申赎',
+  '/workspace/claude?focus=flows': 'TIC 资金流向 海外 净买入',
+  '/workspace/claude?focus=positions': 'CFTC COT 杠杆资金 净持仓',
   '/daily': '每日研究摘要 隔夜 daily digest', '/watchlist': '自选股 关注 watchlist',
   '/alerts': '预警 条件 alerts', '/quality': '覆盖 延迟 缺失 quality',
   '/?view=market': '首页总览 市场看板 market overview dashboard', '/?view=wealth': '首页 财务看板 我的财务 finance dashboard',
   '/?view=portfolio': '首页 持仓看板 portfolio dashboard',
-  '/screener': '选股 量比 相对强弱 走势对比 compare screener', '/intelligence': '新闻 news', '/radar': '信号 signal',
+  '/risk': '风险贡献 波动 回撤 资金流向 净投入 财报日程 利率敏感度 risk CMF',
+  '/screener': '资金流向 CMF 选股 量比 相对强弱 走势对比 compare screener', '/intelligence': '新闻 news', '/radar': '信号 signal',
   '/earnings': '财报日历 预期差 每股收益 earnings consensus EPS',
   '/thesis': '论点 thesis', [stocksPath]: '股票 stock equity', [cryptoPath]: '币 crypto BTC',
   [marketListPath]: '预测市场 prediction polymarket', '/macro': 'CPI 利率 macro',
   '/cashflow': '花费 记账 预算 收入 支出 现金流 cashflow budget spending',
-  '/wealth': '净值 现金 存款 负债 wealth net worth', '/portfolio': '资产 组合 portfolio holdings', '/lab': '实验 lab backtest', [workspacePath]: '提问 workspace',
+  '/wealth': '净值 现金 存款 负债 wealth net worth', '/portfolio': '资产 组合 portfolio holdings', '/lab': '实验 lab backtest', [workspacePath]: '提问 Claude Code 公开数据 投研 workspace',
   '/agents': '监控 agents monitor', '/history': '报告 archive history', '/sources': '连接 sources', '/settings': '配置 settings',
 };
 
@@ -180,7 +220,7 @@ function SidebarGroup({ group: { title, items, compact }, onSelect, collapsed }:
     }}>
       {title}<ChevronDown size={13} aria-hidden="true" />
     </button></h2>
-    {(opened || collapsed) && items.map(([label, path, icon]) => <NavLink to={path} end={path === '/'} key={path} onClick={onSelect}>
+    {(opened || collapsed) && items.map(([label, path, icon]) => <NavLink to={path} end={path === '/' || (path === workspacePath && pathname === '/workspace/radar')} key={path} onClick={onSelect}>
       <BrandIcon name={icon} className="terminal-nav-icon" /><span>{label}</span>
     </NavLink>)}
   </section>;
@@ -293,6 +333,9 @@ function TerminalJump() {
   const openJump = useCallback(() => {
     const command = dialog.current;
     if (!command || command.open) return;
+    // close is dispatched asynchronously. A shortcut may reopen the dialog
+    // before that event has cleared the last query.
+    setQuery('');
     setFailed(false);
     setOpen(true);
     command.showModal();
@@ -357,11 +400,21 @@ function TerminalJump() {
 
   return <>
     <button className="button-quiet terminal-jump-trigger" type="button" aria-label="快速跳转" aria-haspopup="dialog"
-      aria-keyshortcuts="Meta+K Control+K" onClick={openJump}>
+      aria-keyshortcuts="Meta+K Control+K" onClick={event => {
+        // showModal restores the element that had focus when it opened.
+        // Pointer and assistive clicks don't always focus the button first.
+        event.currentTarget.focus({ preventScroll: true });
+        openJump();
+      }}>
       <SearchIcon /><span className="terminal-jump-label">搜索标的、交易对或页面</span><kbd aria-hidden="true">{shortcut}</kbd>
     </button>
     <dialog className="ui-dialog terminal-jump" data-placement="top" aria-label="快速跳转" ref={dialog}
-      onClose={() => { setOpen(false); setQuery(''); setCatalog(undefined); }} onKeyDown={moveFocus}
+      onClose={event => {
+        if (event.currentTarget.open) return;
+        setOpen(false);
+        setQuery('');
+        setCatalog(undefined);
+      }} onKeyDown={moveFocus}
       onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
       <div className="ui-dialog-head terminal-jump-input">
         <SearchField autoFocus ref={search} aria-label="搜索页面或标的" placeholder="搜索页面、股票代码或交易对" spellCheck={false}
@@ -401,11 +454,29 @@ function TerminalFallback() {
 
 type ReturnLink = { href: string; index: number; scrollLeft: number };
 
+const workspace = import.meta.env.VITE_RICHMAN_LOCAL_WORKSPACE;
+const workspaceLabel = workspace === 'public' ? '公开研判库' : '个人工作区';
+const workspaceDetail = workspace === 'paired' ? '公开研判独立存储' : workspace === 'public' ? '单库模式' : '本机存储';
+
+function WorkspaceNotice({ pathname }: { pathname: string }) {
+  if (workspace !== 'public' || !['/', '/wealth', '/portfolio', '/risk', '/cashflow', '/settings'].includes(pathname)) return null;
+  return <details className="terminal-workspace-note">
+    <summary>当前使用公开研判库 · 未单独指定个人库</summary>
+    <p>本页新增记录将保存在当前工作区。若要使用个人账本并复用公开数据，请在项目根目录用以下命令启动双库模式。</p>
+    <code>.venv/bin/python scripts/start_local.py --claude-gateway --with-personal</code>
+    <p>切换启动方式不会自动迁移记录。<Link to="/workspace/claude/board">返回投研速览</Link></p>
+  </details>;
+}
+
 function matchingLinks(container: HTMLElement, href: string) {
   return Array.from(container.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) => link.href === href);
 }
 
 function TerminalLayout({ children }: PropsWithChildren) {
+  const [inbox, setInbox] = useState<Inbox>();
+  const showInbox = useCallback((value: Inbox) => {
+    setInbox(previous => JSON.stringify(previous) === JSON.stringify(value) ? previous : value);
+  }, []);
   const location = useLocation();
   const { pathname } = location;
   const current = useMatches().at(-1);
@@ -516,7 +587,7 @@ function TerminalLayout({ children }: PropsWithChildren) {
             <TerminalJump />
             <div className="terminal-utilities">
               <SessionClock />
-              <Link className="terminal-action" to="/alerts" aria-label="查看提醒" title="提醒中心"><Bell size={18} aria-hidden="true" /></Link>
+              <RadarInbox inbox={inbox} onChange={showInbox} />
               <ThemeToggle />
               <Link className="terminal-action terminal-settings" to="/settings" aria-label="打开系统设置" title="系统设置"><Settings size={18} aria-hidden="true" /></Link>
             </div>
@@ -526,15 +597,19 @@ function TerminalLayout({ children }: PropsWithChildren) {
       <div className="terminal-shell" data-collapsed={collapsed}>
         <aside className="terminal-index" id="terminal-sidebar">
           <div className="terminal-index-scroll"><NavigationLinks collapsed={collapsed} /></div>
-          <Link className="terminal-profile" to="/settings" aria-label="个人工作区设置" title="个人工作区设置">
+          <Link className="terminal-profile" to="/settings" aria-label={workspaceLabel + '设置'} title={workspaceLabel + '设置'}>
             <span className="profile-avatar"><UserRound size={17} aria-hidden="true" /></span>
-            <span className="profile-copy"><strong>个人工作区</strong><small>本机存储</small></span>
+            <span className="profile-copy"><strong>{workspaceLabel}</strong><small>{workspaceDetail}</small></span>
             <Settings size={16} aria-hidden="true" />
           </Link>
         </aside>
         <main className="workspace" id="main-content" ref={main} tabIndex={-1} onClickCapture={rememberLink}>
           <div className="terminal-route">
-            <div className="terminal-route-content" inert={skeletonPath !== null}>{children ?? <Outlet />}</div>
+            <div className="terminal-route-content" inert={skeletonPath !== null}>
+              <WorkspaceNotice pathname={pathname} />
+              {['/', '/alerts', '/workspace'].includes(pathname) && <RadarBrief inbox={inbox} />}
+              {children ?? <Outlet />}
+            </div>
             {skeletonPath && <div className="terminal-route-loading"><RouteLoading pathname={skeletonPath} /></div>}
           </div>
         </main>
@@ -589,10 +664,20 @@ const router = createBrowserRouter([
         lazy: async () => ({ Component: (await import('./research/cashflow/CashflowPage')).CashflowPage }) },
       { path: '/wealth', loader: loadWealth, shouldRevalidate: revalidateFor('currency'), errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await import('./research/wealth/WealthPage')).WealthPage }) },
+      { path: '/risk', loader: loadRisk, shouldRevalidate: revalidateFor('sessions', 'days'), errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/RiskPage')).RiskPage }) },
       { path: '/portfolio', loader: loadPortfolio, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).PortfolioPage }) },
       { path: '/lab', loader: loadLab, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).LabPage }) },
       { path: '/lab/predictions/:predictionId', loader: loadPrediction, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await personalPages()).PredictionPage }) },
+      { path: '/workspace/radar', loader: loadSignals, shouldRevalidate: revalidateFor('eventId', 'view', 'filter', 'before'), errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/signals/SignalPage')).SignalPage }) },
+      { path: '/workspace/claude/board', loader: loadBoard, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/claude/BoardPage')).BoardPage }) },
+      { path: '/workspace/claude/review', loader: loadReview, shouldRevalidate: revalidateFor('recordId'), errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/claude/ReviewPage')).ReviewPage }) },
+      { path: '/workspace/claude/:recordId?', loader: loadClaude, errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/claude/ClaudePage')).ClaudePage }) },
       { path: '/workspace/history', loader: loadAnswers, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await import('./research/AnswerHistory')).AnswerHistoryPage }) },
       { path: `${workspacePath}/:answerId?`, loader: loadWorkspace, action: submitWorkspace,

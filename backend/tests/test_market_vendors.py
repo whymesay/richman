@@ -2,6 +2,7 @@ from datetime import UTC, datetime, time, timedelta
 from functools import partial
 from os import environ
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
@@ -144,6 +145,44 @@ class MarketVendorTest(TestCase):
             self.assertEqual(settings["credentials"], ["alpha_vantage"])
             self.assertTrue(any(item["source"] == "yfinance" and item["kind"] == "news" for item in research.json()["evidence"]))
         self.assertEqual(self.calls, [("yfinance", "prices", "AAPL"), ("yfinance", "news", "AAPL")])
+
+    def test_complete_close_survives_restart_without_reusing_news_or_changing_snapshot(self):
+        path = Path(environ["RICHMAN_RESEARCH_DB"]).with_name("行情 #1.sqlite3")
+        environ["RICHMAN_EQUITY_SESSION_CACHE"] = str(path)
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            initial = self.overview(client)
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.yahoo_history = None
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            restored = self.overview(client)
+        self.assertEqual(initial, restored)
+        self.assertEqual(self.calls, [("yfinance", "prices", "AAPL"), ("yfinance", "news", "AAPL"),
+                                      ("yfinance", "news", "AAPL")])
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE equity_session SET bars=zeroblob(length(bars))")
+        db.close()
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            fallback = self.overview(client)
+        self.assertEqual(fallback["marketMeta"]["source"], "alpha_vantage")
+        self.assertEqual(fallback["bars"][-1]["close"], 20)
+        self.assertNotIn(b"test-alpha-key", path.read_bytes())
+        self.assertNotIn(b"XNAS:AAPL", path.read_bytes())
+
+    def test_missing_home_for_optional_cache_keeps_live_feed_usable(self):
+        environ["RICHMAN_EQUITY_SESSION_CACHE"] = "~richman-nonexistent-archivist/session.sqlite3"
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            self.assertEqual(self.overview(client)["marketMeta"]["source"], "yfinance")
+
+    def test_partial_window_is_not_persisted_or_merged_with_fallback(self):
+        path = Path(environ["RICHMAN_RESEARCH_DB"]).with_name("window.sqlite3")
+        environ["RICHMAN_EQUITY_SESSION_CACHE"] = str(path)
+        self.yahoo_history = self.sessions[1:]
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            self.assertEqual(self.overview(client)["marketMeta"]["source"], "alpha_vantage")
+        self.yahoo_history = self.sessions
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            self.assertEqual(self.overview(client)["marketMeta"]["source"], "yfinance")
+        self.assertEqual(self.calls.count(("yfinance", "prices", "AAPL")), 2)
 
     def test_insufficient_prices_and_out_of_window_news_use_alpha_independently(self):
         self.yahoo_history = self.sessions[:-1]

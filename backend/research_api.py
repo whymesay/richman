@@ -46,6 +46,7 @@ from .research_positions import (
     OperationPage, PositionConflict, PositionImportPreview, PositionLedger, PositionOperation, PositionTrade, preview_import,
 )
 from .research_query import InvalidWorkspaceDateRange
+from .research_risk import RiskReview, portfolio_review
 from .research_screener import ResearchScreener, build_screener
 from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ArchiveFilters, ArchivePage, ResearchConflict
@@ -895,6 +896,15 @@ def portfolio(engine: Engine, response: Response) -> Portfolio:
     calendar = [release for release in engine.store.source_batch().calendar
                 if release.date >= today and (not release.instruments or ids.intersection(release.instruments))]
     return Portfolio(**dict(ledger), analysis=analysis, calendar=calendar[:24], events=relevant, freshnessCheckedAt=now)
+
+
+@router.get("/portfolio/risk")
+def portfolio_risk(
+    engine: Engine, response: Response, sessions: Annotated[int, Query(ge=20, le=120)] = 60,
+    days: Annotated[int, Query(ge=1, le=365)] = 30,
+) -> RiskReview:
+    response.headers["Cache-Control"] = "no-store"
+    return portfolio_review(engine.store, engine.now(), sessions, days, public_store=engine.public_store)
 
 
 @router.get("/portfolio/operations")

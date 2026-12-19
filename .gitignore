@@ -4,3 +4,7 @@ __pycache__/
 *.credentials
 *.credentials-*
 /research-backups/
+
+# Local upstream checkout. The pinned financial overlay is tracked separately.
+/.aihot-upstream/
+/.aihot-fetch-*/

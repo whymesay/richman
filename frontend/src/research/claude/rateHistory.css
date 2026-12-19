@@ -1,0 +1,22 @@
+.rate-history { display: grid; gap: 12px; min-width: 0; color: var(--secondary); line-height: 1.65; font-size: .87rem; font-variant-numeric: tabular-nums; container-type: inline-size; }
+.rate-history :is(h3, p) { margin: 0; }
+.rate-history :is(h3, strong, b) { color: var(--ink); }
+.rate-history small, .rate-head { color: var(--muted); font-size: .78rem; }
+.rate-groups { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.rate-groups > div { display: grid; align-content: start; background: var(--surface-soft); padding: 12px; border-radius: 8px; }
+.rate-groups strong { font-size: 1.1rem; }
+.rate-history summary { cursor: pointer; color: var(--accent-ink); }
+.rate-head, .rate-interval > summary { display: grid; align-items: center; grid-template-columns: 7em 5em 1fr 4em; text-align: right; gap: 6px; padding-block: 8px; }
+.rate-head { margin-top: 8px; font-size: inherit; }
+.rate-head > :last-child { grid-column: 3 / -1; }
+.rate-head > :first-child, .rate-interval summary > :first-child { text-align: left; }
+.rate-interval { border-top: 1px solid var(--border); }
+.rate-interval > div { padding: 10px; background: var(--surface-soft); overflow-wrap: anywhere; }
+.rate-interval[open] summary, .rate-interval summary:hover { background: var(--accent-soft); }
+.rate-band { position: relative; height: 12px; background: linear-gradient(to right, transparent 49.5%, var(--border) 49.5% 50.5%, transparent 50.5%); }
+.rate-band i { position: absolute; left: 50%; inset-block: 1px; background: var(--up); border-radius: 2px; }
+.rate-band i[data-negative=true] { left: auto; right: 50%; background: var(--down); }
+@container (max-width: 480px) {
+  .rate-groups { grid-template-columns: 1fr; }
+  .rate-head, .rate-interval > summary { grid-template-columns: 6.5em 4.5em 1fr 3.5em; font-size: .76rem; gap: 2px; }
+}

@@ -1,0 +1,7 @@
+{
+  "fed": {"name":"美联储货币政策","url":"https://www.federalreserve.gov/feeds/press_monetary.xml","hosts":["www.federalreserve.gov","federalreserve.gov"],"category":"macro","minutes":1440},
+  "eia": {"name":"美国能源信息署","url":"https://www.eia.gov/rss/todayinenergy.xml","hosts":["www.eia.gov","eia.gov"],"category":"power","minutes":1440},
+  "cloud": {"name":"Google Cloud 服务状态","url":"https://status.cloud.google.com/en/feed.atom","hosts":["status.cloud.google.com"],"category":"operations","minutes":360},
+  "nvda": {"name":"英伟达新闻室","url":"https://nvidianews.nvidia.com/cats/press_release.xml","hosts":["nvidianews.nvidia.com","www.nvidia.com"],"category":"compute","minutes":720},
+  "azure": {"name":"Azure 服务状态","url":"https://azure.status.microsoft/en-us/status/feed/","hosts":["azure.status.microsoft","azure.microsoft.com","aka.ms"],"category":"operations","minutes":720}
+}

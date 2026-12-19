@@ -14,6 +14,9 @@ from pydantic import BaseModel, TypeAdapter
 
 from . import research_macro_archive as cpi_archive
 from .models import Instrument, Overview
+from .research_claude import CLAUDE_SCHEMA
+from .research_radar_store import RADAR_SCHEMA
+from .research_public import PUBLIC_SCHEMA
 from .research_alerts import ALERT_SCHEMA, evaluate_alerts
 from .research_macro_events import CpiSourceStatus, Release, Snapshot
 from .research_analysis import (
@@ -377,9 +380,16 @@ class ResearchStore:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
                 db.executescript(SCHEMA + cpi_archive.SCHEMA + EARNINGS_SCHEMA + POSITIONS_SCHEMA
-                                 + ALERT_SCHEMA + WEALTH_SCHEMA + CASHFLOW_SCHEMA)
+                                 + ALERT_SCHEMA + WEALTH_SCHEMA + CASHFLOW_SCHEMA + PUBLIC_SCHEMA + CLAUDE_SCHEMA + RADAR_SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    if not any(col[1] == "grid_hours" for col in db.execute("PRAGMA table_info(radar_control)")):
+                        db.execute("ALTER TABLE radar_control ADD COLUMN grid_hours INTEGER NOT NULL DEFAULT 12")
+                    if not any(col[1] == "valid_until" for col in db.execute("PRAGMA table_info(radar_event)")):
+                        db.execute("ALTER TABLE radar_event ADD COLUMN valid_until TEXT")
+                        db.execute("""UPDATE radar_event SET valid_until=coalesce(
+                            CASE WHEN json_valid(payload) THEN replace(json_extract(payload,'$.expiresAt'),'Z','+00:00') END,
+                            opened)""")
                     macro_columns = {row[1] for row in db.execute("PRAGMA table_info(macro_vintage)")}
                     if "vendor" not in macro_columns:
                         db.execute("ALTER TABLE macro_vintage ADD COLUMN vendor TEXT NOT NULL DEFAULT 'fred'")

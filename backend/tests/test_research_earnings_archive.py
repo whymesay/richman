@@ -103,6 +103,10 @@ class EarningsArchiveTest(TestCase):
             changed_actual = _revision(basis_changed, "2026-11-05T21:20:00Z", epsMethod="gaap", actualEps=0.8)
             rows = self._refresh(client, "2026-11-05T21:25:00Z", actual_revision, changed_actual)
             self.assertEqual((rows["main"]["actualEps"], rows["main"]["actualAvailableAt"]), (1.6, "2026-11-03T21:25:00Z"))
+            self.assertAlmostEqual(rows["main"]["comparison"]["epsRevisionPct"], 20)
+            self.assertAlmostEqual(rows["main"]["comparison"]["epsSurprisePct"], 100 / 3)
+            self.assertIsNone(rows["main"]["comparison"]["revenueSurprisePct"])
+            self.assertIsNone(rows["basis"]["comparison"]["epsSurprisePct"])
             self.assertEqual((rows["basis"]["epsMethod"], rows["basis"]["actualEps"], rows["basis"]["estimateHistory"]),
                              ("gaap", 0.8, []))
 
@@ -117,6 +121,18 @@ class EarningsArchiveTest(TestCase):
             event = sample["event"]
             self.assertEqual((event["id"], event["actualEps"], event["estimateEps"], event["estimateCapturedAt"], sample["entryDate"]),
                              ("main", 1.6, 1.2, "2026-11-03T02:30:00Z", "2026-11-04"))
+
+    def test_negative_estimates_and_zero_base_are_handled_per_metric(self):
+        report = _report("loss", "2026-11-03", estimatedEps=-0.5, estimatedRevenue=0)
+        with self._client() as client:
+            self._refresh(client, "2026-11-02T13:00:00Z", report)
+            revised = _revision(report, "2026-11-02T14:00:00Z", estimatedEps=-0.25, estimatedRevenue=100)
+            self._refresh(client, "2026-11-02T15:00:00Z", revised)
+            actual = _revision(revised, "2026-11-03T21:20:00Z", actualEps=-0.125, actualRevenue=80)
+            row = self._refresh(client, "2026-11-03T21:25:00Z", actual)["loss"]
+            self.assertEqual(row["comparison"], {
+                "epsRevisionPct": 50, "epsSurprisePct": 50, "revenueRevisionPct": None, "revenueSurprisePct": -20,
+            })
 
     def test_refresh_retains_confirmed_rows_on_failure_and_hides_removed_rows_on_success(self):
         upcoming = _report("confirmed", "2026-11-03")

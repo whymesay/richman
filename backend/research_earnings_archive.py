@@ -1,11 +1,12 @@
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 from json import dumps
+from math import isfinite
 from sqlite3 import Connection
 from threading import Lock
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from .credentials import CredentialProvider
 from .market import NEW_YORK
@@ -56,10 +57,40 @@ class EarningsEstimate(BaseModel):
     revenue: float | None
 
 
+def _change_pct(new: float | None, base: float | None) -> float | None:
+    if new is None or not base:
+        return None
+    change = (new - base) / abs(base) * 100
+    return change if isfinite(change) else None
+
+
+class EarningsComparison(BaseModel):
+    epsSurprisePct: float | None
+    revenueSurprisePct: float | None
+    epsRevisionPct: float | None
+    revenueRevisionPct: float | None
+
+
 class EarningsCalendarRow(EarningsRecord):
     actualAvailableAt: UtcDatetime | None
     estimate: EarningsEstimate | None
     estimateHistory: list[EarningsEstimate]
+
+    @computed_field
+    @property
+    def comparison(self) -> EarningsComparison:
+        # Use only matched snapshots, never the vendor's mutable current estimate.
+        latest = self.estimate
+        first = self.estimateHistory[-1] if len(self.estimateHistory) > 1 else None
+        comparable = bool(self.confirmed and self.currency and self.fiscalYear and self.fiscalPeriod)
+        eps = latest.eps if latest and comparable and self.epsMethod else None
+        revenue = latest.revenue if latest and comparable else None
+        return EarningsComparison(
+            epsSurprisePct=_change_pct(self.actualEps if self.actualAvailableAt else None, eps),
+            revenueSurprisePct=_change_pct(self.actualRevenue, revenue),
+            epsRevisionPct=_change_pct(eps, first.eps if first else None),
+            revenueRevisionPct=_change_pct(revenue, first.revenue if first else None),
+        )
 
 
 class EarningsSourceCheck(BaseModel):
@@ -367,10 +398,12 @@ def _demo_rows(now: datetime) -> list[EarningsCalendarRow]:
         record = EarningsRecord(
             id=f"demo-earnings-aapl-{day}", instrumentId="XNAS:AAPL", symbol="AAPL", date=day, scheduledTime="16:15:00",
             confirmed=True, fiscalYear=2026 if eps is not None else 2027, fiscalPeriod=period, currency="USD", epsMethod="adj",
-            estimatedEps=1.0, estimatedRevenue=None, actualEps=None, actualRevenue=None,
+            estimatedEps=1.0, estimatedRevenue=100_000_000_000, actualEps=None, actualRevenue=None,
             vendorUpdatedAt=None, source="demo", sourceUrl=None,
         )
-        actual = record.model_copy(update={"actualEps": eps}) if actual_at else None
-        earlier = record.model_copy(update={"estimatedEps": 0.98})
+        actual = record.model_copy(update={
+            "actualEps": eps, "actualRevenue": {"Q1": 106, "Q2": 102, "Q3": 99, "Q4": 96}[period] * 1_000_000_000,
+        }) if actual_at else None
+        earlier = record.model_copy(update={"estimatedEps": 0.98, "estimatedRevenue": 101_000_000_000})
         rows.append(_calendar_row(record, actual, actual_at, [(capture, record), (capture - timedelta(days=3), earlier)], now))
     return rows

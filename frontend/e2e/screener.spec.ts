@@ -43,7 +43,7 @@ test('keeps keyboard focus visible beside the pinned symbol column', async ({ pa
   const viewport = page.getByRole('region', { name: '归档日线指标' });
   await expect(viewport).toHaveAttribute('data-overflow', 'start');
   const headers = viewport.getByRole('button', { name: /^按.+排序$/ });
-  await expect(headers).toHaveCount(6);
+  await expect(headers).toHaveCount(8);
   const buttons = await headers.all();
   await viewport.focus();
 

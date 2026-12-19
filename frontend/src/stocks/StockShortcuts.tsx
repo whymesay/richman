@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { BellPlus, LoaderCircle, Star } from 'lucide-react';
+import { BellPlus, BookOpen, LoaderCircle, Star } from 'lucide-react';
 import { Link } from 'react-router';
+import { issuerReports, statementPath } from '../research/claude/api';
 import { readResearch, writeResearch } from '../research/api';
 import type { Settings } from '../research/contract';
 import type { Instrument } from './contract';
@@ -56,6 +57,8 @@ export function StockShortcuts({ instrument }: { instrument: Instrument }) {
       to={`/alerts?${new URLSearchParams({ instrument: id })}`}>
       <BellPlus size={16} aria-hidden="true" /><span>设置提醒</span>
     </Link>
+    {issuerReports.includes(id) && <Link className="secondary-button" title="财报对比" aria-label={`查看 ${symbol} 财报对比`}
+      to={statementPath(id)}><BookOpen size={16} aria-hidden="true" /><span>财报对比</span></Link>}
     {failure && <span className="stock-watch-error" role="alert">{failure}</span>}
   </div>;
 }

@@ -125,6 +125,13 @@ def seed_sample(directory: Path) -> None:
             "CRYPTO:BTC-USD,0.048,56200,加密资产\n"
             "CRYPTO:ETH-USD,0.36,3620,加密资产\n"
         )}).raise_for_status()
+        # Keep the example ledger unchanged after a small synthetic round trip.
+        for side, price in (("buy", 100), ("sell", 103)):
+            revision = client.get("portfolio").raise_for_status().json()["revision"]
+            client.post("portfolio/trades", json={
+                "instrumentId": "XNAS:MU", "side": side, "price": price, "quantity": 5, "fee": 1,
+                "revision": revision, "note": "本地样例",
+            }).raise_for_status()
         client.post("run", json={"period": "intraday"}).raise_for_status()
         balances = [
             ("日常备用金", "cash", "CNY", 25680.20),
@@ -167,7 +174,7 @@ def stop(processes: list[subprocess.Popen]) -> None:
             process.wait()
 
 
-def serve(api_port: int, port: int, mode: str, landing: str = "/") -> None:
+def serve(api_port: int, port: int, mode: str, landing: str = "/", *, workspace: str = "") -> None:
     vite = ROOT / "frontend/node_modules/vite/bin/vite.js"
     node = shutil.which("node")
     if not node or not vite.is_file():
@@ -193,7 +200,8 @@ def serve(api_port: int, port: int, mode: str, landing: str = "/") -> None:
         wait_for(f"{backend}/api/v1/research/status", processes)
         processes.append(subprocess.Popen([
             node, str(vite), "--host", HOST, "--port", str(port), "--strictPort", "--logLevel", "warn",
-        ], cwd=ROOT / "frontend", env={**os.environ, "RICHMAN_API_TARGET": backend}))
+        ], cwd=ROOT / "frontend", env={**os.environ, "RICHMAN_API_TARGET": backend,
+                                      "VITE_RICHMAN_LOCAL_WORKSPACE": workspace}))
         wait_for(f"{web}/api/v1/research/status", processes)
         print(f"\nRichman · {mode}   {web}{landing}\n按 Ctrl+C 停止前后端服务。", flush=True)
         while all(process.poll() is None for process in processes):
@@ -208,15 +216,48 @@ def main() -> None:
     flags = parser.add_mutually_exclusive_group()
     flags.add_argument("--sample", action="store_true", help="使用带示例持仓、资产、负债和月度收支的临时离线库")
     flags.add_argument("--demo", action="store_true", help="使用无持仓的临时离线库")
+    flags.add_argument("--claude-gateway", action="store_true",
+                       help="使用 Claude Code 本机网关，关闭研究调度并默认使用独立的公开数据归档")
+    parser.add_argument("--autopilot", action="store_true",
+                        help="需 --claude-gateway，主动监测公开信号，模型默认不限次数和金额，自动数据请求默认每天 16 次")
+    parser.add_argument("--with-personal", action="store_true",
+                        help="与 --claude-gateway 一起使用，在正式终端复用独立的公开数据缓存和模型额度")
     parser.add_argument("--port", type=int, help="前端端口，正式版 5174，演示版 5173")
     parser.add_argument("--api-port", type=int, help="后端端口，正式版 8001，演示版 8000")
     args = parser.parse_args()
+    if args.autopilot and not args.claude_gateway:
+        parser.error("--autopilot 需要同时指定 --claude-gateway")
+    if args.with_personal and not args.claude_gateway:
+        parser.error("--with-personal 需要同时指定 --claude-gateway")
     offline = args.demo or args.sample
     api_port = (8000 if offline else 8001) if args.api_port is None else args.api_port
     port = (5173 if offline else 5174) if args.port is None else args.port
     if not offline:
         os.environ["RICHMAN_DATA_MODE"] = "live"
-        serve(api_port, port, "真实行情")
+        if args.claude_gateway:
+            os.environ.update(RICHMAN_CLAUDE_ENABLED="1", RICHMAN_CLAUDE_PROFILE="local_gateway",
+                              RICHMAN_RESEARCH_AUTO="0", RICHMAN_RADAR_ENABLED="1" if args.autopilot else "0")
+            public = os.getenv("RICHMAN_PUBLIC_RESEARCH_DB") or str(Path.home() / ".cache/richman/research-public.sqlite3")
+            if args.with_personal:
+                personal = os.getenv("RICHMAN_RESEARCH_DB") or str(Path.home() / ".cache/richman/research-live.sqlite3")
+                def absolute(name: str) -> Path:
+                    # The server process is started with the repository as its cwd.
+                    return (ROOT / Path(name).expanduser()).resolve()
+
+                first, second = absolute(personal), absolute(public)
+                if first == second or (first.exists() and second.exists() and first.samefile(second)):
+                    parser.error("个人研究库和公开研判库必须使用不同路径")
+                os.environ.update(RICHMAN_RESEARCH_DB=personal, RICHMAN_PUBLIC_RESEARCH_DB=public)
+            else:
+                # Use the same archive and budget as the public MCP and health check,
+                # even in shells that export the general terminal's database.
+                os.environ.update(RICHMAN_RESEARCH_DB=public, RICHMAN_PUBLIC_RESEARCH_DB=public)
+            label = "个人终端与独立公开研判" if args.with_personal else "公开数据研判"
+            label += " · 主动预警" if args.autopilot else " · 仅手动调用"
+            serve(api_port, port, label, "/workspace/radar" if args.autopilot else "/workspace/claude",
+                  workspace="paired" if args.with_personal else "public")
+        else:
+            serve(api_port, port, "真实行情")
         return
     with TemporaryDirectory(prefix="richman-demo-") as temp:
         for key in list(os.environ):

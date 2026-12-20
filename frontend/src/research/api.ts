@@ -24,9 +24,10 @@ export async function readResearch<T>(path: string, options?: ResearchReadOption
   return (await fetchResearch(path, options)).json();
 }
 
-export async function writeResearch<T>(path: string, body?: unknown, method = 'POST', signal?: AbortSignal): Promise<T> {
+export async function writeResearch<T>(path: string, body?: unknown, method = 'POST', signal?: AbortSignal, localAction = false): Promise<T> {
   const response = await fetch(`${researchApi}${path}`, {
-    method, signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    method, signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json',
+      ...(localAction ? { 'X-Richman-Action': 'research' } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {

@@ -1,3 +1,4 @@
+import { companyPath, supportsCompany } from './company/contract';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { flushSync } from 'react-dom';
@@ -719,6 +720,7 @@ export function PortfolioPage() {
               {position.priceAt && <small title={`所属交易日 ${position.priceDate ?? '—'}`}><UtcTime value={position.priceAt} /></small>}
             </td>
             <td className="record-actions"><div className="research-actions">
+              {supportsCompany(position.instrumentId) && <Link className="text-link" to={companyPath(position.instrumentId)}>公司研究</Link>}
               <button className="button-quiet" type="button" aria-label={`加仓 ${labelSymbol(position.instrumentId)}`}
                 disabled={savingPositions} onClick={() => startTrade('buy', position.instrumentId)}>加仓</button>
               <button className="button-quiet" type="button" aria-label={`减仓 ${labelSymbol(position.instrumentId)}`}

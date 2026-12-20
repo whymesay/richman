@@ -5608,6 +5608,492 @@
           }
         }
       }
+    },
+    "/api/v1/research/companies/schedule": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Reminders",
+        "operationId": "reminders_api_v1_research_companies_schedule_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CompanyChoice"
+                  },
+                  "type": "array",
+                  "title": "Response Reminders Api V1 Research Companies Schedule Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Company Page",
+        "operationId": "company_page_api_v1_research_companies_get",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "peer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Peer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/automation": {
+      "put": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Automation",
+        "operationId": "automation_api_v1_research_companies_automation_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Settings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/follow": {
+      "put": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Follow",
+        "operationId": "follow_api_v1_research_companies__instrument__follow_put",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Follow"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/study/{study_id}": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Saved Study",
+        "operationId": "saved_study_api_v1_research_companies__instrument__study__study_id__get",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Study"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/records/{record_id}": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Versions",
+        "operationId": "versions_api_v1_research_companies__instrument__records__record_id__get",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CompanyRecord"
+                  },
+                  "title": "Response Versions Api V1 Research Companies  Instrument  Records  Record Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/records": {
+      "post": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Record",
+        "operationId": "record_api_v1_research_companies__instrument__records_post",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/records/{record_id}/archive": {
+      "post": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Archive",
+        "operationId": "archive_api_v1_research_companies__instrument__records__record_id__archive_post",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/sync": {
+      "post": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Sync Statements",
+        "operationId": "sync_statements_api_v1_research_companies__instrument__sync_post",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Sync Statements Api V1 Research Companies  Instrument  Sync Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/memory": {
+      "post": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Remember",
+        "operationId": "remember_api_v1_research_companies__instrument__memory_post",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5738,6 +6224,126 @@
           "fact"
         ],
         "title": "AgentEvidence"
+      },
+      "AgentState": {
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/Settings"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "globalPause": {
+            "type": "boolean",
+            "title": "Globalpause"
+          },
+          "tracked": {
+            "type": "boolean",
+            "title": "Tracked"
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned"
+          },
+          "used": {
+            "type": "integer",
+            "title": "Used"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issue"
+          },
+          "checkedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkedat"
+          },
+          "nextAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextat"
+          },
+          "studies": {
+            "items": {
+              "$ref": "#/components/schemas/Study"
+            },
+            "type": "array",
+            "title": "Studies"
+          },
+          "materials": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "type": "array",
+            "title": "Materials"
+          }
+        },
+        "type": "object",
+        "required": [
+          "settings",
+          "provider",
+          "model",
+          "enabled",
+          "globalPause",
+          "tracked",
+          "pinned",
+          "used",
+          "state",
+          "issue",
+          "checkedAt",
+          "nextAt",
+          "studies",
+          "materials"
+        ],
+        "title": "AgentState"
       },
       "AgentStep": {
         "properties": {
@@ -8445,6 +9051,29 @@
         ],
         "title": "CaptureWealth"
       },
+      "Case": {
+        "properties": {
+          "growth": {
+            "type": "number",
+            "maximum": 200.0,
+            "minimum": -95.0,
+            "title": "Growth"
+          },
+          "multiple": {
+            "type": "number",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Multiple"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "growth",
+          "multiple"
+        ],
+        "title": "Case"
+      },
       "CashAmounts": {
         "properties": {
           "operatingCash": {
@@ -9190,6 +9819,52 @@
         ],
         "title": "Checkpoint"
       },
+      "Citation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "detail",
+          "date",
+          "source",
+          "url"
+        ],
+        "title": "Citation"
+      },
       "Claim": {
         "properties": {
           "text": {
@@ -9693,6 +10368,109 @@
         ],
         "title": "CollectionPlan"
       },
+      "Commitment": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "kind": {
+            "type": "string",
+            "const": "commitment",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "speaker": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Speaker"
+          },
+          "issued": {
+            "type": "string",
+            "format": "date",
+            "title": "Issued"
+          },
+          "due": {
+            "type": "string",
+            "format": "date",
+            "title": "Due"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Target"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "met",
+              "partial",
+              "missed",
+              "withdrawn"
+            ],
+            "title": "Status"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "resultUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resulturl"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "speaker",
+          "issued",
+          "due",
+          "target",
+          "status",
+          "result",
+          "resultUrl"
+        ],
+        "title": "Commitment"
+      },
       "Companion": {
         "properties": {
           "ref": {
@@ -9719,6 +10497,387 @@
           "baseline"
         ],
         "title": "Companion"
+      },
+      "CompanyAssessment": {
+        "properties": {
+          "view": {
+            "type": "string",
+            "enum": [
+              "support",
+              "challenge",
+              "unknown"
+            ],
+            "title": "View"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "maxItems": 14,
+            "minItems": 1,
+            "title": "Points"
+          },
+          "nextDays": {
+            "type": "integer",
+            "maximum": 90.0,
+            "minimum": 7.0,
+            "title": "Nextdays"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "view",
+          "points",
+          "nextDays"
+        ],
+        "title": "CompanyAssessment"
+      },
+      "CompanyChoice": {
+        "properties": {
+          "instrument": {
+            "$ref": "#/components/schemas/Instrument"
+          },
+          "held": {
+            "type": "boolean",
+            "title": "Held"
+          },
+          "tracked": {
+            "type": "boolean",
+            "title": "Tracked"
+          },
+          "update": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Update"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "due": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due"
+          }
+        },
+        "type": "object",
+        "required": [
+          "instrument",
+          "held",
+          "tracked",
+          "update",
+          "due"
+        ],
+        "title": "CompanyChoice"
+      },
+      "CompanyPage": {
+        "properties": {
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "today": {
+            "type": "string",
+            "format": "date",
+            "title": "Today"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/CompanyChoice"
+            },
+            "type": "array",
+            "title": "Choices"
+          },
+          "instrument": {
+            "$ref": "#/components/schemas/Instrument"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/CompanyRecord"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "filings": {
+            "items": {
+              "$ref": "#/components/schemas/Filing"
+            },
+            "type": "array",
+            "title": "Filings"
+          },
+          "cik": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cik"
+          },
+          "syncedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syncedat"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/FinancialEvent"
+            },
+            "type": "array",
+            "title": "Events"
+          },
+          "moreEvents": {
+            "type": "boolean",
+            "title": "Moreevents"
+          },
+          "earnings": {
+            "$ref": "#/components/schemas/EarningsCalendar"
+          },
+          "themes": {
+            "items": {
+              "$ref": "#/components/schemas/Thesis"
+            },
+            "type": "array",
+            "title": "Themes"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "peer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Instrument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peerFilings": {
+            "items": {
+              "$ref": "#/components/schemas/Filing"
+            },
+            "type": "array",
+            "title": "Peerfilings"
+          },
+          "agent": {
+            "$ref": "#/components/schemas/AgentState"
+          },
+          "forecasts": {
+            "items": {
+              "$ref": "#/components/schemas/RevenueComparison"
+            },
+            "type": "array",
+            "title": "Forecasts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "demo",
+          "today",
+          "choices",
+          "instrument",
+          "revision",
+          "records",
+          "filings",
+          "cik",
+          "syncedAt",
+          "events",
+          "moreEvents",
+          "earnings",
+          "themes",
+          "evidence",
+          "context",
+          "model",
+          "peer",
+          "peerFilings",
+          "agent",
+          "forecasts"
+        ],
+        "title": "CompanyPage"
+      },
+      "CompanyProfile": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "kind": {
+            "type": "string",
+            "const": "profile",
+            "title": "Kind"
+          },
+          "industry": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Industry"
+          },
+          "business": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Business"
+          },
+          "advantage": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Advantage"
+          },
+          "risk": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Risk"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "industry",
+          "business",
+          "advantage",
+          "risk"
+        ],
+        "title": "CompanyProfile"
+      },
+      "CompanyRecord": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived"
+          },
+          "data": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanyProfile"
+              },
+              {
+                "$ref": "#/components/schemas/Rationale"
+              },
+              {
+                "$ref": "#/components/schemas/Commitment"
+              },
+              {
+                "$ref": "#/components/schemas/Milestone"
+              },
+              {
+                "$ref": "#/components/schemas/ConnectionNote"
+              },
+              {
+                "$ref": "#/components/schemas/Valuation"
+              },
+              {
+                "$ref": "#/components/schemas/Statement"
+              },
+              {
+                "$ref": "#/components/schemas/Review"
+              },
+              {
+                "$ref": "#/components/schemas/Memo"
+              }
+            ],
+            "title": "Data",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "commitment": "#/components/schemas/Commitment",
+                "event": "#/components/schemas/Milestone",
+                "link": "#/components/schemas/ConnectionNote",
+                "memo": "#/components/schemas/Memo",
+                "profile": "#/components/schemas/CompanyProfile",
+                "rationale": "#/components/schemas/Rationale",
+                "review": "#/components/schemas/Review",
+                "statement": "#/components/schemas/Statement",
+                "valuation": "#/components/schemas/Valuation"
+              }
+            }
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "type": "array",
+            "title": "Evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "at",
+          "archived",
+          "data",
+          "evidence"
+        ],
+        "title": "CompanyRecord"
       },
       "Comparison": {
         "properties": {
@@ -9828,6 +10987,73 @@
           "repeated"
         ],
         "title": "ComparisonPeriod"
+      },
+      "ConnectionNote": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "kind": {
+            "type": "string",
+            "const": "link",
+            "title": "Kind"
+          },
+          "relation": {
+            "type": "string",
+            "enum": [
+              "peer",
+              "supplier",
+              "customer"
+            ],
+            "title": "Relation"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Target"
+          },
+          "segment": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Segment"
+          },
+          "mechanism": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Mechanism"
+          },
+          "signal": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Signal"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "relation",
+          "target",
+          "segment",
+          "mechanism",
+          "signal"
+        ],
+        "title": "ConnectionNote"
       },
       "Consumption": {
         "properties": {
@@ -14905,6 +16131,228 @@
         "type": "object",
         "title": "FeedRefresh"
       },
+      "Filing": {
+        "properties": {
+          "period": {
+            "type": "string",
+            "enum": [
+              "quarter",
+              "annual"
+            ],
+            "title": "Period"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "filed": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed"
+          },
+          "revenue": {
+            "type": "number",
+            "maximum": 10000000000.0,
+            "minimum": -10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Revenue"
+          },
+          "gross": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross"
+          },
+          "operating": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating"
+          },
+          "net": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net"
+          },
+          "cash": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash"
+          },
+          "capex": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capex"
+          },
+          "eps": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eps"
+          },
+          "assets": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assets"
+          },
+          "liabilities": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Liabilities"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "sec",
+              "issuer",
+              "manual",
+              "demo",
+              "yahoo"
+            ],
+            "title": "Source"
+          },
+          "filedKnown": {
+            "type": "boolean",
+            "title": "Filedknown",
+            "default": true
+          },
+          "revenueBasis": {
+            "type": "string",
+            "enum": [
+              "total",
+              "operating",
+              "reported"
+            ],
+            "title": "Revenuebasis",
+            "default": "reported"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "observed": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "baseUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseurl"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "period",
+          "end",
+          "filed",
+          "revenue",
+          "source",
+          "reference",
+          "url",
+          "observed"
+        ],
+        "title": "Filing"
+      },
       "FilingReference": {
         "properties": {
           "field": {
@@ -15186,6 +16634,61 @@
         ],
         "title": "FinancialMetric"
       },
+      "Finding": {
+        "properties": {
+          "topic": {
+            "type": "string",
+            "enum": [
+              "event",
+              "business",
+              "thesis",
+              "risk",
+              "promise",
+              "competition",
+              "supply",
+              "review",
+              "next",
+              "valuation"
+            ],
+            "title": "Topic"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 350,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Refs"
+          },
+          "ticker": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9.-]{0,14}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticker"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "topic",
+          "text",
+          "refs"
+        ],
+        "title": "Finding"
+      },
       "FirstUpdate": {
         "properties": {
           "date": {
@@ -15235,6 +16738,20 @@
           "reversal"
         ],
         "title": "FlowSplit"
+      },
+      "Follow": {
+        "properties": {
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pinned"
+        ],
+        "title": "Follow"
       },
       "FollowUp": {
         "properties": {
@@ -17924,6 +19441,101 @@
         ],
         "title": "MeetingWindow"
       },
+      "Memo": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "memo",
+            "title": "Kind"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "rules",
+              "local_model"
+            ],
+            "title": "Method"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "reading": {
+            "$ref": "#/components/schemas/Reading"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "question",
+          "method",
+          "model",
+          "reading"
+        ],
+        "title": "Memo"
+      },
+      "MemoRequest": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "rules",
+              "local_model"
+            ],
+            "title": "Method"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "context",
+          "question",
+          "method",
+          "model"
+        ],
+        "title": "MemoRequest"
+      },
       "MicronTiming": {
         "properties": {
           "capturedAt": {
@@ -17999,6 +19611,78 @@
           "url"
         ],
         "title": "MicronTiming"
+      },
+      "Milestone": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "kind": {
+            "type": "string",
+            "const": "event",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "product",
+              "strategy",
+              "regulation",
+              "management",
+              "earnings",
+              "other"
+            ],
+            "title": "Category"
+          },
+          "impact": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Impact"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "positive",
+              "negative",
+              "uncertain"
+            ],
+            "title": "Direction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "day",
+          "category",
+          "impact",
+          "direction"
+        ],
+        "title": "Milestone"
       },
       "Mission": {
         "properties": {
@@ -24314,6 +25998,80 @@
         ],
         "title": "RateWindow"
       },
+      "Rationale": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "kind": {
+            "type": "string",
+            "const": "rationale",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "indicator": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Indicator"
+          },
+          "invalidation": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Invalidation"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "watch",
+              "supported",
+              "challenged",
+              "invalidated"
+            ],
+            "title": "Status"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Note"
+          },
+          "due": {
+            "type": "string",
+            "format": "date",
+            "title": "Due"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "indicator",
+          "invalidation",
+          "status",
+          "note",
+          "due"
+        ],
+        "title": "Rationale"
+      },
       "Reading": {
         "properties": {
           "headline": {
@@ -24398,6 +26156,88 @@
           "connected"
         ],
         "title": "RealRatePair"
+      },
+      "RecordChange": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "data": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanyProfile"
+              },
+              {
+                "$ref": "#/components/schemas/Rationale"
+              },
+              {
+                "$ref": "#/components/schemas/Commitment"
+              },
+              {
+                "$ref": "#/components/schemas/Milestone"
+              },
+              {
+                "$ref": "#/components/schemas/ConnectionNote"
+              },
+              {
+                "$ref": "#/components/schemas/Valuation"
+              },
+              {
+                "$ref": "#/components/schemas/Statement"
+              },
+              {
+                "$ref": "#/components/schemas/Review"
+              }
+            ],
+            "title": "Data",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "commitment": "#/components/schemas/Commitment",
+                "event": "#/components/schemas/Milestone",
+                "link": "#/components/schemas/ConnectionNote",
+                "profile": "#/components/schemas/CompanyProfile",
+                "rationale": "#/components/schemas/Rationale",
+                "review": "#/components/schemas/Review",
+                "statement": "#/components/schemas/Statement",
+                "valuation": "#/components/schemas/Valuation"
+              }
+            }
+          },
+          "context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "data"
+        ],
+        "title": "RecordChange"
       },
       "RegionalCheck": {
         "properties": {
@@ -26360,6 +28200,122 @@
         ],
         "title": "ReturnCorrelation"
       },
+      "RevenueComparison": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "issuer",
+              "yahoo",
+              "demo"
+            ],
+            "title": "Source"
+          },
+          "period": {
+            "type": "string",
+            "format": "date",
+            "title": "Period"
+          },
+          "dated": {
+            "type": "string",
+            "format": "date",
+            "title": "Dated"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "low": {
+            "type": "number",
+            "maximum": 10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Low"
+          },
+          "high": {
+            "type": "number",
+            "maximum": 10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "High"
+          },
+          "actual": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          },
+          "actualEnd": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actualend"
+          },
+          "actualUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actualurl"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "above",
+              "within",
+              "below"
+            ],
+            "title": "Outcome"
+          },
+          "differencePct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Differencepct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "period",
+          "dated",
+          "url",
+          "low",
+          "high",
+          "actual",
+          "actualEnd",
+          "actualUrl",
+          "outcome",
+          "differencePct"
+        ],
+        "title": "RevenueComparison"
+      },
       "ReversalPoint": {
         "properties": {
           "day": {
@@ -26393,6 +28349,48 @@
           "beforeDiscovery"
         ],
         "title": "ReversalPoint"
+      },
+      "Review": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "review",
+            "title": "Kind"
+          },
+          "conclusion": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Conclusion"
+          },
+          "challenge": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Challenge"
+          },
+          "nextCheck": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Nextcheck"
+          },
+          "due": {
+            "type": "string",
+            "format": "date",
+            "title": "Due"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "conclusion",
+          "challenge",
+          "nextCheck",
+          "due"
+        ],
+        "title": "Review"
       },
       "Revision": {
         "properties": {
@@ -27704,6 +29702,33 @@
         ],
         "title": "SeriesComparison"
       },
+      "Settings": {
+        "properties": {
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "dailyCalls": {
+            "type": "integer",
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Dailycalls"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "paused",
+          "dailyCalls",
+          "revision"
+        ],
+        "title": "Settings"
+      },
       "SettlementResult": {
         "properties": {
           "payouts": {
@@ -28466,6 +30491,175 @@
         ],
         "title": "StageRef"
       },
+      "Statement": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "quarter",
+              "annual"
+            ],
+            "title": "Period"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "filed": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed"
+          },
+          "revenue": {
+            "type": "number",
+            "maximum": 10000000000.0,
+            "minimum": -10000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Revenue"
+          },
+          "gross": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross"
+          },
+          "operating": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating"
+          },
+          "net": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net"
+          },
+          "cash": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash"
+          },
+          "capex": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capex"
+          },
+          "eps": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eps"
+          },
+          "assets": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assets"
+          },
+          "liabilities": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Liabilities"
+          },
+          "kind": {
+            "type": "string",
+            "const": "statement",
+            "title": "Kind"
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Reference"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "period",
+          "end",
+          "filed",
+          "revenue",
+          "kind",
+          "reference"
+        ],
+        "title": "Statement"
+      },
       "StationDelta": {
         "properties": {
           "station": {
@@ -28812,6 +31006,94 @@
           "cryptoShockRatio"
         ],
         "title": "StressScenario"
+      },
+      "Study": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
+          "reviewOn": {
+            "type": "string",
+            "format": "date",
+            "title": "Reviewon"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "claude",
+              "local_model",
+              "rules",
+              "demo"
+            ],
+            "title": "Method"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "previousId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousid"
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/CompanyAssessment"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "scenario": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Valuation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "createdAt",
+          "reviewOn",
+          "method",
+          "model",
+          "previousId",
+          "assessment",
+          "evidence",
+          "scenario",
+          "fingerprint"
+        ],
+        "title": "Study"
       },
       "StudyCost": {
         "properties": {
@@ -30163,6 +32445,45 @@
         ],
         "title": "TreasuryPlan"
       },
+      "Update": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "rules",
+              "claude",
+              "local_model"
+            ],
+            "title": "Method"
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "challenge",
+              "support"
+            ],
+            "title": "View"
+          }
+        },
+        "type": "object",
+        "required": [
+          "at",
+          "text",
+          "method",
+          "view"
+        ],
+        "title": "Update"
+      },
       "UsageDay": {
         "properties": {
           "day": {
@@ -30281,6 +32602,93 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "Valuation": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "kind": {
+            "type": "string",
+            "const": "valuation",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date",
+            "title": "Asof"
+          },
+          "eps": {
+            "type": "number",
+            "maximum": 1000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Eps"
+          },
+          "price": {
+            "type": "number",
+            "maximum": 10000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Price"
+          },
+          "years": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Years"
+          },
+          "discount": {
+            "type": "number",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Discount"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/Case"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Cases"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "asOf",
+          "eps",
+          "price",
+          "years",
+          "discount",
+          "cases",
+          "note"
+        ],
+        "title": "Valuation"
       },
       "Verification": {
         "properties": {

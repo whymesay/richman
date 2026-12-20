@@ -427,7 +427,7 @@ def _gateway_env() -> dict[str, str]:
         env = settings["env"]
         address = env["ANTHROPIC_BASE_URL"]
         token = env["ANTHROPIC_AUTH_TOKEN"]
-        model = env["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
+        model = os.getenv("RICHMAN_CLAUDE_MODEL", env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
         if not all(isinstance(item, str) for item in (address, token, model)):
             return {}
         parsed = urlsplit(address)
@@ -460,7 +460,7 @@ def budget(db, config: ClaudeConfig, now: datetime) -> ClaudeBudget:
                             failedToday=0, pendingToday=0, estimatedTodayUsd=0, unpricedToday=0)
     costs = db.execute("""
         SELECT substr(started,1,10), count(*), sum(max(reserved_micros, COALESCE(actual_micros,0))),
-               count(*) FILTER (WHERE state='ok'), count(*) FILTER (WHERE state='running' AND started >= ?),
+               count(*) FILTER (WHERE state IN ('ok','company_ok')), count(*) FILTER (WHERE state='running' AND started >= ?),
                COALESCE(sum(actual_micros),0), count(actual_micros)
         FROM claude_research_call WHERE started >= ? AND started < ?
         GROUP BY substr(started,1,10)
@@ -689,13 +689,13 @@ def cached_result(db, key: str, packet: Packet) -> ClaudeResult | None:
     return None
 
 
-def _invoke(config: ClaudeConfig, prompt: str) -> dict:
+def _invoke(config: ClaudeConfig, prompt: str, *, instructions: str = SYSTEM, schema: str | None = None) -> dict:
     command = [
-        config.executable, "--print", "--model", MODEL, "--effort", "low", "--output-format", "json",
-        "--json-schema", _response_schema(), "--max-turns", "1",
+        config.executable, "--print", "--model", config.model if config.profile == "local_gateway" else MODEL, "--effort", "low", "--output-format", "json",
+        "--json-schema", schema or _response_schema(), "--max-turns", "1",
         "--restricted", "--safe-mode", "--tools", "", "--disable-slash-commands", "--permission-mode", "dontAsk",
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence",
-        *cli_budget(config), "--system-prompt", SYSTEM,
+        *cli_budget(config), "--system-prompt", instructions,
     ]
     # Claude Code uses the local login. No Richman credentials, MCP servers or working tree.
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "USER", "TMPDIR", "SystemRoot") if k in os.environ}

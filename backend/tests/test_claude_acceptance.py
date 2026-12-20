@@ -99,6 +99,30 @@ class ClaudeAcceptanceTest(TestCase):
             usage = budget(db, self.config, now)
         self.assertEqual((usage.callsToday, usage.reservedUsd), (1, 0.1))
 
+    def test_autonomous_company_schema_and_isolation(self):
+        from backend.company_agent import _gateway
+        from backend.company_study import INSTRUCTIONS, materials
+        from backend.tests.test_company import AI, statement
+
+        self.server.mode = "ok"
+        self.server.reading = AI
+        items, _, _, _ = materials([statement()], [], [], [], [], NOW.date())
+        payload = {"symbol": "AAPL", "date": NOW.date().isoformat(),
+                   "evidence": [c.model_dump(mode="json", exclude={"url"}) | {"url": None} for c in items]}
+        result = _gateway(self.store, self.config, NOW, payload)
+        self.assertEqual(result.nextDays, 14)
+        self.assertEqual(len(self.server.requests), 1)
+        body = self.server.requests[0]
+        text = json.dumps(body, ensure_ascii=False)
+        for marker in (str(Path.home()), str(Path.cwd()), "not-for-claude-test-value", "example.org"):
+            self.assertFalse(marker in text)
+        self.assertTrue(INSTRUCTIONS.splitlines()[0] in text)
+        self.assertEqual(body["model"], MODEL)
+        self.assertLessEqual({tool["name"] for tool in body["tools"]}, {"StructuredOutput", "DeferredToolPlaceholder"})
+        with self.store.connect() as db:
+            usage = budget(db, self.config, NOW)
+        self.assertEqual((usage.callsToday, usage.successesToday, usage.reservedUsd), (1, 1, 0.1))
+
     def test_autonomous_grid_reading_uses_only_public_fields(self):
         from backend.research_radar import tick
         from backend.research_radar_feeds import Digest, _store

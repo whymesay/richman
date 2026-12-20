@@ -103,6 +103,46 @@ def seed_wealth_history(client, engine) -> int:
     return revision
 
 
+def seed_company(client, today: date) -> None:
+    """Illustrate a research cycle. All the examples below are fictional."""
+    path = "companies/XNAS:AAPL/records"
+    revision = 0
+
+    def append(kind, **data):
+        nonlocal revision
+        entry = client.post(path, json={"revision": revision, "data": {"kind": kind, **data}}).raise_for_status().json()
+        revision = entry["revision"]
+        return entry
+
+    append("profile", industry="消费电子与数字服务", business="硬件销售带来新增用户，订阅服务贡献持续收入。",
+           advantage="软硬件协同和跨设备体验有助于留住老用户。",
+           risk="换机周期延长、渠道库存上升和服务费率变化。")
+    thesis = append("rationale", title="服务收入能否平滑硬件周期？", status="watch",
+                    indicator="跟踪续订率、服务毛利率与活跃设备数。",
+                    invalidation="续订率连续两季回落，且服务毛利率下降。",
+                    note="基期只看到订阅数量增加，尚未验证盈利贡献。",
+                    due=str(today + timedelta(days=35)))
+    edit = client.post(path, json={"revision": revision, "id": thesis["id"], "data": {
+        **thesis["data"], "note": "续订率暂时稳定。还需要拆开价格和新增用户对收入的影响。",
+        "due": str(today + timedelta(days=12)),
+    }}).raise_for_status().json()
+    revision = edit["revision"]
+    append("commitment", title="降低渠道库存", speaker="管理层（合成示例）", issued=str(today - timedelta(days=75)),
+           due=str(today - timedelta(days=2)), target="在下一次业绩披露前，将渠道库存降至六周以内。",
+           status="pending", result=None, resultUrl=None)
+    append("event", title="订阅组合调整", day=str(today - timedelta(days=6)), category="strategy", direction="uncertain",
+           impact="关注新套餐对续订率的影响，下一次复盘需要拆分促销与留存。")
+    for relation, target, segment, mechanism, signal in (
+        ("peer", "XNAS:GOOGL", "移动生态", "比较开发者分发渠道与变现效率。", "订阅用户与服务收入增速"),
+        ("supplier", "XNAS:MU", "存储器件", "上游报价上涨可能挤压硬件利润。", "合同价与库存周转"),
+        ("customer", "XNYS:IBM", "企业部署", "企业换机计划可能影响订单节奏。", "终端采购预算与交付周期"),
+    ):
+        append("link", relation=relation, target=target, segment=segment, mechanism=mechanism, signal=signal)
+    append("valuation", title="订阅增长敏感性（假设）", asOf=str(today), eps=5, price=115, years=3, discount=10,
+           cases=[{"growth": growth, "multiple": pe} for growth, pe in ((0, 15), (7, 20), (12, 25))],
+           note="演示三组盈利增速与市盈率假设。所有输入均为虚构。")
+
+
 def seed_sample(directory: Path) -> None:
     """Use the actual API without a network listener, only with a new temporary demo DB."""
     database = directory / "research.sqlite3"
@@ -146,6 +186,7 @@ def seed_sample(directory: Path) -> None:
         wealth = client.get("wealth?currency=CNY").raise_for_status().json()
         client.post("wealth/snapshots", json={"currency": "CNY", "version": wealth["version"]}).raise_for_status()
         seed_cashflow(client, date.today())
+        seed_company(client, app.state.research.now().astimezone(UTC).date())
 
 
 def wait_for(url: str, processes: list[subprocess.Popen]) -> None:
@@ -218,6 +259,9 @@ def main() -> None:
     flags.add_argument("--demo", action="store_true", help="使用无持仓的临时离线库")
     flags.add_argument("--claude-gateway", action="store_true",
                        help="使用 Claude Code 本机网关，关闭研究调度并默认使用独立的公开数据归档")
+    parser.add_argument("--company-agent", action="store_true",
+                        help="自动跟踪持仓和自选公司，使用研究模型或另加 --claude-gateway 使用本机网关。可能产生费用。")
+    parser.add_argument("--claude-model", help="与 --claude-gateway 一起使用的模型路由，例如 claude-sonnet-4-5")
     parser.add_argument("--autopilot", action="store_true",
                         help="需 --claude-gateway，主动监测公开信号，模型默认不限次数和金额，自动数据请求默认每天 16 次")
     parser.add_argument("--with-personal", action="store_true",
@@ -225,6 +269,16 @@ def main() -> None:
     parser.add_argument("--port", type=int, help="前端端口，正式版 5174，演示版 5173")
     parser.add_argument("--api-port", type=int, help="后端端口，正式版 8001，演示版 8000")
     args = parser.parse_args()
+    if args.company_agent:
+        if args.demo or args.sample:
+            parser.error("演示模式不会访问外部研究服务")
+        if args.claude_gateway:
+            args.with_personal = True
+        os.environ.update(RICHMAN_COMPANY_AGENT="1", RICHMAN_RESEARCH_AUTO="0")
+    if args.claude_model and not args.claude_gateway:
+        parser.error("--claude-model 需要同时指定 --claude-gateway")
+    if args.claude_model and (not args.claude_model.isprintable() or len(args.claude_model) > 120):
+        parser.error("--claude-model 无效")
     if args.autopilot and not args.claude_gateway:
         parser.error("--autopilot 需要同时指定 --claude-gateway")
     if args.with_personal and not args.claude_gateway:
@@ -237,6 +291,8 @@ def main() -> None:
         if args.claude_gateway:
             os.environ.update(RICHMAN_CLAUDE_ENABLED="1", RICHMAN_CLAUDE_PROFILE="local_gateway",
                               RICHMAN_RESEARCH_AUTO="0", RICHMAN_RADAR_ENABLED="1" if args.autopilot else "0")
+            if args.claude_model:
+                os.environ["RICHMAN_CLAUDE_MODEL"] = args.claude_model
             public = os.getenv("RICHMAN_PUBLIC_RESEARCH_DB") or str(Path.home() / ".cache/richman/research-public.sqlite3")
             if args.with_personal:
                 personal = os.getenv("RICHMAN_RESEARCH_DB") or str(Path.home() / ".cache/richman/research-live.sqlite3")
@@ -254,10 +310,15 @@ def main() -> None:
                 os.environ.update(RICHMAN_RESEARCH_DB=public, RICHMAN_PUBLIC_RESEARCH_DB=public)
             label = "个人终端与独立公开研判" if args.with_personal else "公开数据研判"
             label += " · 主动预警" if args.autopilot else " · 仅手动调用"
-            serve(api_port, port, label, "/workspace/radar" if args.autopilot else "/workspace/claude",
+            if args.company_agent:
+                label = "公司自动研究 · 个人库与公开数据分开保存"
+            serve(api_port, port, label, "/companies" if args.company_agent else "/workspace/radar" if args.autopilot else "/workspace/claude",
                   workspace="paired" if args.with_personal else "public")
         else:
-            serve(api_port, port, "真实行情")
+            if args.company_agent:
+                serve(api_port, port, "公司自动研究", "/companies")
+            else:
+                serve(api_port, port, "真实行情")
         return
     with TemporaryDirectory(prefix="richman-demo-") as temp:
         for key in list(os.environ):

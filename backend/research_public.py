@@ -364,6 +364,7 @@ class PublicBatch(BaseModel):
     facts: list[PublicFact]
     previous: PublicSnapshot | None = None
     balance: Pair | None = None
+    revenueRange: tuple[FiniteFloat, FiniteFloat] | None = None
     balanceChecked: bool = False
     shares: tuple[ShareRow, ShareRow] | None = None
     sharesChecked: bool = False
@@ -673,6 +674,8 @@ def micron_report(body: bytes, url: str, cutoff: date) -> PublicBatch:
     published, periods = parse_micron(body, url, cutoff, shares=shares, comparison=comparison,
                                      bridge=bridge, half=half)
     batch = _issuer_batch(body, micron_facts(url, published, periods), shares)
+    from .company_forecast import issuer_range
+    batch.revenueRange = issuer_range(body, url, "micron_ir", release_period(url)[1])
     batch.micronPrior = comparison[0] if comparison else None
     batch.micronCash = tuple(bridge) if len(bridge) == 2 else None
     batch.micronHalf = tuple(half) if len(half) == 2 else None
@@ -687,7 +690,10 @@ def nvidia_report(body: bytes, quarter: nvidia.NvidiaQuarter, cutoff: date) -> P
         facts.extend(statement_facts(values, None, end, published, "nvidia_ir", quarter.url, nvidia.GAAP))
         facts.append(PublicFact(label=nvidia.FREE, value=free, unit="USD", date=end, filed=published,
                                 source="nvidia_ir", url=quarter.url, basis=nvidia.NON_GAAP))
-    return _issuer_batch(body, facts, shares)
+    from .company_forecast import issuer_range
+    batch = _issuer_batch(body, facts, shares)
+    batch.revenueRange = issuer_range(body, quarter.url, "nvidia_ir", quarter.nominal_end)
+    return batch
 
 
 class _FilingPeriod(NamedTuple):

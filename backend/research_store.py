@@ -13,6 +13,7 @@ from uuid import uuid4
 from pydantic import BaseModel, TypeAdapter
 
 from . import research_macro_archive as cpi_archive
+from .company_records import COMPANY_SCHEMA
 from .models import Instrument, Overview
 from .research_claude import CLAUDE_SCHEMA
 from .research_radar_store import RADAR_SCHEMA
@@ -379,7 +380,7 @@ class ResearchStore:
             try:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
-                db.executescript(SCHEMA + cpi_archive.SCHEMA + EARNINGS_SCHEMA + POSITIONS_SCHEMA
+                db.executescript(SCHEMA + COMPANY_SCHEMA + cpi_archive.SCHEMA + EARNINGS_SCHEMA + POSITIONS_SCHEMA
                                  + ALERT_SCHEMA + WEALTH_SCHEMA + CASHFLOW_SCHEMA + PUBLIC_SCHEMA + CLAUDE_SCHEMA + RADAR_SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")

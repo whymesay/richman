@@ -369,7 +369,10 @@ class ResearchEngine:
 
     @asynccontextmanager
     async def schedule(self, markets: PredictionMarkets):
+        from . import company_agent
         tasks = []
+        if company_agent.enabled(self):
+            tasks.append(asyncio.create_task(company_agent.run(self)))
         if self.radar_enabled:
             from .research_radar import run_radar
             tasks.append(asyncio.create_task(run_radar(self.public_store, self.now)))

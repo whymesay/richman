@@ -29,7 +29,7 @@ class ModelUsage(Totals):
 Outcome = Literal["saved", "expired", "pending", "timeout", "invalid", "citations", "login",
                   "limit", "unavailable", "unreadable", "other"]
 _OUTCOMES = {
-    "expired": "expired", "claude_timeout": "timeout", "claude_invalid_response": "invalid",
+    "company_ok": "saved", "expired": "expired", "claude_timeout": "timeout", "claude_invalid_response": "invalid",
     "claude_invalid_citations": "citations", "claude_login_required": "login",
     "claude_call_limit": "limit", "claude_unavailable": "unavailable",
 }
@@ -125,7 +125,7 @@ def _calls(db, bounds, now):
             focus, model = attempt.focus, attempt.model
             inputs, outputs = attempt.inputs, attempt.outputs
             read, write = attempt.read, attempt.write
-        call = _Call(state == "ok", reserved, charged, inputs, outputs, read, write)
+        call = _Call(state in ("ok", "company_ok"), reserved, charged, inputs, outputs, read, write)
         yield model, focus, outcome, call
 
 

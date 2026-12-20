@@ -34,6 +34,7 @@ import { loadWealth } from './research/wealth/api';
 import { savedPriority, viewPriority, views } from './research/dashboardViews';
 import { loadBoard, loadClaude, loadReview } from './research/claude/api';
 import { loadQuality } from './research/quality/api';
+import { loadCompany } from './research/company/api';
 import { loadDaily, loadWatchlist } from './research/boards/api';
 import { BrandIcon } from './shared/brand-icon';
 import { SessionClock, SessionProvider } from './shared/SessionClock';
@@ -95,6 +96,7 @@ const navigationGroups: NavigationGroup[] = [
     ['Polymarket', marketListPath, 'polymarket'],
   ] },
   { title: '研究中心', items: [
+    ['公司研究', '/companies', 'thesis'],
     ['AI 研究工作台', workspacePath, 'workspace'],
     ['主动预警', '/workspace/radar', 'alerts'],
     ['情报中心', '/intelligence', 'intelligence'],
@@ -144,6 +146,7 @@ const jumpGroups: NavigationGroup[] = [
 ];
 const compactNavigation = '(max-width: 1040px)';
 const navigationKeywords: Record<string, string> = {
+  '/companies': '公司研究 档案 基本面 历史财报 持仓复盘 竞争对手 产业链 估值 投资逻辑 管理层承诺',
   '/workspace/radar': '主动预警 事件传导 产业链 财报 宏观 资金流 持仓风险 AIHOT 自动 Claude',
   '/workspace/claude/board': '研究主题 证据更新 免费复用 Claude',
   '/workspace/claude': '美债 期限利差 公开数据 投研 AI treasury rates',
@@ -646,6 +649,9 @@ const router = createBrowserRouter([
         lazy: async () => ({ Component: (await import('./research/WatchlistPage')).WatchlistPage }) },
       { path: '/daily', loader: loadDaily, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await import('./research/DailyPage')).DailyPage }) },
+      { path: '/companies', loader: loadCompany, shouldRevalidate: revalidateFor('instrument', 'peer'),
+        errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/company/CompanyPage')).CompanyPage }) },
       { path: '/screener', loader: loadScreener, errorElement: <ResearchRouteError />,
         shouldRevalidate: revalidateFor('reportId'),
         lazy: async () => ({ Component: (await import('./research/ScreenerPage')).ScreenerPage }) },

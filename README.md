@@ -17,6 +17,8 @@ npm --prefix frontend ci
 | 启动命令 | 页面与数据 |
 | --- | --- |
 | `.venv/bin/python scripts/start_local.py` | [真实行情](http://127.0.0.1:5174/) · API 8001。无需先填密钥。首次启动会生成一份研究报告。默认使用 `~/.cache/richman/research-live.sqlite3`，保留后续录入的持仓和资产。 |
+| `.venv/bin/python scripts/start_local.py --company-agent --claude-gateway --claude-model claude-sonnet-4-5` | [公司自动研究](http://127.0.0.1:5174/companies) · 自动跟踪持仓、自选和固定公司，生成带来源的长期复盘。启动后可能计费，默认每天最多 4 次自动研判尝试，单次 CLI 预算至多 0.30 美元。详见[运行、覆盖与费用](docs/company-research.md)。 |
+| `.venv/bin/python scripts/start_local.py --company-agent` | [公司研究](http://127.0.0.1:5174/companies) · 使用已配置的兼容研究模型，可能计费。未配置时只自动采集并按规则整理。可在[离线样例](http://127.0.0.1:5173/companies?instrument=XNAS%3AAAPL)体验。 |
 | `.venv/bin/python scripts/start_local.py --claude-gateway` | [公开数据研判](http://127.0.0.1:5174/workspace/claude) · API 8001。使用本机 Claude Code 网关，默认独立归档，手动同步和按次确认。参见[配置与费用](#claude-code-公开数据研判)。 |
 | `.venv/bin/python scripts/start_local.py --claude-gateway --with-personal` | [个人终端与公开研判](http://127.0.0.1:5174/workspace/claude) · API 8001。正式持仓留在个人库，公开数据、网关研判与额度共用独立公开库。仍关闭自动调度。 |
 | `.venv/bin/python scripts/start_local.py --claude-gateway --autopilot` | [主动预警](http://127.0.0.1:5174/workspace/radar) · API 8001。启动即自动采集和研判。模型金额和次数默认不限，可在页面设置上限。可加 `--with-personal` 进行本机持仓核对。先读[使用说明和费用](docs/radar.md)。 |

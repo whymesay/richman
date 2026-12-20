@@ -202,30 +202,7 @@ class LocalResearchModel:
                 "只有所引证据明确陈述同一事实，且主体、口径、时间和幅度均相符，才可使用该陈述所列的 refs。"
                 "否认、疑问、传闻、预计或仅有关联都不匹配。无法确认时略过该陈述。"
             )
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
-        try:
-            async with asyncio.timeout(self.timeout), httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
-                response = await client.post(self.url, headers=headers, json={
-                    "model": self.name, "max_tokens": self.max_tokens, "temperature": 0.2,
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "system", "content": system},
-                                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-                })
-                response.raise_for_status()
-        except (httpx.TimeoutException, TimeoutError):
-            raise ModelReadError("timeout") from None
-        except httpx.HTTPStatusError as error:
-            raise ModelReadError("http_error", error.response.status_code) from None
-        except httpx.RequestError:
-            raise ModelReadError("connection_failed") from None
-        try:
-            content = response.json()["choices"][0]["message"]["content"]
-        except (ValueError, RecursionError):
-            raise ModelReadError("invalid_json") from None
-        except (KeyError, IndexError, TypeError):
-            raise ModelReadError("invalid_output") from None
-        if not isinstance(content, str) or len(content) > 22_000:
-            raise ModelReadError("invalid_output")
+        content = await self.complete_json(system, payload)
         try:
             answer = _ModelResponse.model_validate_json(content)
         except ValidationError as error:
@@ -268,3 +245,30 @@ class LocalResearchModel:
             raise ModelReadError("invalid_citations")
         return ModelReading(reading=Reading(headline=headline, **sections), events=accepted_events,
                             hypothesisMatches=answer.hypothesisMatches)
+
+    async def complete_json(self, system: str, payload: dict) -> str:
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
+        try:
+            async with asyncio.timeout(self.timeout), httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
+                response = await client.post(self.url, headers=headers, json={
+                    "model": self.name, "max_tokens": self.max_tokens, "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                    "messages": [{"role": "system", "content": system},
+                                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+                })
+                response.raise_for_status()
+        except (httpx.TimeoutException, TimeoutError):
+            raise ModelReadError("timeout") from None
+        except httpx.HTTPStatusError as error:
+            raise ModelReadError("http_error", error.response.status_code) from None
+        except httpx.RequestError:
+            raise ModelReadError("connection_failed") from None
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except (ValueError, RecursionError):
+            raise ModelReadError("invalid_json") from None
+        except (KeyError, IndexError, TypeError):
+            raise ModelReadError("invalid_output") from None
+        if not isinstance(content, str) or len(content) > 22_000:
+            raise ModelReadError("invalid_output")
+        return content

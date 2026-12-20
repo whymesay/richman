@@ -32,6 +32,7 @@ from .notifications import brief_notifier_from_env, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
 from .research import ResearchEngine, public_database_path, research_database_path
 from .research_api import router as research_router
+from .company_api import router as company_router
 from .research_alerts_api import router as alerts_router
 from .research_claude_api import router as claude_router
 from .research_alert_impact import router as impact_router
@@ -303,6 +304,7 @@ def create_app(
     app.include_router(impact_router)
     app.include_router(boards_router)
     app.include_router(quality_router)
+    app.include_router(company_router)
     return app
 
 

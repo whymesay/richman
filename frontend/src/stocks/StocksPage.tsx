@@ -1,8 +1,9 @@
+import { companyPath, supportsCompany } from '../research/company/contract';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUpRight, Sparkles } from 'lucide-react';
 import {
-  Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
+  Link, Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
   useRevalidator, useRouteError,
 } from 'react-router';
 import { UtcTime } from '../shared/display';
@@ -219,6 +220,8 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
         citationReturn={citationReturn}
         action={(
           <div className="stock-quote-actions">
+            {instrument.assetClass !== 'crypto' && supportsCompany(instrument.id) &&
+              <Link className="secondary-button" to={companyPath(instrument.id)}>公司研究</Link>}
             <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief}
               aria-busy={brief.state.kind === 'loading'} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
               {brief.state.kind !== 'loading' && <Sparkles size={16} aria-hidden="true" />}

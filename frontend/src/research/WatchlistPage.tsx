@@ -1,3 +1,4 @@
+import { companyPath, supportsCompany } from './company/contract';
 import { useState } from 'react';
 import { BellPlus, ChevronUp, LayoutGrid, Plus, Rows3 } from 'lucide-react';
 import { Link, useLoaderData, useSearchParams } from 'react-router';
@@ -44,6 +45,8 @@ function WatchIdentity({ row }: { row: ScreenerRow }) {
       <Link className="text-link" to={stockPath(row.instrumentId)}>{row.symbol}</Link>
       <span>{instrumentNames[row.symbol] ?? (row.name !== row.symbol ? row.name : row.assetClass === 'crypto' ? '加密货币' : '美股')}</span>
     </div>
+    {row.assetClass === 'equity' && supportsCompany(row.instrumentId) &&
+      <Link className="text-link" to={companyPath(row.instrumentId)}>公司研究</Link>}
     {row.source === 'demo' && <FixtureBadge />}
     {row.status !== 'fresh' && <span className="research-tag" data-state={row.status}>
       {row.status === 'stale' ? '行情已过期' : '暂无归档日线'}</span>}

@@ -1,4 +1,7 @@
-import { useState } from 'react';
+import { reminders } from './company/api';
+import { companyPath } from './company/contract';
+import type { Choice } from './company/contract';
+import { useEffect, useState } from 'react';
 import { Link, useLoaderData } from 'react-router';
 import { ArrowUpRight, CalendarDays, FileText } from 'lucide-react';
 import { AssetIcon } from '../shared/AssetIcon';
@@ -172,6 +175,29 @@ function TodaysEarnings({ earnings, date }: { earnings: DailyDigest['earnings'];
   </Panel>;
 }
 
+function ReviewDates({ today }: { today: string }) {
+  const [rows, setRows] = useState<Choice[] | null>([]);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    reminders(ctrl.signal).then(setRows).catch(() => { if (!ctrl.signal.aborted) setRows(null); });
+    return () => ctrl.abort();
+  }, [today]);
+  if (rows?.length === 0) return null;
+  return <Panel title="公司核验日程" action={<Link className="text-link" to="/companies">公司研究 ↗</Link>}>
+    {rows === null ? <p className="research-muted">暂时无法加载公司核验日程。</p> : <div className="research-actions">
+      {rows.map(({ instrument, due }) => <Link key={instrument.id} className="research-ghost-link" to={companyPath(instrument.id)}>
+        {instrument.symbol} · {due}{due && due <= today && <span className="research-tag" data-tone="warn">已到期</span>}
+      </Link>)}
+    </div>}
+    {rows?.map(({ instrument, update }) => update && <p key={instrument.id}>
+      <Link className="text-link" to={companyPath(instrument.id)}>{instrument.symbol}</Link>
+      {' · '}{update.at.slice(0, 10)} · {update.method === 'rules' ? '规则整理' : 'AI 复盘'}
+      {update.view === 'challenge' && <span className="research-tag" data-tone="warn">假设受到挑战</span>}
+      {' · '}{update.text}
+    </p>)}
+  </Panel>;
+}
+
 export function DailyPage() {
   const data = useLoaderData<typeof loadDaily>();
   const reportId = data.reportId ?? undefined;
@@ -183,6 +209,7 @@ export function DailyPage() {
       <RefreshReport initial={!reportId} />
     </PageHeading>
     <div className="research-stack daily-stack">
+      <ReviewDates today={data.checkedAt.slice(0, 10)} />
       {reportId ? <DayOverview data={data} /> : <StatePanel layout="compact" title="尚未生成研究报告" description="生成盘中研究后，这里会显示归档行情和待验证判断。" />}
       <div className="research-grid daily-lead">
         <Overnight data={data} />

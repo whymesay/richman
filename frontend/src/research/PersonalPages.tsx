@@ -10,6 +10,7 @@ import { FixtureBadge, UtcTime } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
+import { useAutoRefresh } from '../shared/useAutoRefresh';
 import { stockPath } from '../stocks/contract';
 import type { Instrument } from '../stocks/contract';
 import { InstrumentPicker } from '../stocks/InstrumentPicker';
@@ -588,6 +589,7 @@ export function PortfolioPage() {
   const removal = useResearchAction();
   const csv = useResearchAction();
   const savingPositions = task.busy || removal.busy || csv.busy;
+  useAutoRefresh(60_000, !trade && !selected && !remove && !savingPositions);
   useEffect(() => {
     const dialog = removalDialog.current;
     if (remove && dialog && !dialog.open) dialog.showModal();

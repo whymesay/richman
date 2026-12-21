@@ -5,6 +5,7 @@ import {
 import { useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router';
 import { PageHeading } from '../../shared/page-heading';
 import { remember } from '../../shared/preferences';
+import { useAutoRefresh } from '../../shared/useAutoRefresh';
 import { useHiddenAmounts } from '../AmountPrivacy';
 import { Feedback, Panel, formatNumber, ratio } from '../ui';
 import { CurrencyOptions } from '../wealth/BalanceEditor';
@@ -117,6 +118,7 @@ export function CashflowPage() {
   const [transfer, setTransfer] = useState(false);
   const [message, setMessage] = useState('');
   const hidden = useHiddenAmounts();
+  useAutoRefresh(60_000, !editor && !transfer && !busy);
   useEffect(() => {
     if (hidden) {
       setEditor(undefined);

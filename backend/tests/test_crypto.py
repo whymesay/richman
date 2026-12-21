@@ -14,6 +14,7 @@ from backend.cloud import OpenAIBrief
 from backend.crypto import CryptoMarketProvider, CryptoSource
 from backend.demo import demo_brief
 from backend.market import daily_indicators
+from backend.models import LatestQuote
 
 
 TODAY = date(2026, 12, 1)
@@ -60,6 +61,19 @@ class CryptoTest(TestCase):
                 self.assertEqual([bar["sessionDate"] for bar in overview["bars"][-3:]],
                                  ["2026-11-28", "2026-11-29", "2026-11-30"])
             connect.assert_not_called()
+
+    def test_quote_endpoint_can_poll_a_live_crypto_feed(self):
+        provider = CryptoMarketProvider([CryptoSource("coinbase", "Coinbase Exchange", lambda *args: [])],
+                                        order=("coinbase",), clock=lambda: self.now)
+
+        async def one_quote(_service, _instrument, *, order=()):
+            yield LatestQuote(source="coinbase_rest", price=42, asOf=self.now, dayChangePct=None)
+
+        with patch("backend.app.CryptoQuotes.updates", one_quote), \
+                TestClient(create_app(interpret=demo_brief, crypto_provider=provider)) as client:
+            response = client.get(f"/api/v1/instruments/{USD}/quote")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.json()["source"], response.json()["price"]), ("coinbase_rest", 42))
 
     def test_unconfigured_legacy_massive_source_keeps_demo_available(self):
         with patch.dict(environ, {"RICHMAN_CRYPTO_SOURCES": "massive"}, clear=True):

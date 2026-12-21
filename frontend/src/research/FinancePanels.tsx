@@ -53,7 +53,7 @@ function useExchangeRate(enabled = true) {
         if (rate.base !== 'USD' || rate.quote !== quote || rate.status === 'unavailable' ||
             !last || !Number.isFinite(last.rate) || last.rate <= 0) throw new Error('fx_unavailable');
         setData(rate);
-        timer = window.setTimeout(load, rate.status === 'fresh' ? 3_600_000 : 300_000);
+        timer = window.setTimeout(load, rate.status === 'fresh' ? 15 * 60_000 : 5 * 60_000);
       } catch {
         if (controller.signal.aborted) return;
         setData(undefined);
@@ -347,16 +347,14 @@ function useHomeData<T>(read: (signal: AbortSignal) => Promise<T>, reportId: str
   useEffect(() => {
     if (!enabled) return;
     let request: AbortController | undefined;
-    let nextDay: number | undefined;
+    let nextRefresh: number | undefined;
     function refresh() {
       request?.abort();
-      window.clearTimeout(nextDay);
+      window.clearTimeout(nextRefresh);
       if (document.hidden) return;
       const controller = new AbortController();
       request = controller;
-      const midnight = new Date();
-      midnight.setHours(24, 0, 0, 0);
-      nextDay = window.setTimeout(refresh, midnight.getTime() - Date.now() + 100);
+      nextRefresh = window.setTimeout(refresh, 60_000);
       read(controller.signal).then(value => {
         if (!controller.signal.aborted) setData(value);
       }).catch(() => {
@@ -367,7 +365,7 @@ function useHomeData<T>(read: (signal: AbortSignal) => Promise<T>, reportId: str
     document.addEventListener('visibilitychange', refresh);
     return () => {
       request?.abort();
-      window.clearTimeout(nextDay);
+      window.clearTimeout(nextRefresh);
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [reportId, attempt, read, enabled]);

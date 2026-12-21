@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
 import { ArrowDown, ArrowUpRight, Bell, ChartPie, ChevronDown, ScrollText, Trophy } from 'lucide-react';
 import { Link, useLoaderData } from 'react-router';
+import { useAutoRefresh } from '../shared/useAutoRefresh';
 import { marketMonitorDraftPath } from '../research/researchActions';
 import { Notice } from '../shared/surfaces';
 import { useLiveFeed } from '../shared/useLiveFeed';
@@ -162,6 +163,7 @@ function RulesPanel({ market, headingRef }: { market: MarketDetail; headingRef: 
 
 export function MarketDetailPage() {
   const market = useLoaderData<typeof loadMarketDetail>();
+  useAutoRefresh(60_000, market.source === 'polymarket');
   return <MarketDetailView key={market.conditionId} snapshot={market} />;
 }
 

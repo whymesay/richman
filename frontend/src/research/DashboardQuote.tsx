@@ -1,16 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useMarketSession } from '../shared/SessionClock';
-import { useLiveFeed } from '../shared/useLiveFeed';
-import { instrumentLivePath } from '../stocks/api';
-import type { LatestQuote } from '../stocks/contract';
-import { newerQuote, quoteSources } from '../stocks/latestQuote';
+import { useInstrumentQuote } from '../stocks/useInstrumentQuote';
+import { quoteSources } from '../stocks/latestQuote';
 import type { Mark } from './contract';
 import { formatNumber } from './ui';
 
 const labels = { connecting: '等待报价', reconnecting: '重连中', unavailable: '推送不可用', live: '等待报价' };
 
 function StreamingPrice({ mark }: { mark: Mark }) {
-  const { data, status } = useLiveFeed<LatestQuote>(instrumentLivePath(mark.id), newerQuote, 750);
+  const { data, status } = useInstrumentQuote({ instrumentId: mark.id, pollIntervalMs: 15_000 });
   const [, tick] = useState(0);
   useEffect(() => {
     const timer = window.setInterval(() => tick(value => value + 1), 15_000);
@@ -28,7 +26,7 @@ function StreamingPrice({ mark }: { mark: Mark }) {
   const streaming = !delayed && status === 'live';
   const provider = quoteSources[data.source] ?? data.source;
   const stamp = iso.slice(0, 10) === now.toISOString().slice(0, 10) ? iso.slice(11, 19) : iso.slice(5, 16);
-  const label = delayed ? '已延迟' : !streaming ? labels[status] : data.source === 'coinbase_rest' ? '定时' : '最新';
+  const label = delayed ? '已延迟' : !streaming ? '定时' : data.source === 'coinbase_rest' ? '定时' : '最新';
   const quote = mark.unit === 'USD' ? `$${formatNumber(data.price)}` : `${formatNumber(data.price)} ${mark.unit}`;
   return <div className="tile-quote" data-state={streaming ? 'live' : 'stale'}
     title={`${provider} · ${iso.slice(0, 19).replace('T', ' ')} UTC`}>

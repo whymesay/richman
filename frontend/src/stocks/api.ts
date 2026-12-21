@@ -38,11 +38,18 @@ export function instrumentLivePath(instrumentId: string) {
   return `/api/v1/live/instruments/${encodeURIComponent(instrumentId)}`;
 }
 
+export function readQuote(instrumentId: string, signal: AbortSignal) {
+  return fetchJson<LatestQuote | null>(
+    `${instrumentsApiPath}/${encodeURIComponent(instrumentId)}/quote`,
+    { signal, cache: 'no-store' },
+  );
+}
+
 export async function loadOverview({ params, request }: LoaderFunctionArgs): Promise<InstrumentDetail> {
   if (!params.instrumentId) throw new Response(null, { status: 404 });
   const path = `${instrumentsApiPath}/${encodeURIComponent(params.instrumentId)}`;
   const latestQuote = params.instrumentId.startsWith('CRYPTO:') ? null
-    : fetchJson<LatestQuote | null>(`${path}/quote`, { signal: request.signal, cache: 'no-store' }).catch(() => null);
+    : readQuote(params.instrumentId, request.signal).catch(() => null);
   const overview = await fetchJson<Overview>(`${path}/overview`, { signal: request.signal });
   return { overview, latestQuote };
 }

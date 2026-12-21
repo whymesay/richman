@@ -10,7 +10,6 @@ import { UtcTime } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
 import { RetryButton, StatePanel } from '../shared/states';
 import { TabList } from '../shared/tabs';
-import { useLiveFeed } from '../shared/useLiveFeed';
 import type { LiveStatus } from '../shared/useLiveFeed';
 import { newerQuote } from './latestQuote';
 import { instrumentLivePath } from './api';
@@ -23,6 +22,8 @@ import { InstrumentPicker } from './InstrumentPicker';
 import { StockShortcuts } from './StockShortcuts';
 import { StockBrief, useStockBrief } from './StockBrief';
 import { StockDaily, StockQuote } from './StockDaily';
+import { useAutoRefresh } from '../shared/useAutoRefresh';
+import { useInstrumentQuote } from './useInstrumentQuote';
 import { SourceNote, barTarget, briefTarget, indicatorTarget, newsHref } from './display';
 import './stocks.css';
 
@@ -37,6 +38,7 @@ export function StockLayout() {
   const instruments = useLoaderData<typeof loadInstruments>();
   const matches = useMatches();
   const activeInstrument = matches.at(-1)?.params.instrumentId;
+  useAutoRefresh(5 * 60_000, !activeInstrument);
   const crypto = matches.some(({ pathname }) => pathname === cryptoPath);
   const navigation = useNavigation();
   const navigate = useNavigate();
@@ -271,7 +273,6 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
 function InstrumentResearch({ overview, latestQuote }: InstrumentDetail) {
   // Quotes belong to the instrument and can outlive a refresh of its daily snapshot.
   const path = overview.marketMeta.source === 'demo' ? null : instrumentLivePath(overview.instrument.id);
-  const { data: liveQuote, status } = useLiveFeed<LatestQuote>(path, newerQuote);
   const [initialQuote, setInitialQuote] = useState<LatestQuote | null>(null);
   useEffect(() => {
     if (!latestQuote) return;
@@ -281,7 +282,7 @@ function InstrumentResearch({ overview, latestQuote }: InstrumentDetail) {
     });
     return () => { active = false; };
   }, [latestQuote]);
-  const quote = newerQuote(initialQuote, liveQuote);
+  const { data: quote, status } = useInstrumentQuote({ instrumentId: overview.instrument.id, path, initial: initialQuote });
   const [panel, setPanel] = useState<ResearchPanel>('news');
   // 数据刷新会重新挂载 StockOverview，刷新反馈跟随当前标的。
   const [refreshed, setRefreshed] = useState(false);
@@ -295,5 +296,6 @@ function InstrumentResearch({ overview, latestQuote }: InstrumentDetail) {
 export function StockDetailPage() {
   const detail = useLoaderData<InstrumentDetail>();
   const { instrument, marketMeta } = detail.overview;
+  useAutoRefresh(60_000, marketMeta.source !== 'demo');
   return <InstrumentResearch key={`${instrument.id}:${marketMeta.source === 'demo'}`} {...detail} />;
 }

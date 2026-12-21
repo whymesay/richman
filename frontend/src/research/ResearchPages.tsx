@@ -11,6 +11,7 @@ import type { MarketDetail } from '../prediction-markets/contract';
 import { DateInput } from '../shared/date-field';
 import { UtcTime, safeSourceUrl } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
+import { useAutoRefresh } from '../shared/useAutoRefresh';
 import { WatchlistPanel } from './WatchlistPanel';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
@@ -493,6 +494,7 @@ export function AgentsPage() {
 
 export function MacroPage() {
   const { source, settings } = useLoaderData<typeof loadMacro>();
+  useAutoRefresh(5 * 60_000);
   const [vintage, setVintage] = useState<MacroSeries | null>(null);
   const [vintageDate, setVintageDate] = useState('');
   const task = useResearchAction();

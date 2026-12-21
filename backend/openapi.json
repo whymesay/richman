@@ -211,7 +211,7 @@
         "tags": [
           "Research"
         ],
-        "summary": "Get the latest equity quote",
+        "summary": "Get the latest instrument quote",
         "operationId": "get_quote_api_v1_instruments__id__quote_get",
         "parameters": [
           {

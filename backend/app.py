@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
@@ -22,7 +23,7 @@ from .feed_preferences import FeedPreferences
 from .integrations import Integrations
 from .crypto import CryptoMarketProvider
 from .demo import DemoUsEquityProvider, demo_brief
-from .live import FeedInactive, relay_live
+from .live import FeedInactive, FeedUnavailable, relay_live
 from .market import US_EQUITY_INSTRUMENTS, EquityCatalog, IntradayPrice, MarketDataProvider, overview_for
 from .market_live import CryptoQuotes, EquityQuotes
 from .market_vendors import NewsVendors, equity_and_news_from_env
@@ -196,16 +197,32 @@ def create_app(
         return current_overview(id)
 
     @app.get(
-        "/api/v1/instruments/{id}/quote", tags=["Research"], summary="Get the latest equity quote",
+        "/api/v1/instruments/{id}/quote", tags=["Research"], summary="Get the latest instrument quote",
         responses={404: not_found},
     )
-    def get_quote(id: str) -> LatestQuote | None:
+    async def get_quote(id: str) -> LatestQuote | None:
         entry = resolve_market().instruments.get(id)
         if entry is None:
             raise HTTPException(status_code=404, detail="instrument_not_found")
         instrument, feed = entry
         load = getattr(feed, "latest_quote", None)
-        return load(instrument) if load is not None else None
+        if load is not None:
+            return await run_in_threadpool(load, instrument)
+        if instrument.assetClass != "crypto" or (
+            isinstance(feed, CryptoMarketProvider) and feed.has_demo_data(id)
+        ):
+            return None
+        _, _, crypto_order = feed_preferences.market_orders() if feed_preferences else ((), (), ())
+        updates = crypto_quotes.updates(instrument, order=crypto_order)
+        try:
+            async with asyncio.timeout(8):
+                async for quote in updates:
+                    return quote
+        except (TimeoutError, FeedInactive, FeedUnavailable):
+            return None
+        finally:
+            await updates.aclose()
+        return None
 
     @app.websocket("/api/v1/live/instruments/{id}")
     async def stream_quote(socket: WebSocket, id: str) -> None:

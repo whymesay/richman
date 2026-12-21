@@ -5,6 +5,7 @@ import { Link, useLoaderData, useLocation, useNavigate, useNavigation, useNaviga
 import { PageHeading } from '../shared/page-heading';
 import { SearchField } from '../shared/search-field';
 import { StatePanel } from '../shared/states';
+import { useAutoRefresh } from '../shared/useAutoRefresh';
 import { marketDetailPath, marketListPath, marketTopics, selectedTopic } from './contract';
 import type { ListedMarket, MarketTopic } from './contract';
 import type { loadMarketList } from './api';
@@ -71,6 +72,7 @@ function filterParams({ query, status, order }: ListFilters, topic: MarketTopic)
 
 export function MarketListPage() {
   const markets = useLoaderData<typeof loadMarketList>();
+  useAutoRefresh(60_000);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const navigation = useNavigation();

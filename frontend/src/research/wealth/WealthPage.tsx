@@ -6,6 +6,7 @@ import { AssetIcon } from '../../shared/AssetIcon';
 import { FixtureBadge, UtcTime } from '../../shared/display';
 import { PageHeading } from '../../shared/page-heading';
 import { remember } from '../../shared/preferences';
+import { useAutoRefresh } from '../../shared/useAutoRefresh';
 import { Notice } from '../../shared/surfaces';
 import { stockPath } from '../../stocks/contract';
 import { AmountPrivacy, useHiddenAmounts } from '../AmountPrivacy';
@@ -152,6 +153,7 @@ export function WealthPage() {
   const [editor, setEditor] = useState<EditRequest>();
   const hidden = useHiddenAmounts();
   const task = useResearchAction();
+  useAutoRefresh(60_000, !editor && !task.busy);
   const switching = useNavigation().state !== 'idle';
   const empty = !items.length;
   useEffect(() => { if (hidden) setEditor(undefined); }, [hidden]);

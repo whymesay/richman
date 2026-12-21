@@ -9,6 +9,7 @@ import { PageHeading } from '../shared/page-heading';
 import { SearchField } from '../shared/search-field';
 import { StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
+import { useAutoRefresh } from '../shared/useAutoRefresh';
 import { stockPath } from '../stocks/contract';
 import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { loadWatchlist } from './boards/api';
@@ -132,6 +133,7 @@ const sortOptions: Record<string, string> = { default: '关注顺序', gain: '�
 
 export function WatchlistPage() {
   const { board, instruments } = useLoaderData<typeof loadWatchlist>();
+  useAutoRefresh(60_000);
   const [query, setQuery] = useSearchParams();
   const [adding, setAdding] = useState(false);
   const [table, setTable] = useState(() => readPreference(viewKey) === 'table');

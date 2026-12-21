@@ -8,6 +8,7 @@ import { AssetIcon } from '../shared/AssetIcon';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
 import { StatePanel } from '../shared/states';
+import { useAutoRefresh } from '../shared/useAutoRefresh';
 import { stockPath } from '../stocks/contract';
 import type { loadDaily } from './boards/api';
 import type { DailyDigest } from './boards/contract';
@@ -200,6 +201,7 @@ function ReviewDates({ today }: { today: string }) {
 
 export function DailyPage() {
   const data = useLoaderData<typeof loadDaily>();
+  useAutoRefresh(5 * 60_000);
   const reportId = data.reportId ?? undefined;
   return <>
     <PageHeading title="每日研究摘要" description={`美东 ${data.marketDate} · 关注标的与持仓的最近完整日线${data.reportDemo ? ' · 本地样例' : ''}`}>

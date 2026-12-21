@@ -25,6 +25,7 @@ SOURCE = "massive"
 NEWS_TTL = timedelta(hours=1)
 FEED_ERRORS = (MassiveUnavailable, HTTPError, OSError, TypeError, ValueError, OverflowError)
 STOCK_REQUEST_LIMIT = 5
+PERMISSION_BLOCK_SECONDS = 6 * 60 * 60
 INDICATOR_WINDOWS: tuple[tuple[ProviderIndicator, int], ...] = (("sma50", 50), ("sma20", 20), ("rsi14", WILDER_PERIOD))
 
 
@@ -174,7 +175,7 @@ class MassiveUsEquityProvider:
             if error.status == 401:
                 raise
             self._cache.clear(db, kind)
-            self._blocked_until[kind] = self._ticks() + REQUEST_WINDOW
+            self._blocked_until[kind] = self._ticks() + PERMISSION_BLOCK_SECONDS
             return None
         except FEED_ERRORS:
             self._retry_after[key] = self._ticks() + REQUEST_WINDOW
@@ -213,7 +214,7 @@ class MassiveUsEquityProvider:
                     provider_indicators = self._price_indicators(db, instrument_id, symbol, market, expected, now)
             except MassiveAccessDenied:
                 self._cache.clear(db)
-                retry_at = self._ticks() + REQUEST_WINDOW
+                retry_at = self._ticks() + PERMISSION_BLOCK_SECONDS
                 self._blocked_until = dict.fromkeys(("bars", "news", *(kind for kind, _ in INDICATOR_WINDOWS)), retry_at)
                 market = news = None
 

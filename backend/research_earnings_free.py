@@ -8,6 +8,7 @@ from time import monotonic
 import httpx
 
 from .models import Instrument
+from .provider_permissions import PermissionGate, response_retry_after
 from .research_earnings_source import EarningsRecord, EarningsSourceStatus, _price, _symbol_ids
 from .research_sources import _client, _iso_date
 
@@ -29,13 +30,21 @@ _RESPONSE_DEADLINE = 12
 
 def _download(
     client: httpx.Client, url: str, params: dict[str, str], *, headers: dict[str, str] | None = None,
+    capability: str | None = None, permissions: PermissionGate | None = None,
 ) -> tuple[bytes | None, EarningsSourceStatus]:
+    if permissions is not None and capability is not None and not permissions.allowed(capability):
+        status = permissions.blocked_status(capability)
+        return None, "rate_limited" if status == 429 else "access_denied"
     deadline = monotonic() + _RESPONSE_DEADLINE
     try:
         with client.stream("GET", url, params=params, headers=headers) as response:
             if response.status_code in (401, 403, 451):
+                if permissions is not None and capability is not None:
+                    permissions.block(capability, response.status_code, retry_after=response_retry_after(response))
                 return None, "access_denied"
             if response.status_code == 429:
+                if permissions is not None and capability is not None:
+                    permissions.block(capability, response.status_code, retry_after=response_retry_after(response))
                 return None, "rate_limited"
             response.raise_for_status()
             if (response.headers.get("Content-Encoding", "identity").lower() != "identity"
@@ -81,6 +90,7 @@ def _deduplicate(records: list[EarningsRecord]) -> list[EarningsRecord]:
 
 def collect_alpha_earnings(
     api_key: str, instruments: list[Instrument], start: date, end: date,
+    *, permissions: PermissionGate | None = None,
 ) -> tuple[list[EarningsRecord], EarningsSourceStatus]:
     symbols = _symbol_ids(instruments)
     if not symbols:
@@ -90,16 +100,20 @@ def collect_alpha_earnings(
     if start > end:
         return [], "unavailable"
     with _client() as client:
+        capability = "earnings"
         body, status = _download(client, _ALPHA_URL, {
             "function": "EARNINGS_CALENDAR", "horizon": "3month", "apikey": api_key,
-        })
+        }, capability=capability, permissions=permissions)
     if body is None:
         return [], status
     records = []
     try:
         text = body.decode("utf-8-sig")
         if text.lstrip().startswith(("{", "[")):
-            return [], _problem(json.loads(text))
+            status = _problem(json.loads(text))
+            if permissions is not None and status in ("access_denied", "rate_limited"):
+                permissions.block(capability, 403 if status == "access_denied" else 429)
+            return [], status
         reader = csv.DictReader(StringIO(text), strict=True)
         if not reader.fieldnames or not _ALPHA_COLUMNS.issubset(reader.fieldnames):
             return [], "unavailable"
@@ -150,6 +164,7 @@ def _finnhub_record(raw: object, symbol: str, instrument_id: str, start: date, e
 
 def collect_finnhub_earnings(
     api_key: str, instruments: list[Instrument], start: date, end: date,
+    *, permissions: PermissionGate | None = None,
 ) -> tuple[list[EarningsRecord], EarningsSourceStatus]:
     symbols = _symbol_ids(instruments)
     if not symbols:
@@ -161,8 +176,10 @@ def collect_finnhub_earnings(
     records = []
     with _client() as client:
         for symbol, instrument_id in sorted(symbols.items()):
-            body, status = _download(client, _FINNHUB_URL, {"symbol": symbol, "from": start.isoformat(), "to": end.isoformat()},
-                                     headers={"X-Finnhub-Token": api_key})
+            body, status = _download(
+                client, _FINNHUB_URL, {"symbol": symbol, "from": start.isoformat(), "to": end.isoformat()},
+                headers={"X-Finnhub-Token": api_key}, capability="earnings", permissions=permissions,
+            )
             if body is None:
                 return [], status
             try:

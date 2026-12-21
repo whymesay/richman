@@ -15,6 +15,7 @@ from .research_earnings_free import ALPHA_EARNINGS, FINNHUB_EARNINGS, collect_al
 from .research_earnings_issuer import ISSUER_EARNINGS_INSTRUMENTS, collect_issuer_earnings
 from .research_earnings_source import MASSIVE_EARNINGS, EarningsRecord, collect_earnings
 from .research_earnings_study import EarningsSurpriseEvent
+from .provider_permissions import PermissionGate
 
 if TYPE_CHECKING:
     from .research_store import ResearchStore
@@ -188,6 +189,14 @@ class EarningsArchive:
         self.clock = clock
         self.demo = demo
         self._refresh_lock = Lock()
+        self._permissions = {"finnhub": PermissionGate(), "alpha_vantage": PermissionGate()}
+        self._permission_keys: dict[str, str] = {}
+
+    def _permission_gate(self, provider: str, key: str) -> PermissionGate:
+        if self._permission_keys.get(provider) != key:
+            self._permission_keys[provider] = key
+            self._permissions[provider] = PermissionGate()
+        return self._permissions[provider]
 
     def refresh(self) -> None:
         if self.demo:
@@ -220,11 +229,15 @@ class EarningsArchive:
         tickers = [item for item in eligible if item.id in dated]
         finnhub_key, alpha_key = keys
         if finnhub_key:
-            records, status = collect_finnhub_earnings(finnhub_key, tickers, start, end) if eligible else ([], "unavailable")
+            records, status = (collect_finnhub_earnings(
+                finnhub_key, tickers, start, end, permissions=self._permission_gate("finnhub", finnhub_key),
+            ) if eligible else ([], "unavailable"))
             if self.credential("finnhub") == finnhub_key:
                 self._save(FINNHUB_EARNINGS, _confirm_estimates(records, confirmed), status, self.clock(), start, end, sorted(verified_ids))
         if alpha_key and self._alpha_due(now):
-            records, status = collect_alpha_earnings(alpha_key, tickers, start, end) if eligible else ([], "unavailable")
+            records, status = (collect_alpha_earnings(
+                alpha_key, tickers, start, end, permissions=self._permission_gate("alpha_vantage", alpha_key),
+            ) if eligible else ([], "unavailable"))
             if self.credential("alpha_vantage") == alpha_key:
                 self._save(ALPHA_EARNINGS, _confirm_estimates(records, confirmed), status, self.clock(), start, end, sorted(verified_ids))
 

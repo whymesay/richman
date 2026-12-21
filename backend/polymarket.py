@@ -31,6 +31,7 @@ from .polymarket_source import (
     HISTORY_BUCKETS, Book, DemoPolymarket, HistoryInterval, MarketTopic, PredictionSource, PublicPolymarket,
     SkewtapePolymarket, UpstreamUnavailable,
 )
+from .provider_permissions import PermissionGate
 from .vendor_config import vendor_order
 
 
@@ -579,12 +580,15 @@ class _SkewtapeVendor:
         self.read_credential = read_credential
         self._credential: ApiCredential | None = None
         self._vendor: _PredictionVendor | None = None
+        self._permissions = PermissionGate()
 
     def _current(self) -> _PredictionVendor:
         credential = self.read_credential()
         if credential is not self._credential:
             # In-flight operations keep their original key and caches.
-            self._vendor = _PredictionVendor(SkewtapePolymarket(self.client, credential.key)) if credential.key else None
+            self._permissions = PermissionGate()
+            self._vendor = (_PredictionVendor(SkewtapePolymarket(self.client, credential.key, self._permissions))
+                            if credential.key else None)
             self._credential = credential
         if self._vendor is None:
             raise UpstreamUnavailable

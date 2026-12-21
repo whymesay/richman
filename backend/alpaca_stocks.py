@@ -14,6 +14,7 @@ from .market import (
 )
 from .massive_stocks import MassiveUsEquityProvider
 from .models import DailyBar, Instrument, SourceMeta
+from .provider_permissions import PermissionGate, response_retry_after
 from .stock_cache import CachedFeed
 
 
@@ -37,6 +38,8 @@ class AlpacaUsEquityProvider:
         self._clock = clock
         self._instruments = catalog or EquityCatalog()
         self._fallback = fallback
+        self._permissions = PermissionGate()
+        self._feed = "sip"
         self._history: dict[str, CachedFeed[DailyBar]] = {}
         self._retry_after: dict[str, float] = {}
         self._paused_until = float("-inf")
@@ -60,46 +63,62 @@ class AlpacaUsEquityProvider:
         dates = self._calendar.sessions_window(expected.isoformat(), -HISTORY_SESSIONS).date
         sessions = set(dates)
         fields = {
-            "symbols": symbol, "timeframe": "1Day", "feed": "sip", "adjustment": "split", "limit": "1000",
+            "symbols": symbol, "timeframe": "1Day", "feed": self._feed, "adjustment": "split", "limit": "1000",
             "start": datetime.combine(dates[0], time.min, NEW_YORK).isoformat(),
             # 可读交易日的收盘时间已经越过免费 SIP 的 15 分钟延迟。
             "end": self._calendar.session_close(expected.isoformat()).isoformat(),
         }
         bars: dict[date, DailyBar] = {}
         seen: set[str] = set()
-        while True:
-            response = self._http.request("GET", BARS_URL, fields=fields, headers=self._headers, retries=False, redirect=False)
-            if response.status == 429:
-                self._pause_for_limit(response)
-            elif response.status in (401, 403, 451):
-                self._history.clear()
-                self._paused_until = self._clock().timestamp() + RETRY_SECONDS
-            if response.status != 200:
-                return None
+        feeds = (self._feed, "iex") if self._feed == "sip" else ("iex",)
+        for feed in feeds:
+            capability = f"bars:{feed}"
+            if not self._permissions.allowed(capability):
+                continue
+            fields["feed"] = feed
+            bars.clear()
+            fields.pop("page_token", None)
+            while True:
+                response = self._http.request("GET", BARS_URL, fields=fields, headers=self._headers, retries=False, redirect=False)
+                if response.status in (401, 403, 451):
+                    self._permissions.block(capability, response.status, retry_after=response_retry_after(response))
+                    if feed == "sip":
+                        break
+                    self._history.clear()
+                    self._paused_until = self._clock().timestamp() + RETRY_SECONDS
+                    return None
+                if response.status == 429:
+                    self._permissions.block(capability, response.status, retry_after=response_retry_after(response))
+                    self._pause_for_limit(response)
+                    return None
+                if response.status != 200:
+                    return None
 
-            payload = response.json()
-            by_symbol = payload["bars"]
-            if by_symbol is not None and not isinstance(by_symbol, dict):
-                raise ValueError("Invalid Alpaca bars")
-            page = by_symbol.get(symbol, []) if by_symbol else []
-            if not isinstance(page, list):
-                raise ValueError("Invalid Alpaca bars")
-            for item in page:
-                stamp = datetime.fromisoformat(item["t"])
-                if stamp.tzinfo is None:
-                    raise ValueError("Alpaca bar timestamp needs a timezone")
-                session = stamp.astimezone(NEW_YORK).date()
-                if session in sessions and session not in bars:
-                    bars[session] = DailyBar(
-                        sessionDate=session, open=item["o"], high=item["h"], low=item["l"], close=item["c"], volume=item["v"],
-                    )
-            token = payload["next_page_token"]
-            if token is None or len(bars) == HISTORY_SESSIONS:
-                break
-            if not isinstance(token, str) or not token or token in seen:
-                raise ValueError("Invalid Alpaca page token")
-            seen.add(token)
-            fields["page_token"] = token
+                payload = response.json()
+                by_symbol = payload["bars"]
+                if by_symbol is not None and not isinstance(by_symbol, dict):
+                    raise ValueError("Invalid Alpaca bars")
+                page = by_symbol.get(symbol, []) if by_symbol else []
+                if not isinstance(page, list):
+                    raise ValueError("Invalid Alpaca bars")
+                for item in page:
+                    stamp = datetime.fromisoformat(item["t"])
+                    if stamp.tzinfo is None:
+                        raise ValueError("Alpaca bar timestamp needs a timezone")
+                    session = stamp.astimezone(NEW_YORK).date()
+                    if session in sessions and session not in bars:
+                        bars[session] = DailyBar(
+                            sessionDate=session, open=item["o"], high=item["h"], low=item["l"], close=item["c"], volume=item["v"],
+                        )
+                token = payload["next_page_token"]
+                if token is None or len(bars) == HISTORY_SESSIONS:
+                    self._permissions.success(capability)
+                    self._feed = feed
+                    return [bars[day] for day in dates if day in bars]
+                if not isinstance(token, str) or not token or token in seen:
+                    raise ValueError("Invalid Alpaca page token")
+                seen.add(token)
+                fields["page_token"] = token
         return [bars[day] for day in dates if day in bars]
 
     def _series(self, symbol: str, now: datetime, expected: date) -> CachedFeed[DailyBar] | None:
@@ -131,14 +150,35 @@ class AlpacaUsEquityProvider:
             if now.timestamp() < self._paused_until:
                 return None
             try:
-                response = self._http.request("GET", BARS_URL, fields={
-                    "symbols": symbol, "timeframe": "1Min", "feed": "sip", "adjustment": "split", "limit": "10",
+                feed = self._feed if self._feed == "iex" else "sip"
+                capability = f"intraday:{feed}"
+                if not self._permissions.allowed(capability):
+                    feed = "iex"
+                    capability = "intraday:iex"
+                fields = {
+                    "symbols": symbol, "timeframe": "1Min", "feed": feed, "adjustment": "split", "limit": "10",
                     "start": start.isoformat(), "end": end.isoformat(),
-                }, headers=self._headers, retries=False, redirect=False)
+                }
+                response = self._http.request("GET", BARS_URL, fields=fields, headers=self._headers, retries=False, redirect=False)
                 if response.status == 429:
+                    self._permissions.block(capability, response.status, retry_after=response_retry_after(response))
                     self._pause_for_limit(response)
+                if response.status in (401, 403, 451):
+                    self._permissions.block(capability, response.status, retry_after=response_retry_after(response))
+                    if feed == "sip":
+                        feed, capability = "iex", "intraday:iex"
+                        response = self._http.request("GET", BARS_URL, fields={**fields, "feed": feed},
+                                                      headers=self._headers, retries=False, redirect=False)
+                        if response.status == 200:
+                            self._permissions.success(capability)
+                        else:
+                            self._permissions.block(capability, response.status, retry_after=response_retry_after(response))
+                            return None
+                    else:
+                        return None
                 if response.status != 200:
                     return None
+                self._permissions.success(capability)
                 quotes = []
                 for row in (response.json()["bars"] or {}).get(symbol, []):
                     stamp = datetime.fromisoformat(row["t"])

@@ -3,12 +3,13 @@ from collections.abc import Mapping
 from itertools import chain
 from os import environ
 from secrets import token_hex
-from typing import Self
+from typing import ClassVar, Self
 
 from openai import APIConnectionError, APIResponseValidationError, APIStatusError, DefaultHttpxClient, OpenAI
 
 from .demo import DEMO_NEWS_PUBLISHER, DEMO_SOURCE
 from .models import BarEvidence, BriefContent, IndicatorEvidence, NewsEvidence, Overview
+from .provider_permissions import PermissionGate, ProviderPermissionDenied, response_retry_after
 
 
 DEFAULT_MODEL = "gpt-4.1-mini"
@@ -67,9 +68,12 @@ def cloud_evidence(overview: Overview) -> tuple[list[dict[str, str | float]], di
 
 
 class OpenAIBrief:
-    def __init__(self, api_key: str, model: str) -> None:
+    _permission_gates: ClassVar[dict[tuple[str, str], PermissionGate]] = {}
+
+    def __init__(self, api_key: str, model: str, permissions: PermissionGate | None = None) -> None:
         self._api_key = api_key
         self._model = model
+        self._permissions = permissions or PermissionGate()
 
     @classmethod
     def from_env(cls, api_key: str = "", *, config: Mapping[str, str] = environ) -> Self | None:
@@ -77,7 +81,8 @@ class OpenAIBrief:
         if not api_key:
             return None
         model = config.get("OPENAI_MODEL", "").strip() or DEFAULT_MODEL
-        return cls(api_key, model)
+        gate = cls._permission_gates.setdefault((api_key, model), PermissionGate())
+        return cls(api_key, model, gate)
 
     def __call__(self, overview: Overview) -> BriefContent:
         evidence, local_ids, limitations = cloud_evidence(overview)
@@ -87,7 +92,9 @@ class OpenAIBrief:
                 limitations=["当前快照没有获准用于云解读的证据。", *limitations],
             )
 
+        capability = "responses"
         try:
+            self._permissions.ensure(capability)
             with OpenAI(
                 api_key=self._api_key, base_url="https://api.openai.com/v1", timeout=30.0, max_retries=0,
                 http_client=DefaultHttpxClient(follow_redirects=False),
@@ -102,7 +109,13 @@ class OpenAIBrief:
                     max_output_tokens=1600,
                 )
                 brief = response.output_parsed if response.status == "completed" else None
-        except (APIConnectionError, APIStatusError):
+        except APIStatusError as error:
+            if error.status_code in (401, 403, 451):
+                self._permissions.block(capability, error.status_code, retry_after=response_retry_after(error.response))
+            raise ConnectionError from None
+        except ProviderPermissionDenied:
+            raise ConnectionError from None
+        except APIConnectionError:
             raise ConnectionError from None
         except (APIResponseValidationError, AttributeError, TypeError, ValueError):
             raise InvalidCloudBrief from None

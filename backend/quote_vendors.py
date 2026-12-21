@@ -14,6 +14,10 @@ from yfinance.exceptions import YFException
 
 from .market import NEWS_WINDOW
 from .models import Instrument, LatestQuote, News
+from .provider_permissions import (
+    PermissionGate, ProviderPermissionDenied, is_permission_message, is_rate_limit_message, permission_message,
+    response_retry_after,
+)
 
 
 type PriceRow = tuple[date, float, float, float, float, float | None]
@@ -69,10 +73,13 @@ def yahoo_news(instrument: Instrument, _now: datetime) -> Iterator[News]:
 
 
 class AlphaVantage:
-    def __init__(self, key: str):
+    def __init__(self, key: str, permissions: PermissionGate | None = None):
         self._key = key
+        self._permissions = permissions or PermissionGate()
 
-    def _query(self, function: str, field: str, **params: str) -> Any:
+    def _query(self, function: str, field: str, *, capability: str | None = None, **params: str) -> Any:
+        capability = capability or function.casefold()
+        self._permissions.ensure(capability)
         response = httpx.get("https://www.alphavantage.co/query", params={
             "function": function, "apikey": self._key, **params,
         }, timeout=TIMEOUT, follow_redirects=False, trust_env=False)
@@ -80,13 +87,26 @@ class AlphaVantage:
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, ValueError):
+            if response.status_code in (401, 403, 451):
+                self._permissions.block(capability, response.status_code, retry_after=response_retry_after(response))
+                raise ProviderPermissionDenied(capability) from None
+            if response.status_code == 429:
+                self._permissions.block(capability, response.status_code, retry_after=response_retry_after(response))
             raise ValueError("Alpha Vantage data unavailable") from None
+        message = permission_message(payload)
+        if is_rate_limit_message(message):
+            self._permissions.block(capability, 429)
+            raise ProviderPermissionDenied(capability) from None
+        if is_permission_message(message):
+            self._permissions.block(capability, 403)
+            raise ProviderPermissionDenied(capability) from None
         if not isinstance(payload, dict) or field not in payload:
             raise ValueError("Alpha Vantage data unavailable")
+        self._permissions.success(capability)
         return payload[field]
 
     def usd_rate(self, quote: str) -> tuple[datetime, float]:
-        row = self._query("CURRENCY_EXCHANGE_RATE", "Realtime Currency Exchange Rate",
+        row = self._query("CURRENCY_EXCHANGE_RATE", "Realtime Currency Exchange Rate", capability="fx",
                           from_currency="USD", to_currency=quote)
         if (row["1. From_Currency Code"] != "USD" or row["3. To_Currency Code"] != quote
                 or row["7. Time Zone"] != "UTC" or isinstance(row["5. Exchange Rate"], bool)):
@@ -98,7 +118,7 @@ class AlphaVantage:
         return observed, rate
 
     def equity_prices(self, instrument: Instrument, start: date, end: date) -> Iterator[PriceRow]:
-        series = self._query("TIME_SERIES_DAILY_ADJUSTED", "Time Series (Daily)",
+        series = self._query("TIME_SERIES_DAILY_ADJUSTED", "Time Series (Daily)", capability="equity_daily_adjusted",
                              symbol=instrument.symbol, outputsize="full")
         if not isinstance(series, dict):
             raise ValueError("Invalid Alpha Vantage daily series")
@@ -123,7 +143,7 @@ class AlphaVantage:
             factor *= split
 
     def crypto_prices(self, instrument: Instrument, start: date, end: date) -> Iterator[PriceRow]:
-        series = self._query("DIGITAL_CURRENCY_DAILY", "Time Series (Digital Currency Daily)",
+        series = self._query("DIGITAL_CURRENCY_DAILY", "Time Series (Digital Currency Daily)", capability="crypto_daily",
                              symbol=instrument.base or "", market=instrument.currency)
         if not isinstance(series, dict):
             raise ValueError("Invalid Alpha Vantage crypto series")
@@ -142,7 +162,7 @@ class AlphaVantage:
 
     def news(self, instrument: Instrument, now: datetime) -> Iterator[News]:
         symbol = instrument.symbol if instrument.assetClass == "equity" else f"CRYPTO:{instrument.base}"
-        rows = self._query("NEWS_SENTIMENT", "feed", tickers=symbol,
+        rows = self._query("NEWS_SENTIMENT", "feed", capability="news", tickers=symbol,
                            time_from=(now - NEWS_WINDOW).strftime("%Y%m%dT%H%M"), sort="LATEST", limit="50")
         if not isinstance(rows, list):
             raise ValueError("Invalid Alpha Vantage news feed")
@@ -159,21 +179,39 @@ class AlphaVantage:
 
 
 class Finnhub:
-    def __init__(self, key: str):
+    def __init__(self, key: str, permissions: PermissionGate | None = None):
         self._key = key
+        self._permissions = permissions or PermissionGate()
         self._quotes: dict[str, tuple[float, LatestQuote | None]] = {}
         self._quote_lock = Lock()
 
-    def _query(self, path: str, params: dict[str, str | int]) -> Any:
+    def _query(self, path: str, params: dict[str, str | int], *, capability: str | None = None) -> Any:
+        capability = capability or path
+        self._permissions.ensure(capability)
         response = httpx.get(
             f"https://finnhub.io/api/v1/{path}", params=params, headers={"X-Finnhub-Token": self._key},
             timeout=TIMEOUT, follow_redirects=False, trust_env=False,
         )
+        if response.status_code in (401, 403, 451):
+            self._permissions.block(capability, response.status_code, retry_after=response_retry_after(response))
+            raise ProviderPermissionDenied(capability)
+        if response.status_code == 429:
+            self._permissions.block(capability, response.status_code, retry_after=response_retry_after(response))
+            raise ProviderPermissionDenied(capability)
         response.raise_for_status()
-        return response.json()
+        payload = response.json()
+        message = permission_message(payload)
+        if is_rate_limit_message(message):
+            self._permissions.block(capability, 429)
+            raise ProviderPermissionDenied(capability)
+        if is_permission_message(message):
+            self._permissions.block(capability, 403)
+            raise ProviderPermissionDenied(capability)
+        self._permissions.success(capability)
+        return payload
 
     def _load_quote(self, instrument: Instrument) -> LatestQuote | None:
-        payload = self._query("quote", {"symbol": instrument.symbol})
+        payload = self._query("quote", {"symbol": instrument.symbol}, capability="quote")
         if not isinstance(payload, dict):
             return None
         price, stamp = payload.get("c"), payload.get("t")
@@ -202,7 +240,7 @@ class Finnhub:
             "symbol": instrument.symbol, "resolution": "D",
             "from": int(datetime.combine(start, time.min, UTC).timestamp()),
             "to": int(datetime.combine(end, time.min, UTC).timestamp()) - 1,
-        })
+        }, capability="equity_daily")
         if not isinstance(payload, dict) or payload.get("s") not in ("ok", "no_data"):
             raise ValueError("Invalid Finnhub candle response")
         if payload["s"] == "no_data":
@@ -223,7 +261,7 @@ class Finnhub:
     def news(self, instrument: Instrument, now: datetime) -> Iterator[News]:
         rows = self._query("company-news", {
             "symbol": instrument.symbol, "from": (now - NEWS_WINDOW).date().isoformat(), "to": now.date().isoformat(),
-        })
+        }, capability="news")
         if not isinstance(rows, list):
             raise ValueError("Invalid Finnhub company news response")
         for item in rows:

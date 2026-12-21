@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, FiniteFloat
 from .credentials import CredentialStore
 from .demo import DEMO_FETCHED_AT
 from .models import UtcDatetime
+from .provider_permissions import PermissionGate
 from .quote_vendors import AlphaVantage, FEED_ERRORS
 from .vendor_config import vendor_order
 
@@ -104,6 +105,8 @@ class ExchangeRates:
         self._clock = clock
         self._cache: dict[str, tuple[datetime, FxReference]] = {}
         self._locks = {key: Lock() for key in _DEMO_RATES}
+        self._alpha_key: str | None = None
+        self._alpha_permissions = PermissionGate()
 
     def reference(self, quote: FxCurrency) -> FxReference:
         return self.references((quote,))[quote]
@@ -116,8 +119,13 @@ class ExchangeRates:
                 return {}
         key = self._credentials.get("alpha_vantage").key
         if not key:
+            self._alpha_key = None
+            self._alpha_permissions = PermissionGate()
             return {}
-        alpha = AlphaVantage(key)
+        if key != self._alpha_key:
+            self._alpha_key = key
+            self._alpha_permissions = PermissionGate()
+        alpha = AlphaVantage(key, permissions=self._alpha_permissions)
         series = {}
         for quote in quotes:
             try:

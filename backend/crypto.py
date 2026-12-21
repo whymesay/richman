@@ -23,6 +23,7 @@ DAY_MS = 86_400_000
 MINUTE_MS = 60_000
 HISTORY_DAYS = 365
 RETRY_DELAY = timedelta(minutes=1)
+PERMISSION_BLOCK = timedelta(hours=6)
 CRYPTO_INSTRUMENTS = tuple(
     Instrument(
         id=f"CRYPTO:{base}-{quote}", symbol=f"{base}/{quote}", name=f"{name} / {quote}",
@@ -225,7 +226,7 @@ class CryptoMarketProvider:
 
     def _disallow(self, name: str, now: datetime) -> None:
         self._history = {key: value for key, value in self._history.items() if key[1] != name}
-        self._denied_until[name] = now + RETRY_DELAY
+        self._denied_until[name] = now + PERMISSION_BLOCK
 
     def minute_closes(self, instrument_id: str, start: datetime, end: datetime) -> tuple[str, float, float] | None:
         if instrument_id != "CRYPTO:BTC-USD" or start.utcoffset() is None or end.utcoffset() is None:

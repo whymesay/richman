@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, HttpUrl, Private
 
 from .market import NEW_YORK
 from .models import SourceMeta, UtcDatetime
+from .provider_permissions import PermissionGate, response_retry_after
 from .research_materials import (
     MaterialExcerpt, MaterialHTML, NoDoctype, ResearchMaterial, earnings_exhibit, earnings_outlook,
     filing_financials, memory_excerpts, prepared_remarks, remarks_pdf_url,
@@ -325,12 +326,22 @@ def _fetch[T](
     client: httpx.Client, url: str, parse: Callable[[bytes], T], *,
     params: dict[str, str] | None = None, headers: dict[str, str] | None = None,
     max_bytes: int = _MAX_RESPONSE_BYTES, timeout: float = _REQUEST_TIMEOUT, allow_gzip: bool = False,
+    capability: str | None = None, permissions: PermissionGate | None = None,
 ) -> T | None:
     try:
+        if permissions is not None and capability is not None and not permissions.allowed(capability):
+            return None
         deadline = monotonic() + max(_RESPONSE_DEADLINE, timeout)
         if allow_gzip:
             headers = {**(headers or {}), "Accept-Encoding": "gzip"}
         with client.stream("GET", url, params=params, headers=headers, timeout=timeout) as response:
+            if permissions is not None and capability is not None:
+                if response.status_code in (401, 403, 451):
+                    permissions.block(capability, response.status_code, retry_after=response_retry_after(response))
+                    return None
+                if response.status_code == 429:
+                    permissions.block(capability, response.status_code, retry_after=response_retry_after(response))
+                    return None
             response.raise_for_status()
             encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
             if encoding != "identity" and not (allow_gzip and encoding == "gzip"):
@@ -355,7 +366,10 @@ def _fetch[T](
                 content.extend(chunk)
             if decoder and not decoder.eof:
                 return None
-        return parse(bytes(content))
+        parsed = parse(bytes(content))
+        if permissions is not None and capability is not None:
+            permissions.success(capability)
+        return parsed
     except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, csv.Error, ET.ParseError, ValueError, RecursionError, zlib.error):
         return None
 
@@ -832,6 +846,7 @@ class ResearchSources:
     _report_cache: dict[str, _ReportSeries] = field(
         default_factory=lambda: {key: _ReportSeries() for key in _DEFAULT_FRED_SERIES}, init=False, compare=False,
     )
+    _permissions: PermissionGate = field(default_factory=PermissionGate, init=False, compare=False, repr=False)
 
     @property
     def has_rss_feeds(self) -> bool:
@@ -903,7 +918,9 @@ class ResearchSources:
         params = {**params, "limit": str(limit)}
         headers = {"Authorization": f"Bearer {self._gdelt_key}"}
         for _ in range(_MAX_GDELT_PAGES):
-            page = _fetch(client, f"{_GDELT_API}/{path}", parse, params=params, headers=headers)
+            capability_id = params.get("series_id") or params.get("cik") or "default"
+            page = _fetch(client, f"{_GDELT_API}/{path}", parse, params=params, headers=headers,
+                          capability=f"gdelt:{path.split('/', 1)[0]}:{capability_id}", permissions=self._permissions)
             if page is None:
                 return (rows, False) if rows else None
             data, cursor = page
@@ -928,7 +945,7 @@ class ResearchSources:
             "api_key": self._fred_key, "file_type": "json", "series_id": series_id,
             "realtime_start": cutoff, "realtime_end": cutoff, "observation_end": cutoff,
             "output_type": "1", "sort_order": "desc", "limit": str(_MAX_MACRO_POINTS),
-        })
+        }, capability=f"fred:observations:{series_id}", permissions=self._permissions)
 
     def _get_fred(self, client: httpx.Client, series_id: str, as_of: date) -> list[MacroPoint] | None:
         return self._fred_snapshot(client, series_id, as_of, lambda body: (
@@ -1038,7 +1055,7 @@ class ResearchSources:
                 "api_key": self._fred_key, "file_type": "json", "realtime_start": today.isoformat(),
                 "realtime_end": end.isoformat(), "include_release_dates_with_no_data": "true",
                 "order_by": "release_date", "sort_order": "asc", "limit": str(_MAX_RELEASES),
-            },
+            }, capability="fred:release_dates", permissions=self._permissions,
         )
         batch.statuses.append(_status(_CALENDAR_SOURCE, releases))
         if releases:

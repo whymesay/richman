@@ -9,6 +9,9 @@ from pathlib import Path
 import sqlite3
 import sys
 
+from .credentials import CredentialStore
+from .integrations import Integrations
+from .research import research_database_path
 from .research_claude import ClaudeConfig, ClaudeError, _micros, budget, cached_result, read_saved
 from .research_metering import data_meter_ok, model_meter_ok
 from .research_public import FeedBatch
@@ -193,18 +196,22 @@ def check(path: Path, config: ClaudeConfig, now: datetime, *, verify_mcp: bool =
         store.close()
 
 
+def configured_claude_config(path: Path | None = None) -> ClaudeConfig:
+    """Load the Claude feature configuration saved in System Settings."""
+    credentials = CredentialStore(path or research_database_path())
+    integrations = Integrations(credentials, automatic=False)
+    return ClaudeConfig.from_settings(integrations.values)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="只读检查公开研判缓存、证据引用与用量。无网络请求。")
-    parser.add_argument("--gateway", action="store_true", help="按本机网关配置检查复用，不验证在线登录")
     parser.add_argument("--verify-mcp", action="store_true", help="启动本地只读公开 MCP，核对全部主题、引用与分组版本")
     parser.add_argument("--require", choices=sorted(TOPICS), nargs="+", default=[], help="指定必须具备合格证据的主题")
     parser.add_argument("--require-quarters", choices=("AAPL", "MSFT", "NVDA", "MU"), nargs="+", default=[],
                         help="要求指定公司的利润与现金流均有连续四季及上年对照")
     args = parser.parse_args()
-    if args.gateway:
-        os.environ.update(RICHMAN_CLAUDE_PROFILE="local_gateway", RICHMAN_CLAUDE_ENABLED="1")
     path = Path(os.getenv("RICHMAN_PUBLIC_RESEARCH_DB") or Path.home() / ".cache/richman/research-public.sqlite3").expanduser()
-    report = check(path, ClaudeConfig.from_env(), datetime.now(UTC), verify_mcp=args.verify_mcp)
+    report = check(path, configured_claude_config(), datetime.now(UTC), verify_mcp=args.verify_mcp)
     print(json.dumps(report, indent=2, ensure_ascii=False))
     if report["status"] != "ok":
         return 1

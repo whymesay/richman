@@ -25,7 +25,7 @@ AAPL, MU = "XNAS:AAPL", "XNAS:MU"
 
 class AlertLifecycleTest(IsolatedAsyncioTestCase):
     async def test_shutdown_joins_an_in_progress_earnings_check(self):
-        self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True))
         engine = create_app().state.research
         started, release, finished = asyncio.Event(), Event(), Event()
         loop = asyncio.get_running_loop()
@@ -54,7 +54,7 @@ class AlertLifecycleTest(IsolatedAsyncioTestCase):
 class AlertTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": AAPL,
+            "RICHMAN_DATA_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": AAPL,
         }, clear=True))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "test.sqlite3"
         self.now = datetime(2026, 12, 1, 14, tzinfo=UTC)

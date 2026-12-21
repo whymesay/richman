@@ -83,7 +83,7 @@ class AppleCashTest(TestCase):
 
     def test_import_adds_no_prompt_or_model_cost_and_preserves_original_capture(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         app = create_app(provider=DemoUsEquityProvider(), research_store=self.store)
         app.state.research.now = lambda: NOW

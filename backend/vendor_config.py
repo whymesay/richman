@@ -17,8 +17,7 @@ def demo_data_enabled() -> bool:
 def vendor_order(variable: str, allowed: tuple[str, ...]) -> tuple[str, ...]:
     names = (part.strip().lower() for part in getenv(variable, "").split(","))
     order = tuple(dict.fromkeys(name for name in names if name))
-    legacy_crypto = variable == "RICHMAN_CRYPTO_VENDORS" and getenv("RICHMAN_CRYPTO_SOURCES", "").strip()
-    if not order and not legacy_crypto and not demo_data_enabled():
+    if not order and not demo_data_enabled():
         order = _LIVE_DEFAULTS.get(variable, ())
     if any(name not in allowed for name in order):
         raise ValueError(f"{variable} accepts {', '.join(allowed)}")

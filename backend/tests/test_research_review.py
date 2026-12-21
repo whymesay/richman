@@ -38,12 +38,12 @@ class ReviewTest(TestCase):
 
     def test_recover_next_quarter_after_two_new_reports_from_archive_only(self):
         self.enterContext(patch.dict(os.environ, {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         store = ResearchStore(Path(self.enterContext(TemporaryDirectory())) / "public.sqlite3")
         app = create_app(provider=DemoUsEquityProvider(), research_store=store)
         app.state.research.now = lambda: NOW
-        self.enterContext(patch.object(ClaudeConfig, "from_env", return_value=CONFIG))
+        self.enterContext(patch.object(ClaudeConfig, "from_settings", return_value=CONFIG))
         batches = []
         for end in [date(2026, 3, 31), date(2026, 6, 30), date(2026, 9, 30)]:
             facts = []
@@ -200,14 +200,14 @@ class ReviewTest(TestCase):
 
     def test_local_review_tracks_changes_without_reading_personal_data_or_spending(self):
         self.enterContext(patch.dict(os.environ, {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         folder = Path(self.enterContext(TemporaryDirectory()))
         store = ResearchStore(folder / "public.sqlite3")
         personal = ResearchStore(folder / "personal.sqlite3")
         app = create_app(provider=DemoUsEquityProvider(), research_store=personal, public_research_store=store)
         app.state.research.now = lambda: NOW
-        self.enterContext(patch.object(ClaudeConfig, "from_env", return_value=CONFIG))
+        self.enterContext(patch.object(ClaudeConfig, "from_settings", return_value=CONFIG))
         with TestClient(app) as client:
             self.assertEqual(client.get(ROOT + "/review").json(), [])
             prior = FACT.model_copy(update={"date": date(2026, 12, 15)})

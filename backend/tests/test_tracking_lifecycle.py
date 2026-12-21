@@ -59,7 +59,7 @@ class TrackingLifecycleTest(TestCase):
         self.now = BASELINE - timedelta(minutes=15)
         database = Path(self.enterContext(TemporaryDirectory())) / "tracking.sqlite3"
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
             "RICHMAN_LOCAL_MODEL_URL": "http://127.0.0.1:8007/v1", "RICHMAN_LOCAL_MODEL": "tracking-fixture",
             "RICHMAN_RESEARCH_NOTIFICATION_URLS": "json://127.0.0.1/tracking-qa",
             "RICHMAN_RESEARCH_APP_URL": "https://richman.example.test",
@@ -200,7 +200,7 @@ class TrackingLifecycleTest(TestCase):
 
     def test_hourly_rolling_monitor_keeps_a_baseline_with_scheduler_jitter(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
             "RICHMAN_RESEARCH_NOTIFICATION_URLS": "json://127.0.0.1/tracking-qa",
         }, clear=True))
         self.enterContext(patch.object(logging.getLogger("apprise"), "disabled"))
@@ -279,7 +279,7 @@ class TrackingUpgradeTest(TestCase):
             db.executescript(fixture.read_text(encoding="utf-8"))
 
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
             "RICHMAN_RESEARCH_NOTIFICATION_URLS": "json://127.0.0.1/tracking-qa",
         }, clear=True))
         self.enterContext(patch.object(logging.getLogger("apprise"), "disabled"))

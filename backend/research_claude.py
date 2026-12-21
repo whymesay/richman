@@ -1,5 +1,6 @@
 """Shared budget and archive for direct and tool-assisted public Claude Code research."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
@@ -9,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -28,7 +30,7 @@ from .research_chip_signal import QUESTION as CHIP_QUESTION
 from .research_uprates import QUESTION as UPRATE_QUESTION
 from .research_funding import QUESTION as FUNDING_QUESTION
 from .research_models import Input
-from .research_agent_models import AgentTrace, Assessment, ClaudeReading
+from .research_agent_models import AgentTrace, ClaudeReading
 from .research_receipt import ResearchReceipt, counter, pack_result, receipt, unpack_result
 from .research_metering import data_meter_ok, model_meter_ok
 from .research_limits import INITIAL, InvalidLimits, ceiling, read_limits
@@ -361,6 +363,11 @@ def _limit(name: str, maximum: int = 10) -> int | None:
     return 0
 
 
+def acp_adapter(config: Mapping[str, str]) -> tuple[str | None, tuple[str, ...]]:
+    command = config.get("RICHMAN_CLAUDE_ACP_COMMAND") or shutil.which("claude-agent-acp")
+    return command, tuple(shlex.split(config.get("RICHMAN_CLAUDE_ACP_ARGS", "")))
+
+
 @dataclass(frozen=True)
 class ClaudeConfig:
     executable: str | None
@@ -371,6 +378,9 @@ class ClaudeConfig:
     model: str = MODEL
     provider_env: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     monthly: int | None = None
+    acp_executable: str | None = field(default=None, repr=False, compare=False)
+    acp_args: tuple[str, ...] = field(default_factory=tuple, repr=False, compare=False)
+    agent_enabled: bool = False
 
     @property
     def configured(self) -> bool:
@@ -389,16 +399,20 @@ class ClaudeConfig:
         return sha256(json.dumps(terms).encode()).hexdigest()
 
     @classmethod
-    def from_env(cls):
-        enabled = os.getenv("RICHMAN_CLAUDE_ENABLED") == "1"
-        profile = os.getenv("RICHMAN_CLAUDE_PROFILE", "direct")
+    def from_settings(cls, config: Mapping[str, str]):
+        enabled = config.get("RICHMAN_CLAUDE_ENABLED") == "1"
+        profile = config.get("RICHMAN_CLAUDE_PROFILE", "direct")
         if profile not in ("direct", "local_gateway"):
             enabled, profile = False, "direct"
-        provider = _gateway_env() if enabled and profile == "local_gateway" else {}
+        model_override = config.get("RICHMAN_CLAUDE_MODEL")
+        provider = _gateway_env(model_override) if enabled and profile == "local_gateway" else {}
         monthly = _limit("RICHMAN_CLAUDE_MONTH_USD", 310)
+        acp_command, acp_args = acp_adapter(config)
         return cls(shutil.which("claude"), enabled, _limit("RICHMAN_CLAUDE_CALL_USD"),
                    _limit("RICHMAN_CLAUDE_DAY_USD"), profile,
-                   provider.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", MODEL), provider, monthly)
+                   provider.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", model_override or MODEL), provider, monthly,
+                   acp_command, acp_args,
+                   config.get("RICHMAN_RADAR_ENABLED") == "1")
 
 
 def gateway_reachable(config: ClaudeConfig) -> bool | None:
@@ -419,7 +433,7 @@ def gateway_reachable(config: ClaudeConfig) -> bool | None:
         return False
 
 
-def _gateway_env() -> dict[str, str]:
+def _gateway_env(model_override: str | None = None) -> dict[str, str]:
     # Opt-in only. Keep the local URL and bearer token paired, never load user
     # hooks/plugins or forward credentials to a configurable third-party URL.
     try:
@@ -427,7 +441,7 @@ def _gateway_env() -> dict[str, str]:
         env = settings["env"]
         address = env["ANTHROPIC_BASE_URL"]
         token = env["ANTHROPIC_AUTH_TOKEN"]
-        model = os.getenv("RICHMAN_CLAUDE_MODEL", env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+        model = model_override or env["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
         if not all(isinstance(item, str) for item in (address, token, model)):
             return {}
         parsed = urlsplit(address)
@@ -672,7 +686,7 @@ def archived_record(row) -> tuple[Packet, ClaudeResult, ResearchReceipt | None]:
     if request is None and type(reserved) is int and 0 < reserved <= 10_000_000:
         # Older records bind the original question, evidence, URLs, instructions,
         # schema and configured profile/model in the reuse key. Never guess.
-        config = ClaudeConfig.from_env()
+        config = ClaudeConfig.from_settings({})
         if (packet.evidence_issue(result.createdAt) is None and config.cache_key(packet) == key
                 and len(packet.prompt().encode()) <= MAX_PACKET_BYTES):
             request = receipt(config.profile, config.model, reserved, packet.prompt(), SYSTEM, _response_schema())
@@ -690,6 +704,18 @@ def cached_result(db, key: str, packet: Packet) -> ClaudeResult | None:
 
 
 def _invoke(config: ClaudeConfig, prompt: str, *, instructions: str = SYSTEM, schema: str | None = None) -> dict:
+    if config.enabled and config.acp_executable:
+        from .research_agent_acp import run_session
+        return run_session(
+            config.acp_executable,
+            config.acp_args,
+            prompt,
+            instructions,
+            schema or _response_schema(),
+            lambda _action, _key: {},
+            with_tools=False,
+            timeout=TIMEOUT,
+        )
     command = [
         config.executable, "--print", "--model", config.model if config.profile == "local_gateway" else MODEL, "--effort", "low", "--output-format", "json",
         "--json-schema", schema or _response_schema(), "--max-turns", "1",

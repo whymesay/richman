@@ -8,7 +8,8 @@ from pydantic import BaseModel, FiniteFloat
 
 from . import research_nvidia as nvidia
 from .models import UtcDatetime
-from .research_claude import Assessment, ClaudeError, ClaudeResult, Focus, Packet, load_record
+from .research_agent_models import Assessment
+from .research_claude import ClaudeError, ClaudeResult, Focus, Packet, load_record
 from .research_profit import ISSUERS
 from .research_public import PublicFact, RealYieldDay, curve_changes, quarter_anchor, quarter_key, snapshot_feed
 from .research_real_rates import RealRatePair, paired_history

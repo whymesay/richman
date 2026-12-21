@@ -270,8 +270,7 @@ class OpportunityMonitor:
 
 
 @asynccontextmanager
-async def watch_opportunities(source: PublicPolymarket, url: str = ""):
-    url = url or environ.get("RICHMAN_POLYMARKET_WEBHOOK_URL", "").strip()
+async def watch_opportunities(source: PublicPolymarket, url: str):
     if not url:
         yield
         return

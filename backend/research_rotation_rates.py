@@ -1,5 +1,4 @@
 """Freeze only pre-alert Treasury observations. Later data can test a rate condition, never prove a flow."""
-from datetime import timedelta
 
 from pydantic import BaseModel, Field
 

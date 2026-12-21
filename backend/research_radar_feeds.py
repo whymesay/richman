@@ -375,7 +375,6 @@ def sources(db, now, *, only=None) -> list[SourceStatus]:
 
 
 class RequestPlan(BaseModel):
-    gridReserved: int
     flexibleLeft: int
     released: int
     nextRelease: UtcDatetime | None
@@ -385,40 +384,38 @@ class RequestPlan(BaseModel):
 def request_plan(db, now, remaining, feeds=()):
     # Retain flexibility late in the UTC day. Count actual HTTP attempts, including
     # conditional hits and failures. Unspent slots carry forward within the day.
-    # The compatibility field gridReserved stays at zero. Every feed spends from the same pool.
-    flex = remaining
     used = db.execute("""SELECT count(*) FROM radar_debit
                          WHERE day=? AND kind='data'""",
                       (now.date().isoformat(),)).fetchone()[0]
-    total = used + flex
+    total = used + remaining
     initial = min(3, (total + 2) // 3)
     staggered = total - initial
     minute = now.hour * 60 + now.minute
     available = min(total, initial + minute * staggered // (21 * 60))
     release = None
-    if staggered and used < total and max(used, available) < total:
+    if staggered and max(used, available) < total:
         needed = max(used, available) - initial + 1
         offset = (needed * 21 * 60 + staggered - 1) // staggered
         release = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=offset)
     weekly = None
-    if flex > 0 and total >= 4:
+    if remaining > 0 and total >= 4:
         candidates = [(s.dueAt, s.key) for s in feeds if s.checkedAt and s.dueAt and s.dueAt.date() <= now.date()
                       and (s.key in ("h41", "cftc") or
                            (s.key in ("tic", "etf", "fred") and s.release and s.release.plannedAt.date() == now.date()))]
         if candidates:
             weekly = min(candidates)[1]
-    return RequestPlan(gridReserved=0, flexibleLeft=flex, weeklyFor=weekly,
+    return RequestPlan(flexibleLeft=remaining, weeklyFor=weekly,
                        released=max(0, available - used), nextRelease=release)
 
 
-def next_source(db, now, token, *, preferred=None):
+def next_source(db, now, token, *, preferred=None, config=None):
     remaining = data_left(db, now)
     if not remaining or not active(db, now, token):
         return None
-    return candidate(db, now, remaining, sources(db, now), preferred=preferred)
+    return candidate(db, now, remaining, sources(db, now), preferred=preferred, config=config)
 
 
-def candidate(db, now, remaining, all_sources, *, preferred=None):
+def candidate(db, now, remaining, all_sources, *, preferred=None, config=None):
     """Shared read-only selection for the worker and its scheduling preview."""
     options = []
     plan = request_plan(db, now, remaining, all_sources)
@@ -467,7 +464,7 @@ def candidate(db, now, remaining, all_sources, *, preferred=None):
 
         # Move a due agent dependency up by one release cycle, without letting
         # it outrank scheduled releases, unused sources or indefinitely older data.
-        watched = watched_sources(db, now)
+        watched = watched_sources(db, now, config) if config is not None else set()
         options = [(priority, due - timedelta(hours=12) if key in watched and due.year > 1 else due, key, cost)
                    for priority, due, key, cost in options]
     priority, _, key, cost = min(options)
@@ -489,21 +486,21 @@ def _sync_public(store, key, now, token, clock):
     return receipt
 
 
-def refresh_requested(store, now, token, *, clock, requested):
+def refresh_requested(store, now, token, *, clock, requested, config=None):
     """Allow an agent to inspect only the receipt from its own public sync."""
     if requested not in PUBLIC or download_range(requested)[1] != 1:
         return None
     with store.connect() as db:
         db.execute("BEGIN")
-        if next_source(db, now, token, preferred=requested) != requested:
+        if next_source(db, now, token, preferred=requested, config=config) != requested:
             return None
     return _sync_public(store, requested, now, token, clock)
 
 
-def refresh_one(store, now, token, *, clock, transport=None):
+def refresh_one(store, now, token, *, clock, transport=None, config=None):
     with store.connect() as db:
         db.execute("BEGIN")
-        key = next_source(db, now, token)
+        key = next_source(db, now, token, config=config)
         if not key:
             return None
         row = db.execute("SELECT etag,modified,failures,document FROM radar_source WHERE source=?", (key,)).fetchone()

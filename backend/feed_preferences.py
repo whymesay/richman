@@ -30,8 +30,7 @@ class FeedPreferences:
         self._lock = Lock()
         self.choices = {
             name: list(options) for name, (variable, options) in _OPTIONS.items()
-            if not (demo_data_enabled() or store.read_only or getenv(variable, "").strip()
-                    or (variable == "RICHMAN_CRYPTO_VENDORS" and getenv("RICHMAN_CRYPTO_SOURCES", "").strip()))
+            if not (demo_data_enabled() or store.read_only or getenv(variable, "").strip())
         }
         self.orders = {}
         if self.choices and (store.path is None or store.path.exists()):

@@ -2,6 +2,7 @@
 
 from collections.abc import Collection, Mapping
 from os import getenv
+import shlex
 from typing import Literal
 
 import httpx
@@ -17,7 +18,7 @@ from .research_sources import validate_source_setting
 from .research_store import ResearchConflict
 
 
-_VARIABLES = {
+_DEPLOYMENT = {
     "localModelUrl": "RICHMAN_LOCAL_MODEL_URL",
     "localModel": "RICHMAN_LOCAL_MODEL",
     "localModelTimeoutSeconds": "RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS",
@@ -29,15 +30,26 @@ _VARIABLES = {
     "secCiks": "RICHMAN_SEC_CIKS",
     "researchRss": "RICHMAN_RESEARCH_RSS",
     "researchInstruments": "RICHMAN_RESEARCH_INSTRUMENTS",
-    "researchDerivatives": "RICHMAN_RESEARCH_DERIVATIVES",
     "researchPolymarketCondition": "RICHMAN_RESEARCH_POLYMARKET_CONDITION",
     "researchPolymarketAssociations": "RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS",
     "researchNotificationUrls": "RICHMAN_RESEARCH_NOTIFICATION_URLS",
     "briefNotificationUrls": "RICHMAN_BRIEF_NOTIFICATION_URLS",
     "researchAppUrl": "RICHMAN_RESEARCH_APP_URL",
     "polymarketWebhookUrl": "RICHMAN_POLYMARKET_WEBHOOK_URL",
+}
+_SWITCHES = {
     "researchAuto": "RICHMAN_RESEARCH_AUTO",
     "equityDirectory": "RICHMAN_EQUITY_DIRECTORY",
+    "companyAgent": "RICHMAN_COMPANY_AGENT",
+    "radarEnabled": "RICHMAN_RADAR_ENABLED",
+    "claudeEnabled": "RICHMAN_CLAUDE_ENABLED",
+}
+_VARIABLES = _DEPLOYMENT | _SWITCHES | {
+    "researchDerivatives": "RICHMAN_RESEARCH_DERIVATIVES",
+    "claudeProfile": "RICHMAN_CLAUDE_PROFILE",
+    "claudeModel": "RICHMAN_CLAUDE_MODEL",
+    "claudeAcpCommand": "RICHMAN_CLAUDE_ACP_COMMAND",
+    "claudeAcpArgs": "RICHMAN_CLAUDE_ACP_ARGS",
 }
 _SECRETS = {"researchNotificationUrls", "briefNotificationUrls", "polymarketWebhookUrl"}
 # Legacy deployment inputs can contain private links or contact details, even if malformed.
@@ -82,10 +94,18 @@ def associations_for(config: Mapping[str, str], instruments: Collection[str]) ->
 def _validate(key: str, value: str, config: dict[str, str], instruments: Collection[str]) -> None:
     if not value or len(value) > 65_536 or "\x00" in value:
         raise ValueError
-    if key in ("researchAuto", "equityDirectory"):
+    if key in _SWITCHES:
         if value not in ("0", "1"):
             raise ValueError
-    elif key in ("openaiModel", "localModel"):
+    elif key == "claudeProfile":
+        if value not in ("direct", "local_gateway"):
+            raise ValueError
+    elif key in ("claudeAcpCommand", "claudeAcpArgs"):
+        if len(value) > 4096 or not value.isprintable():
+            raise ValueError
+        if key == "claudeAcpArgs":
+            shlex.split(value)
+    elif key in ("openaiModel", "localModel", "claudeModel"):
         if len(value) > 120 or not value.isprintable():
             raise ValueError
     elif key in ("secUserAgent", "secCiks", "researchRss"):
@@ -116,7 +136,7 @@ def _validate(key: str, value: str, config: dict[str, str], instruments: Collect
 def _validate_pairs(changed: Collection[str], config: dict[str, str], instruments: Collection[str]) -> None:
     if "aihotUrl" in changed or "aihotQueries" in changed:
         try:
-            news = AIHotNews.from_env(config)
+            news = AIHotNews.from_settings(config)
             if news and any(asset not in instruments for asset in news.queries):
                 raise ValueError
         except InvalidAIHotUrl:
@@ -124,7 +144,7 @@ def _validate_pairs(changed: Collection[str], config: dict[str, str], instrument
         except ValueError:
             raise InvalidIntegration("invalid_aihotQueries") from None
     if any(key.startswith("localModel") for key in changed):
-        _, error = LocalResearchModel.from_env(config=config)
+        _, error = LocalResearchModel.from_settings(config=config)
         if error:
             key = next(key for key, variable in _VARIABLES.items() if variable == error)
             raise InvalidIntegration(f"invalid_{key}")
@@ -133,11 +153,13 @@ def _validate_pairs(changed: Collection[str], config: dict[str, str], instrument
 class Integrations:
     def __init__(self, credentials: CredentialStore, *, automatic: bool = True):
         self._store = credentials
-        self._environment = {name: value for name in _VARIABLES.values() if (value := getenv(name, "").strip())}
+        self._environment = {name: value for name in _DEPLOYMENT.values() if (value := getenv(name, "").strip())}
         self._defaults = {
             "localModelTimeoutSeconds": f"{DEFAULT_TIMEOUT:g}", "localModelMaxTokens": str(DEFAULT_MAX_TOKENS),
             "openaiModel": DEFAULT_MODEL, "researchAppUrl": research_report_base_url({}),
             "researchAuto": "1" if automatic else "0", "equityDirectory": "1",
+            "companyAgent": "0", "radarEnabled": "0", "claudeEnabled": "0",
+            "claudeProfile": "direct",
         }
         self._reload()
 
@@ -153,12 +175,14 @@ class Integrations:
             value = self.values.get(name, self._defaults.get(key))
             if key == "researchInstruments" and value is None:
                 value = ",".join(default_assets)
-            if key in ("researchAuto", "equityDirectory"):
+            if key in _SWITCHES:
                 value = "1" if value == "1" else "0"
+            if key == "claudeProfile":
+                value = value if value in ("direct", "local_gateway") else "direct"
             if key == "researchDerivatives":
-                value = "binance" if value and value.lower() == "binance" else None
+                value = "binance" if value == "binance" else None
             fields[key] = IntegrationField(
-                env=name, secret=key in _SECRETS,
+                env=_DEPLOYMENT.get(key, ""), secret=key in _SECRETS,
                 source="environment" if locked else "settings" if name in self._saved else "default",
                 value=None if hidden else value,
             )

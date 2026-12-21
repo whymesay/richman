@@ -34,11 +34,12 @@ class BudgetTest(TestCase):
 
     def test_first_boot_with_zero_shared_limits_is_offline_even_with_gateway(self):
         self.install(LAST)
-        with patch.dict(os.environ, {"RICHMAN_CLAUDE_ENABLED": "1", "RICHMAN_CLAUDE_PROFILE": "local_gateway",
-                                    "RICHMAN_CLAUDE_DAY_USD": "0", "RICHMAN_PUBLIC_REQUESTS_PER_DAY": "0"}), \
+        with patch.dict(os.environ, {"RICHMAN_CLAUDE_DAY_USD": "0", "RICHMAN_PUBLIC_REQUESTS_PER_DAY": "0"}), \
              patch("backend.research_claude._gateway_env", return_value={"ANTHROPIC_AUTH_TOKEN": "synthetic"}), \
              patch("backend.research_claude.shutil.which",return_value="/mock/claude"):
-            config = ClaudeConfig.from_env()
+            config = ClaudeConfig.from_settings({
+                "RICHMAN_CLAUDE_ENABLED": "1", "RICHMAN_CLAUDE_PROFILE": "local_gateway",
+            })
             self.assertEqual(config.daily, 0)
             self.assertTrue(config.configured)
             transport = Mock(side_effect=AssertionError("unexpected network request"))
@@ -107,11 +108,11 @@ class BudgetTest(TestCase):
         with self.store.connect() as db:
             change = policy(db).model_copy(update={"dailyRequests": 0, "dailyCalls": 0})
         update_policy(self.store, change)
-        self.assertEqual(_iteration(self.store, lambda: LAST), 60.25)
+        self.assertEqual(_iteration(self.store, lambda: LAST, {}), 60.25)
         early = LAST + timedelta(seconds=59.99)
-        self.assertEqual(_iteration(self.store, lambda: early), 1)
-        self.assertEqual(_iteration(self.store, lambda: LAST + timedelta(seconds=45)), 15.25)
-        self.assertEqual(_iteration(self.store, lambda: LAST + timedelta(seconds=60)), 60.25)
+        self.assertEqual(_iteration(self.store, lambda: early, {}), 1)
+        self.assertEqual(_iteration(self.store, lambda: LAST + timedelta(seconds=45), {}), 15.25)
+        self.assertEqual(_iteration(self.store, lambda: LAST + timedelta(seconds=60), {}), 60.25)
         self.invoke.assert_not_called()
 
     def test_lease_expiration_revokes_prepared_attempt(self):

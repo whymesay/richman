@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import date
 from math import isfinite
 from statistics import fmean
 from typing import Annotated, Literal

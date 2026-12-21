@@ -203,6 +203,20 @@ export interface WorkspaceResult { id: string; createdAt: string; question: stri
     sampleCount: number | null; earningsWindows: EarningsWindow[]; numericClaims?: Claim[] }[];
   plan: WorkspacePlan | null; limitations: string[] }
 
+export interface AgentTaskStep {
+  round: number; tool: string; arguments: Record<string, unknown>; status: 'ok' | 'error'; output: unknown;
+  error: string | null; evidenceIds: string[]; durationMs: number;
+}
+export interface AgentTaskResult {
+  id: string; createdAt: string; question: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'needs_review' | 'cancelled'; model: string | null;
+  template: 'cross_asset' | null; priority: number; attempts: number; nextRetryAt: string | null; rounds: number; toolCalls: number; reading: Reading | null; evidence: Evidence[]; steps: AgentTaskStep[]; limitations: string[];
+}
+export interface AgentQueueMetrics {
+  queued: number; running: number; completed: number; failed: number; needsReview: number; cancelled: number; total: number;
+  activeWorkers: number; concurrency: number; oldestQueuedAt: string | null; nextRetryAt: string | null; updatedAt: string;
+}
+export interface AgentTaskMonitor { metrics: AgentQueueMetrics; tasks: AgentTaskResult[] }
+
 export type ExecutionRule = 'next_open' | 'first_quote' | 'specified_close';
 export type SimulationUnavailableReason = 'quote_missing' | 'open_missing' | 'open_invalid' | 'close_unavailable';
 
@@ -356,6 +370,62 @@ export interface Portfolio {
     demoPositionCount: number; leveragedPositionCount: number; benchmarkId: string | null; limitations: string[];
     correlations: { instrumentId: string; otherInstrumentId: string; otherIsBenchmark: boolean; sampleCount: number; correlation: number | null }[];
     scenarioDefinitions: { id: string; label: string; rateShockBps: number | null }[] };
+}
+
+export type AutopilotActionKind = 'consider_buy' | 'consider_reduce' | 'hold' | 'watch' | 'review';
+export type AutopilotRiskProfile = 'defensive' | 'balanced' | 'growth';
+export type AutopilotBaseCurrency = 'USD' | 'CNY' | 'HKD' | 'EUR' | 'JPY' | 'GBP';
+export interface AutopilotPreferences {
+  revision: number; riskProfile: AutopilotRiskProfile; baseCurrency: AutopilotBaseCurrency; maxPositionWeightPct: number;
+  buyThresholdPct: number; reduceThresholdPct: number; notifyBrowser: boolean;
+}
+export interface AutopilotAction {
+  id: string; instrumentId: string; symbol: string; name: string; action: AutopilotActionKind;
+  confidence: 'low' | 'medium' | 'high'; horizon: '1m' | '1y'; score: number; headline: string;
+  rationale: string; invalidation: string; evidenceIds: string[]; asOf: string | null;
+  dataStatus: 'fresh' | 'stale' | 'demo' | 'missing'; positionWeightPct: number | null; positionCapPct: number;
+  return1mPct: number | null; return1yPct: number | null; trend: 'up' | 'down' | 'mixed' | 'unknown';
+}
+export interface AutopilotNotification {
+  id: string; level: 'priority' | 'attention' | 'info'; kind: 'price' | 'thesis' | 'calendar' | 'data';
+  title: string; detail: string; instrumentIds: string[]; action: string; dueAt: string | null; evidenceIds: string[];
+}
+export interface AutopilotThesis {
+  thesisId: string; title: string; status: ThesisStatus; action: 'maintain' | 'increase_review' | 'reduce_risk' | 'rebuild';
+  summary: string; nextCheck: string | null; instrumentIds: string[]; evidenceIds: string[];
+}
+export interface AutopilotFxRate {
+  quote: AutopilotBaseCurrency; rate: number; day: string; source: 'frankfurter' | 'alpha_vantage' | 'demo'; status: 'fresh' | 'stale';
+}
+export interface AutopilotCheckpoint {
+  horizon: '1m' | '1y'; dueAt: string; title: string; checklist: string[];
+}
+export interface AutopilotPortfolio {
+  baseCurrency: AutopilotBaseCurrency; marketValue: number; dayPnl: number; dayReturnRatio: number | null; unrealizedPnl: number;
+  unrealizedReturnRatio: number | null; positionCount: number; pricedPositionCount: number;
+  stalePositionCount: number; missingPositionCount: number; fxMissingPositionCount: number;
+  riskMarketValue: number; riskCoverageRatio: number | null; riskPositionCount: number;
+  fxStatus: 'fresh' | 'mixed' | 'missing' | 'demo'; fxRates: AutopilotFxRate[]; fxMissingCurrencies: string[];
+  concentration: { instrumentId: string; weightRatio: number }[]; positionWeights: Record<string, number>; limitations: string[];
+}
+export interface AutopilotDashboard {
+  generatedAt: string; asOf: string; dataMode: 'demo' | 'live'; reportId: string | null; reportPeriod: Period | null;
+  method: Method; freshness: 'fresh' | 'mixed' | 'stale' | 'missing'; portfolio: AutopilotPortfolio;
+  preferences: AutopilotPreferences;
+  actions: AutopilotAction[]; notifications: AutopilotNotification[]; theses: AutopilotThesis[];
+  checkpoints: AutopilotCheckpoint[]; limitations: string[];
+}
+export interface AutopilotPushConfig {
+  enabled: boolean; publicKey: string | null; subscribed: boolean; subscriptionCount: number; failedCount: number;
+  lastSentAt: string | null; lastError: string | null; updatedAt: string | null;
+}
+
+export interface AutopilotPushSendResult {
+  sent: number; removed: number;
+}
+
+export interface AutopilotPushCleanupResult {
+  removed: number; subscriptionCount: number;
 }
 
 export interface RiskMember {

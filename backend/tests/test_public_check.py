@@ -7,9 +7,11 @@ from typing import get_args
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
+from backend.credentials import CredentialStore
+from backend.integrations import IntegrationEdit, Integrations
 from backend.research_claude import ClaudeConfig, analyze
 from backend.research_public import refresh_feed
-from backend.research_public_check import _compare_snapshots, check
+from backend.research_public_check import _compare_snapshots, check, configured_claude_config
 from backend.research_public_packets import TOPICS, Topic, public_packet
 from backend.research_store import ResearchStore
 from backend.tests.test_public_mcp import seed
@@ -25,6 +27,25 @@ class CheckTest(TestCase):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "public.sqlite3"
         self.config = ClaudeConfig("/test/claude", True, 100000, 500000, "local_gateway", "vendor/example",
                                    {"ANTHROPIC_AUTH_TOKEN": "fake-token"})
+
+    def test_maintenance_config_reads_system_settings_without_feature_environment_overrides(self):
+        settings_db = self.path.with_name("research.sqlite3")
+        credentials = CredentialStore(settings_db)
+        settings = Integrations(credentials, automatic=False)
+        settings.save(IntegrationEdit(
+            revision=settings.view([]).revision,
+            changes={"claudeEnabled": "0", "claudeProfile": "direct", "claudeModel": "saved-model"},
+        ), ())
+        with patch.dict("os.environ", {
+            "RICHMAN_RESEARCH_DB": str(settings_db),
+            "RICHMAN_CLAUDE_ENABLED": "1",
+            "RICHMAN_CLAUDE_PROFILE": "local_gateway",
+            "RICHMAN_CLAUDE_MODEL": "env-model",
+        }):
+            config = configured_claude_config(settings_db)
+        self.assertFalse(config.enabled)
+        self.assertEqual(config.profile, "direct")
+        self.assertEqual(config.model, "saved-model")
 
     def test_offline_check_only_reports_safe_summary_and_verifies_evidence_reuse(self):
         self.assertEqual(check(self.path, self.config, NOW), {"status": "missing_archive"})

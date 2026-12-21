@@ -43,7 +43,7 @@ class ImpactTest(TestCase):
 
     def test_only_paired_local_user_can_request_projection(self):
         self.enterContext(patch.dict(os.environ, {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         root = Path(self.enterContext(TemporaryDirectory()))
         public = ResearchStore(root / "public.sqlite3")
@@ -54,6 +54,8 @@ class ImpactTest(TestCase):
                 self.assertEqual(session.get(PATH+"?symbols=MU").status_code, 403)
                 self.assertEqual(session.get(PATH+"?symbols=MU", headers={**HEADERS,"Origin":"https://example.org"}).status_code, 403)
                 self.assertEqual(session.get(PATH+"?symbols=some%20note", headers=HEADERS).status_code, 422)
+                radar = "/api/v1/research/radar"
+                self.assertTrue(session.get(radar).raise_for_status().json()["localImpactAvailable"])
                 read.assert_not_called()
                 response = session.get(PATH + "?symbols=MU,NVDA", headers=HEADERS)
                 self.assertEqual(response.status_code, 200)
@@ -61,5 +63,6 @@ class ImpactTest(TestCase):
                 self.assertEqual(response.headers["cache-control"],"no-store")
                 read.assert_called_once()
                 with patch.object(app.state.research, "public_store", personal):
+                    self.assertFalse(session.get(radar).raise_for_status().json()["localImpactAvailable"])
                     self.assertEqual(session.get(PATH+"?symbols=MU", headers=HEADERS).status_code, 409)
                 read.assert_called_once()

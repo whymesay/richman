@@ -28,7 +28,7 @@ class ResearchBackupTest(TestCase):
         self.backup = self.directory / 'snapshot ?#.sqlite3'
         self.restored = self.directory / 'restored.sqlite3'
         self.enterContext(patch.dict('os.environ', {
-            'RICHMAN_DATA_MODE': 'demo', 'RICHMAN_POLYMARKET_MODE': 'demo',
+            'RICHMAN_DATA_MODE': 'demo',
             'RICHMAN_RESEARCH_INSTRUMENTS': INSTRUMENT, 'RICHMAN_RESEARCH_DB': str(self.database),
         }, clear=True))
 

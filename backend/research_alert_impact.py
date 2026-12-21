@@ -12,7 +12,6 @@ from .models import UtcDatetime
 from .research_api import Engine
 from .research_claude_api import _local_action, _no_store
 from .research_metrics import PositionAnalysis, analyze_portfolio
-from .vendor_config import demo_data_enabled
 
 router = APIRouter(prefix="/api/v1/research/portfolio", tags=["Local exposure"], dependencies=[Depends(_no_store)])
 
@@ -70,8 +69,7 @@ def projection(rows: list[PositionAnalysis], symbols: set[str], now) -> LocalImp
 def alert_impact(engine: Engine, request: Request,
                  symbols: Annotated[str, Query(pattern=r"^[A-Z0-9.-]{1,16}(,[A-Z0-9.-]{1,16}){0,39}$")]) -> LocalImpact:
     _local_action(request)
-    if (demo_data_enabled() or engine.store is engine.public_store
-            or (engine.store.path is not None and engine.store.path == engine.public_store.path)):
+    if not engine.local_impact_available:
         raise HTTPException(409, "alert_impact_requires_pair")
     now = engine.now()
     with engine.store.connect() as db:

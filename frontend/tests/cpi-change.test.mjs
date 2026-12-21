@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { cpiHistory, cpiScenario, jointMonths } = await server.ssrLoadModule('/src/research/claude/cpiChange.ts');
+const { cpiHistory, cpiScenario, jointMonths } = await loadModule('/src/research/claude/cpiChange.ts');
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, a + ' vs ' + b);
 function points(start = 0) {
   return Array.from({ length: 37 }, (_, i) => ({

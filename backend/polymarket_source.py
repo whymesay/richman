@@ -3,7 +3,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any, Awaitable, Literal, Protocol
+from typing import Any, Literal, Protocol
+from collections.abc import Awaitable
 
 import httpx
 from polymarket import AsyncPublicClient, Event, Market, OrderBook, PolymarketError, Resolution

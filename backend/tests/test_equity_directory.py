@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 from backend.app import create_app_from_env
-from backend.credentials import CredentialStore
 from backend.equity_directory import DirectoryUnavailable, EquityDirectory
 from backend.market import NEW_YORK, EquityCatalog
 from backend.quote_vendors import _yahoo_ticker
@@ -96,7 +95,7 @@ class DirectoryApiTest(TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
         self.env = self.enterContext(patch.dict(environ, {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
             "RICHMAN_RESEARCH_DB": str(Path(directory) / "research.sqlite3"),
             "RICHMAN_EQUITY_VENDORS": "yfinance", "RICHMAN_NEWS_VENDORS": "yfinance",
         }, clear=True))
@@ -105,7 +104,7 @@ class DirectoryApiTest(TestCase):
         self.news = self.enterContext(patch("backend.market_vendors.yahoo_news", return_value=[]))
 
     def client(self):
-        return TestClient(create_app_from_env(credentials=CredentialStore()))
+        return TestClient(create_app_from_env())
 
     def test_add_vetted_fund_is_persistent_without_triggering_watchlist_or_fetching_prices(self):
         with self.client() as client:
@@ -123,7 +122,9 @@ class DirectoryApiTest(TestCase):
             self.assertEqual(client.get(ROOT + "/ARCX%3AVOO/overview").raise_for_status().json()["instrument"], listing)
             self.assertEqual(self.prices.call_args.args[0].symbol, "VOO")
             self.assertEqual(self.news.call_args.args[0].id, "ARCX:VOO")
-        self.env["RICHMAN_EQUITY_DIRECTORY"] = "0"
+            settings = "/api/v1/research/settings/integrations"
+            revision = client.get(settings).raise_for_status().json()["revision"]
+            client.put(settings, json={"revision": revision, "changes": {"equityDirectory": "0"}}).raise_for_status()
         with self.client() as client:
             self.assertIn(listing, client.get(ROOT).json())
             self.assertEqual(client.get(ROOT + "/ARCX%3AVOO/overview").raise_for_status().json()["instrument"], listing)

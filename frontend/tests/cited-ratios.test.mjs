@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { citedRatios } = await server.ssrLoadModule('/src/research/claude/statementMetrics.ts');
+const { citedRatios } = await loadModule('/src/research/claude/statementMetrics.ts');
 
 const quarter = (date, profit, cash) => ['净利润', '经营现金流'].map((label, index) => ({
   value: index ? cash : profit, label, date, unit: 'USD', basis: '单季', source: 'micron_ir',

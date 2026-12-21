@@ -173,68 +173,57 @@ test('风险和机会筛选保留在地址中', async ({ page }) => {
   await expect(filter).toHaveValue('risk');
 });
 
-test('双库预警只取匹配比例，隐藏金额即停止读取', async ({ page, request, baseURL }) => {
-  const { createServer } = await import('vite');
+test('双库预警只取匹配比例，隐藏金额即停止读取', async ({ page, request }) => {
   const sample: Dashboard = await (await request.get(api)).json();
+  expect(sample.localImpactAvailable).toBe(false);
   sample.demo = false;
+  sample.localImpactAvailable = true;
   sample.enabled = true;
   sample.policy.paused = false;
   const reads: URL[] = [];
   const unexpected: string[] = [];
-  // Serve a paired UI against the isolated demo backend. Never configure a personal database.
-  const server = await createServer({
-    define: { 'import.meta.env.VITE_RICHMAN_LOCAL_WORKSPACE': JSON.stringify('paired') },
-    server: { port: 0, host: '127.0.0.1', hmr: false, watch: null, proxy: { '/api': { target: baseURL } } },
-    logLevel: 'error',
+  await page.route('**/api/v1/**', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === api) return route.fulfill({ json: sample });
+    if (url.pathname.endsWith('/portfolio/alert-impact')) {
+      reads.push(url);
+      expect(req.headers()['x-richman-action']).toBe('research');
+      return route.fulfill({ json: { checkedAt: sample.now, unavailable: 0, matched: ['MU'],
+        shares: [{ symbol: 'MU', currency: 'USD', priceDate: '2026-12-18', weight: .25, leverageAdjusted: .5 }] } });
+    }
+    if (url.pathname.endsWith('/portfolio') || req.method() !== 'GET') unexpected.push(url.pathname);
+    return route.continue();
   });
-  try {
-    await server.listen();
-    const base = server.resolvedUrls!.local[0];
-    await page.route('**/api/v1/**', async route => {
-      const req = route.request();
-      const url = new URL(req.url());
-      if (url.pathname === api) return route.fulfill({ json: sample });
-      if (url.pathname.endsWith('/portfolio/alert-impact')) {
-        reads.push(url);
-        expect(req.headers()['x-richman-action']).toBe('research');
-        return route.fulfill({ json: { checkedAt: sample.now, unavailable: 0, matched: ['MU'],
-          shares: [{ symbol: 'MU', currency: 'USD', priceDate: '2026-12-18', weight: .25, leverageAdjusted: .5 }] } });
-      }
-      if (url.pathname.endsWith('/portfolio') || req.method() !== 'GET') unexpected.push(url.pathname);
-      return route.fulfill({ response: await route.fetch({ url: new URL(url.pathname + url.search, baseURL).toString() }) });
-    });
-    await page.goto(new URL(path + '?view=inbox', base).toString());
-    await expect(page.locator('.signal-local')).toContainText('25.00%', { timeout: 12000 });
-    await expect(page.locator('.signal-local')).toContainText('-2.50%');
-    await page.getByLabel('关联标的同步变动').selectOption('10');
-    await expect(page.locator('.signal-local')).toContainText('5.00%');
-    expect(reads.length).toBeGreaterThan(0);
-    expect(reads.every(url => url.searchParams.get('symbols') === 'IEF,MSFT,MU,NVDA,QQQ,SPY,XLF')).toBe(true);
-    await page.getByRole('button', { name: '持续研究' }).click();
-    const localReview = page.getByRole('region', { name: '持仓关联复核' });
-    await expect(localReview).toContainText('25.00%');
-    await expect(localReview).toContainText('50.00%');
-    await localReview.locator('summary').first().click();
-    await expect(localReview).toContainText('2026-12-18');
-    const before = reads.length;
-    await page.evaluate(() => {
-      const key = 'richman.dashboard.hideAmounts';
-      localStorage.setItem(key, 'true');
-      window.dispatchEvent(new StorageEvent('storage', { key }));
-    });
-    await expect(localReview).toHaveCount(0);
-    await page.getByRole('button', { name: '预警收件箱' }).click();
-    await expect(page).toHaveURL(/view=inbox/);
-    await expect(page.locator('.signal-detail')).toBeVisible();
-    await expect(page.locator('.signal-local')).toHaveCount(0);
-    await page.reload({ waitUntil: 'networkidle' });
-    await expect(page.locator('.signal-detail')).toBeVisible();
-    await expect(page.locator('.signal-local')).toHaveCount(0);
-    expect(reads).toHaveLength(before);
-    expect(unexpected).toEqual([]);
-  } finally {
-    await server.close();
-  }
+  await page.goto(path + '?view=inbox');
+  await expect(page.locator('.signal-local')).toContainText('25.00%', { timeout: 12000 });
+  await expect(page.locator('.signal-local')).toContainText('-2.50%');
+  await page.getByLabel('关联标的同步变动').selectOption('10');
+  await expect(page.locator('.signal-local')).toContainText('5.00%');
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads.every(url => url.searchParams.get('symbols') === 'IEF,MSFT,MU,NVDA,QQQ,SPY,XLF')).toBe(true);
+  await page.getByRole('button', { name: '持续研究' }).click();
+  const localReview = page.getByRole('region', { name: '持仓关联复核' });
+  await expect(localReview).toContainText('25.00%');
+  await expect(localReview).toContainText('50.00%');
+  await localReview.locator('summary').first().click();
+  await expect(localReview).toContainText('2026-12-18');
+  const before = reads.length;
+  await page.evaluate(() => {
+    const key = 'richman.dashboard.hideAmounts';
+    localStorage.setItem(key, 'true');
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  });
+  await expect(localReview).toHaveCount(0);
+  await page.getByRole('button', { name: '预警收件箱' }).click();
+  await expect(page).toHaveURL(/view=inbox/);
+  await expect(page.locator('.signal-detail')).toBeVisible();
+  await expect(page.locator('.signal-local')).toHaveCount(0);
+  await page.reload({ waitUntil: 'networkidle' });
+  await expect(page.locator('.signal-detail')).toBeVisible();
+  await expect(page.locator('.signal-local')).toHaveCount(0);
+  expect(reads).toHaveLength(before);
+  expect(unexpected).toEqual([]);
 });
 
 test('首页直接展示重点的触发证据、传导条件和原研判模型', async ({ page }) => {
@@ -430,7 +419,7 @@ test('持续研究汇总费用，区分自动用量并展示跨日反证', async
   data.policy = { ...data.policy, paused: false, dailyCalls: null };
   data.usage = {
     calls: 2, requests: 3, remainingRequests: 9,
-    plan: { gridReserved: 2, weeklyFor: null, flexibleLeft: 7, released: 2, nextRelease: null },
+    plan: { weeklyFor: null, flexibleLeft: 7, released: 2, nextRelease: null },
     sharedRequests: 5, sharedLimit: 24, sharedReservedUsd: 0.1, sharedLimitUsd: null,
     perCallUsd: null, modelRoom: null, sharedEstimatedUsd: 0.075, sharedUnpriced: 1, sharedCalls: 3,
     sharedInputTokens: 12000, sharedOutputTokens: 456, incompleteTokens: 1,

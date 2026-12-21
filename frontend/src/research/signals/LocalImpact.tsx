@@ -14,9 +14,8 @@ interface ExposureSummary {
   byEvent: Map<string, ReturnType<typeof exposure>>;
 }
 
-export function useLocalImpact(events: RadarEvent[], demo: boolean) {
+export function useLocalImpact(events: RadarEvent[], paired: boolean) {
   const hidden = useHiddenAmounts();
-  const paired = import.meta.env.VITE_RICHMAN_LOCAL_WORKSPACE === 'paired' && !demo;
   const [data, setData] = useState<ExposureSummary>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {

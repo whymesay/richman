@@ -75,7 +75,7 @@ def model_server(*replies):
 
 class ResearchModelTest(TestCase):
     def setUp(self):
-        self.env = self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.env = self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True))
         self.database = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
 
     def client(self):
@@ -222,9 +222,9 @@ class ResearchModelTest(TestCase):
         self.env["RICHMAN_LOCAL_MODEL"] = MODEL
         for url, host in [("http://10.10.10.20:11434/v1", "10.10.10.20"), ("https://models.internal/llm/v1", "models.internal")]:
             with self.subTest(url=url), patch.dict("os.environ", {MODEL_URL: url, MODEL_HOSTS: f"other-{host}"}):
-                self.assertEqual(LocalResearchModel.from_env(), (None, MODEL_URL))
+                self.assertEqual(LocalResearchModel.from_settings(config=self.env), (None, MODEL_URL))
                 self.env[MODEL_HOSTS] = f"unused, {host.upper()}"
-                config, error = LocalResearchModel.from_env()
+                config, error = LocalResearchModel.from_settings(config=self.env)
                 self.assertIsNone(error)
                 self.assertEqual(str(config.url), f"{url}/chat/completions")
 
@@ -232,10 +232,10 @@ class ResearchModelTest(TestCase):
                                     (MODEL_URL, "https://localhost/v1?token=secret"), (MODEL_TIMEOUT, "inf"),
                                     (MODEL_TIMEOUT, "0"), (MODEL_TOKENS, "1.5"), (MODEL_TOKENS, "0")]:
             with self.subTest(field=field), patch.dict("os.environ", {MODEL_URL: "http://localhost/v1", field: url_or_value}):
-                self.assertEqual(LocalResearchModel.from_env(), (None, field))
+                self.assertEqual(LocalResearchModel.from_settings(config=self.env), (None, field))
 
         with patch.dict("os.environ", {MODEL_URL: "http://localhost/v1"}):
-            self.assertEqual(LocalResearchModel.from_env(api_key="bad\nkey"), (None, "invalid_credentials"))
+            self.assertEqual(LocalResearchModel.from_settings(config=self.env, api_key="bad\nkey"), (None, "invalid_credentials"))
 
         self.env[MODEL_URL] = "http://ollama:11434/v1"
         with self.client() as client:

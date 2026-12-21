@@ -2791,6 +2791,333 @@
         }
       }
     },
+    "/api/v1/research/agent/tools": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Agent Tools",
+        "description": "List the read-only tools available to the analyst executor.",
+        "operationId": "agent_tools_api_v1_research_agent_tools_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentToolDefinition"
+                  },
+                  "type": "array",
+                  "title": "Response Agent Tools Api V1 Research Agent Tools Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/agent/tasks": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Run Agent Task",
+        "operationId": "run_agent_task_api_v1_research_agent_tasks_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTaskRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTaskResult"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Agent model unavailable (agent_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Monitor Agent Tasks",
+        "operationId": "monitor_agent_tasks_api_v1_research_agent_tasks_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 40,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTaskMonitor"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/agent/tasks/{task_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Agent Task",
+        "operationId": "agent_task_api_v1_research_agent_tasks__task_id__get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTaskResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/agent/tasks/{task_id}/cancel": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Cancel Agent Task",
+        "operationId": "cancel_agent_task_api_v1_research_agent_tasks__task_id__cancel_post",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTaskResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/agent/tasks/{task_id}/retry": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Retry Agent Task",
+        "operationId": "retry_agent_task_api_v1_research_agent_tasks__task_id__retry_post",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTaskResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator token required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Task cannot be retried in its current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/agent/tasks/{task_id}/events": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Agent Task Events",
+        "operationId": "agent_task_events_api_v1_research_agent_tasks__task_id__events_get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Unknown agent task (agent_task_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/workspace/{answer_id}": {
       "get": {
         "tags": [
@@ -3710,6 +4037,230 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/autopilot": {
+      "get": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Autopilot",
+        "operationId": "autopilot_api_v1_research_autopilot_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopilotDashboard"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/autopilot/preferences": {
+      "get": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Autopilot Preferences",
+        "operationId": "autopilot_preferences_api_v1_research_autopilot_preferences_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopilotPreferences"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Save Autopilot Preferences",
+        "operationId": "save_autopilot_preferences_api_v1_research_autopilot_preferences_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutopilotPreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopilotPreferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/autopilot/push/config": {
+      "get": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Push Config",
+        "operationId": "push_config_api_v1_research_autopilot_push_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/autopilot/push/subscription": {
+      "put": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Save Push Subscription",
+        "operationId": "save_push_subscription_api_v1_research_autopilot_push_subscription_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushConfig"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Remove Push Subscription",
+        "operationId": "remove_push_subscription_api_v1_research_autopilot_push_subscription_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushConfig"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/autopilot/push/test": {
+      "post": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Test Push",
+        "operationId": "test_push_api_v1_research_autopilot_push_test_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSendResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/autopilot/push/cleanup": {
+      "post": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Cleanup Push",
+        "operationId": "cleanup_push_api_v1_research_autopilot_push_cleanup_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushCleanupResult"
                 }
               }
             }
@@ -6225,6 +6776,98 @@
         ],
         "title": "AgentEvidence"
       },
+      "AgentQueueMetrics": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Queued"
+          },
+          "running": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Running"
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Completed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          },
+          "needsReview": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Needsreview"
+          },
+          "cancelled": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cancelled"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          },
+          "activeWorkers": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Activeworkers"
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Concurrency"
+          },
+          "oldestQueuedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldestqueuedat"
+          },
+          "nextRetryAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextretryat"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updatedat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queued",
+          "running",
+          "completed",
+          "failed",
+          "needsReview",
+          "cancelled",
+          "total",
+          "activeWorkers",
+          "concurrency",
+          "updatedAt"
+        ],
+        "title": "AgentQueueMetrics"
+      },
       "AgentState": {
         "properties": {
           "settings": {
@@ -6448,6 +7091,325 @@
           "refs"
         ],
         "title": "AgentStep"
+      },
+      "AgentTaskMonitor": {
+        "properties": {
+          "metrics": {
+            "$ref": "#/components/schemas/AgentQueueMetrics"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/AgentTaskResult"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Tasks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metrics"
+        ],
+        "title": "AgentTaskMonitor"
+      },
+      "AgentTaskRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "maxRounds": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Maxrounds",
+            "default": 4
+          },
+          "maxToolCalls": {
+            "type": "integer",
+            "maximum": 24.0,
+            "minimum": 1.0,
+            "title": "Maxtoolcalls",
+            "default": 12
+          },
+          "priority": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Priority",
+            "default": 50
+          },
+          "maxRetries": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 0.0,
+            "title": "Maxretries",
+            "default": 2
+          },
+          "scopes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "public",
+                "portfolio"
+              ]
+            },
+            "type": "array",
+            "maxItems": 2,
+            "title": "Scopes"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "cross_asset"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "AgentTaskRequest"
+      },
+      "AgentTaskResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "needs_review",
+              "cancelled"
+            ],
+            "title": "Status"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "cross_asset"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template"
+          },
+          "priority": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Priority",
+            "default": 50
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Attempts",
+            "default": 0
+          },
+          "nextRetryAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextretryat"
+          },
+          "rounds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Rounds"
+          },
+          "toolCalls": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Toolcalls"
+          },
+          "reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/AgentTaskStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "createdAt",
+          "question",
+          "status",
+          "rounds",
+          "toolCalls"
+        ],
+        "title": "AgentTaskResult"
+      },
+      "AgentTaskStep": {
+        "properties": {
+          "round": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Round"
+          },
+          "tool": {
+            "type": "string",
+            "title": "Tool"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Arguments"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "output": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidenceids"
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Durationms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "round",
+          "tool",
+          "arguments",
+          "status",
+          "durationMs"
+        ],
+        "title": "AgentTaskStep"
+      },
+      "AgentToolDefinition": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "inputSchema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Inputschema"
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "Readonly",
+            "default": true
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "inputSchema"
+        ],
+        "title": "AgentToolDefinition"
       },
       "AgentTrace": {
         "properties": {
@@ -7621,6 +8583,775 @@
           "nextCheck"
         ],
         "title": "AssessmentSummary"
+      },
+      "AutopilotAction": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "consider_buy",
+              "consider_reduce",
+              "hold",
+              "watch",
+              "review"
+            ],
+            "title": "Action"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Confidence"
+          },
+          "horizon": {
+            "type": "string",
+            "enum": [
+              "1m",
+              "1y"
+            ],
+            "title": "Horizon"
+          },
+          "score": {
+            "type": "number",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Score"
+          },
+          "headline": {
+            "type": "string",
+            "title": "Headline"
+          },
+          "rationale": {
+            "type": "string",
+            "title": "Rationale"
+          },
+          "invalidation": {
+            "type": "string",
+            "title": "Invalidation"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Evidenceids"
+          },
+          "asOf": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asof"
+          },
+          "dataStatus": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale",
+              "demo",
+              "missing"
+            ],
+            "title": "Datastatus"
+          },
+          "positionWeightPct": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Positionweightpct"
+          },
+          "positionCapPct": {
+            "type": "number",
+            "maximum": 100.0,
+            "minimum": 5.0,
+            "title": "Positioncappct"
+          },
+          "return1mPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return1Mpct"
+          },
+          "return1yPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return1Ypct"
+          },
+          "trend": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down",
+              "mixed",
+              "unknown"
+            ],
+            "title": "Trend",
+            "default": "unknown"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "instrumentId",
+          "symbol",
+          "name",
+          "action",
+          "confidence",
+          "horizon",
+          "score",
+          "headline",
+          "rationale",
+          "invalidation",
+          "asOf",
+          "dataStatus",
+          "positionCapPct"
+        ],
+        "title": "AutopilotAction"
+      },
+      "AutopilotCheckpoint": {
+        "properties": {
+          "horizon": {
+            "type": "string",
+            "enum": [
+              "1m",
+              "1y"
+            ],
+            "title": "Horizon"
+          },
+          "dueAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Dueat"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "checklist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Checklist"
+          }
+        },
+        "type": "object",
+        "required": [
+          "horizon",
+          "dueAt",
+          "title",
+          "checklist"
+        ],
+        "title": "AutopilotCheckpoint"
+      },
+      "AutopilotDashboard": {
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generatedat"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "dataMode": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "live"
+            ],
+            "title": "Datamode"
+          },
+          "reportId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportid"
+          },
+          "reportPeriod": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportperiod"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "rules",
+              "local_model"
+            ],
+            "title": "Method"
+          },
+          "freshness": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "mixed",
+              "stale",
+              "missing"
+            ],
+            "title": "Freshness"
+          },
+          "preferences": {
+            "$ref": "#/components/schemas/AutopilotPreferences"
+          },
+          "portfolio": {
+            "$ref": "#/components/schemas/AutopilotPortfolio"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/AutopilotAction"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "title": "Actions"
+          },
+          "notifications": {
+            "items": {
+              "$ref": "#/components/schemas/AutopilotNotification"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "title": "Notifications"
+          },
+          "theses": {
+            "items": {
+              "$ref": "#/components/schemas/AutopilotThesis"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Theses"
+          },
+          "checkpoints": {
+            "items": {
+              "$ref": "#/components/schemas/AutopilotCheckpoint"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Checkpoints"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Limitations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "generatedAt",
+          "asOf",
+          "dataMode",
+          "reportId",
+          "reportPeriod",
+          "method",
+          "freshness",
+          "preferences",
+          "portfolio",
+          "actions",
+          "notifications",
+          "theses",
+          "checkpoints"
+        ],
+        "title": "AutopilotDashboard"
+      },
+      "AutopilotFxRate": {
+        "properties": {
+          "quote": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Quote"
+          },
+          "rate": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Rate"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "frankfurter",
+              "alpha_vantage",
+              "demo"
+            ],
+            "title": "Source"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "quote",
+          "rate",
+          "day",
+          "source",
+          "status"
+        ],
+        "title": "AutopilotFxRate"
+      },
+      "AutopilotNotification": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "priority",
+              "attention",
+              "info"
+            ],
+            "title": "Level"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "price",
+              "thesis",
+              "calendar",
+              "data"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "instrumentIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Instrumentids"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "dueAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dueat"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Evidenceids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "level",
+          "kind",
+          "title",
+          "detail",
+          "action",
+          "dueAt"
+        ],
+        "title": "AutopilotNotification"
+      },
+      "AutopilotPortfolio": {
+        "properties": {
+          "baseCurrency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Basecurrency"
+          },
+          "marketValue": {
+            "type": "number",
+            "title": "Marketvalue"
+          },
+          "dayPnl": {
+            "type": "number",
+            "title": "Daypnl"
+          },
+          "dayReturnRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dayreturnratio"
+          },
+          "unrealizedPnl": {
+            "type": "number",
+            "title": "Unrealizedpnl"
+          },
+          "unrealizedReturnRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unrealizedreturnratio"
+          },
+          "positionCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Positioncount"
+          },
+          "pricedPositionCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Pricedpositioncount"
+          },
+          "stalePositionCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Stalepositioncount"
+          },
+          "missingPositionCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Missingpositioncount"
+          },
+          "fxMissingPositionCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Fxmissingpositioncount"
+          },
+          "riskMarketValue": {
+            "type": "number",
+            "title": "Riskmarketvalue"
+          },
+          "riskCoverageRatio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Riskcoverageratio"
+          },
+          "riskPositionCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Riskpositioncount"
+          },
+          "fxStatus": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "mixed",
+              "missing",
+              "demo"
+            ],
+            "title": "Fxstatus"
+          },
+          "fxRates": {
+            "items": {
+              "$ref": "#/components/schemas/AutopilotFxRate"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Fxrates"
+          },
+          "fxMissingCurrencies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Fxmissingcurrencies"
+          },
+          "concentration": {
+            "items": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Concentration"
+          },
+          "positionWeights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Positionweights"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Limitations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "baseCurrency",
+          "marketValue",
+          "dayPnl",
+          "dayReturnRatio",
+          "unrealizedPnl",
+          "unrealizedReturnRatio",
+          "positionCount",
+          "pricedPositionCount",
+          "stalePositionCount",
+          "missingPositionCount",
+          "fxMissingPositionCount",
+          "riskMarketValue",
+          "riskCoverageRatio",
+          "riskPositionCount",
+          "fxStatus"
+        ],
+        "title": "AutopilotPortfolio"
+      },
+      "AutopilotPreferences": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "riskProfile": {
+            "type": "string",
+            "enum": [
+              "defensive",
+              "balanced",
+              "growth"
+            ],
+            "title": "Riskprofile"
+          },
+          "baseCurrency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "CNY",
+              "HKD",
+              "EUR",
+              "JPY",
+              "GBP"
+            ],
+            "title": "Basecurrency",
+            "default": "USD"
+          },
+          "maxPositionWeightPct": {
+            "type": "number",
+            "maximum": 100.0,
+            "minimum": 5.0,
+            "title": "Maxpositionweightpct"
+          },
+          "buyThresholdPct": {
+            "type": "number",
+            "maximum": 20.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Buythresholdpct"
+          },
+          "reduceThresholdPct": {
+            "type": "number",
+            "maximum": 20.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Reducethresholdpct"
+          },
+          "notifyBrowser": {
+            "type": "boolean",
+            "title": "Notifybrowser",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "riskProfile",
+          "maxPositionWeightPct",
+          "buyThresholdPct",
+          "reduceThresholdPct"
+        ],
+        "title": "AutopilotPreferences"
+      },
+      "AutopilotThesis": {
+        "properties": {
+          "thesisId": {
+            "type": "string",
+            "title": "Thesisid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "watch",
+              "supported",
+              "challenged",
+              "invalidated"
+            ],
+            "title": "Status"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "maintain",
+              "increase_review",
+              "reduce_risk",
+              "rebuild"
+            ],
+            "title": "Action"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "nextCheck": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcheck"
+          },
+          "instrumentIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Instrumentids"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Evidenceids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "thesisId",
+          "title",
+          "status",
+          "action",
+          "summary",
+          "nextCheck"
+        ],
+        "title": "AutopilotThesis"
       },
       "BacktestResult": {
         "properties": {
@@ -13237,6 +14968,10 @@
             ],
             "title": "Scanversion"
           },
+          "localImpactAvailable": {
+            "type": "boolean",
+            "title": "Localimpactavailable"
+          },
           "releases": {
             "items": {
               "$ref": "#/components/schemas/ReleaseCheck"
@@ -13518,6 +15253,7 @@
         },
         "type": "object",
         "required": [
+          "localImpactAvailable",
           "now",
           "demo",
           "enabled",
@@ -18062,7 +19798,7 @@
               ]
             },
             "type": "object",
-            "maxProperties": 20,
+            "maxProperties": 27,
             "minProperties": 1,
             "title": "Changes",
             "description": "Only submit changed fields. Null restores the default. Omit unchanged secrets."
@@ -25068,6 +26804,175 @@
         ],
         "title": "Pulse"
       },
+      "PushCleanupResult": {
+        "properties": {
+          "removed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Removed"
+          },
+          "subscriptionCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Subscriptioncount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "removed",
+          "subscriptionCount"
+        ],
+        "title": "PushCleanupResult"
+      },
+      "PushConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "publicKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publickey"
+          },
+          "subscribed": {
+            "type": "boolean",
+            "title": "Subscribed"
+          },
+          "subscriptionCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Subscriptioncount"
+          },
+          "failedCount": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failedcount"
+          },
+          "lastSentAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastsentat"
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterror"
+          },
+          "updatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updatedat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "publicKey",
+          "subscribed",
+          "subscriptionCount",
+          "failedCount"
+        ],
+        "title": "PushConfig"
+      },
+      "PushSendResult": {
+        "properties": {
+          "sent": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Sent"
+          },
+          "removed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Removed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sent",
+          "removed"
+        ],
+        "title": "PushSendResult"
+      },
+      "PushSubscription": {
+        "properties": {
+          "endpoint": {
+            "type": "string",
+            "minLength": 1,
+            "format": "uri",
+            "title": "Endpoint"
+          },
+          "expirationTime": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expirationtime"
+          },
+          "keys": {
+            "$ref": "#/components/schemas/PushSubscriptionKeys"
+          }
+        },
+        "type": "object",
+        "required": [
+          "endpoint",
+          "keys"
+        ],
+        "title": "PushSubscription"
+      },
+      "PushSubscriptionKeys": {
+        "properties": {
+          "p256dh": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "P256Dh"
+          },
+          "auth": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 8,
+            "title": "Auth"
+          }
+        },
+        "type": "object",
+        "required": [
+          "p256dh",
+          "auth"
+        ],
+        "title": "PushSubscriptionKeys"
+      },
       "QualityDetail": {
         "properties": {
           "reportId": {
@@ -26826,10 +28731,6 @@
       },
       "RequestPlan": {
         "properties": {
-          "gridReserved": {
-            "type": "integer",
-            "title": "Gridreserved"
-          },
           "flexibleLeft": {
             "type": "integer",
             "title": "Flexibleleft"
@@ -26864,7 +28765,6 @@
         },
         "type": "object",
         "required": [
-          "gridReserved",
           "flexibleLeft",
           "released",
           "nextRelease"
@@ -32593,6 +34493,13 @@
           "type": {
             "type": "string",
             "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
           }
         },
         "type": "object",

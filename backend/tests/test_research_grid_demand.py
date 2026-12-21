@@ -1,4 +1,5 @@
 from datetime import timedelta
+from dataclasses import replace
 import os
 from unittest.mock import patch
 from unittest import TestCase
@@ -27,7 +28,7 @@ class ActualDemandTest(TestCase):
         from backend.research_radar_store import policy, update_policy
         from backend.tests.test_research_claude import CONFIG, result
 
-        self.enterContext(patch.dict(os.environ, {"RICHMAN_AGENT_ENABLED": "1"}, clear=True))
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
         with self.store.connect() as db:
             settings = policy(db)
             retain_hours(db, END, grid=self.rows)
@@ -107,7 +108,8 @@ class ActualDemandTest(TestCase):
             return answer
 
         invoke = self.enterContext(patch("backend.research_agent.run_session", side_effect=respond))
-        self.assertEqual(tick(self.store, lambda: END, config=CONFIG), "ready")
+        config = replace(CONFIG, agent_enabled=True)
+        self.assertEqual(tick(self.store, lambda: END, config=config), "ready")
         with self.store.connect() as db:
             task, = missions(db, END)
             self.assertIn("sensitivity", task.tools)
@@ -118,7 +120,7 @@ class ActualDemandTest(TestCase):
             self.assertEqual(sum(slot.demand is not None for slot in task.gridSlots), 6)
             self.assertTrue(all(slot.dominion is None for slot in task.gridSlots))
             self.assertIsNone(task.sourceRequest.receivedAt)
-        return invoke, CONFIG, tick, missions
+        return invoke, config, tick, missions
 
     def test_eia_announcement_only_uses_one_flexible_slot_for_a_published_study(self):
         import httpx
@@ -131,7 +133,7 @@ class ActualDemandTest(TestCase):
                         url="https://www.eia.gov/todayinenergy/detail.php?id=68644",
                         at=END - HOUR * 8, updatedOnly=False)
         now = END + HOUR
-        plan = RequestPlan(gridReserved=2, flexibleLeft=2, released=0, nextRelease=None)
+        plan = RequestPlan(flexibleLeft=2, released=0, nextRelease=None)
         with self.store.connect() as db:
             _store(db, "eia", END, "ok", HOUR * 24, Digest(headlines=[item]))
             self.assertIsNone(request(db, now, plan))
@@ -199,7 +201,7 @@ class ActualDemandTest(TestCase):
 
         invoke, config, tick, missions = self._start_study(request_cash=True)
         with self.store.connect() as db:
-            self.assertTrue({"micron_ir", "grid", "dom"} <= watched_sources(db, END))
+            self.assertTrue({"micron_ir", "grid", "dom"} <= watched_sources(db, END, config))
             first, = missions(db, END)
             self.assertEqual([r.topic for r in first.alsoWaiting], ["MU.cash"])
             self.assertEqual(db.execute("SELECT count(*) FROM radar_debit WHERE kind='data'").fetchone()[0], 0)
@@ -217,7 +219,7 @@ class ActualDemandTest(TestCase):
             self.assertEqual(first.sourceRequest.topic, "pjmWindow")
             self.assertEqual(current.sourceRequest.topic, "MU.cash")
             self.assertEqual(current.alsoWaiting, [])
-            self.assertIn("micron_ir", watched_sources(db, at))
+            self.assertIn("micron_ir", watched_sources(db, at, config))
         self.assertEqual(tick(self.store, lambda: at + HOUR, config=config), "ready")
         self.assertIsNone(tick(self.store, lambda: at + 2 * HOUR, config=config))
         with self.store.connect() as db:
@@ -226,7 +228,7 @@ class ActualDemandTest(TestCase):
             self.assertEqual(prior.previousId, original.reportId)
             self.assertEqual(last.tools, ["previous", "evidence"])
             self.assertIsNone(last.sourceRequest)
-            self.assertNotIn("micron_ir", watched_sources(db, at + 2 * HOUR))
+            self.assertNotIn("micron_ir", watched_sources(db, at + 2 * HOUR, config))
         self.assertEqual(invoke.call_count, 3)
 
     def test_failed_region_waits_for_independent_evidence_at_same_observation(self):

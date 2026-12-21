@@ -84,7 +84,7 @@ class Activity(BaseModel):
     eligibleAt: UtcDatetime | None
 
 
-def forecast(db, now, remaining, feeds, policy, running):
+def forecast(db, now, remaining, feeds, policy, running, *, config=None):
     if policy.paused:
         return "paused", None, None
     if running:
@@ -99,7 +99,7 @@ def forecast(db, now, remaining, feeds, policy, running):
     at = now
     times = {s.dueAt for s in feeds if s.dueAt and now < s.dueAt < tomorrow}
     while at < tomorrow:
-        if key := candidate(db, at, remaining, feeds):
+        if key := candidate(db, at, remaining, feeds, config=config):
             return ("ready" if at == now else "waiting"), NAMES[key], at
         slot = request_plan(db, at, remaining, feeds).nextRelease
         if slot and at < slot < tomorrow:
@@ -108,7 +108,7 @@ def forecast(db, now, remaining, feeds, policy, running):
     return "tomorrow", None, tomorrow
 
 
-def activity(db, now, remaining, feeds, policy, running):
+def activity(db, now, remaining, feeds, policy, running, *, config=None):
     after = (now - timedelta(days=1)).isoformat()
     hour = (now - timedelta(hours=1)).isoformat()
     count, first, recent, issues = db.execute("""
@@ -124,6 +124,6 @@ def activity(db, now, remaining, feeds, policy, running):
     """, (after, now.isoformat()))
     summaries = [ScanRow(completed=t, source=NAMES.get(key), outcome=outcome, model=model, issue=issue)
                  for t, key, outcome, model, issue in rows]
-    reason, source, at = forecast(db, now, remaining, feeds, policy, running)
+    reason, source, at = forecast(db, now, remaining, feeds, policy, running, config=config)
     return Activity(scans=count, since=first, lastHour=recent, issues=issues, recent=summaries,
                     nextReason=reason, nextSource=source, eligibleAt=at)

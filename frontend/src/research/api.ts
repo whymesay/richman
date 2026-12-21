@@ -5,7 +5,8 @@ import { loadInstruments } from '../stocks/api';
 import type {
   AnswerPage, ArchivedChart, Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, EarningsCalendar, EarningsSurpriseStudy,
   Evidence, FeedOrderEdit, FinancialEvent, FxCurrency, FxReference, Lab, MacroData, MarketSession, Monitor, Period, Portfolio, Position, PositionImportPreview, PredictionRecord, Report, ReportClaimRef, ReportSummary,
-  IntegrationEdit, Integrations, ResearchStatus, RiskReview, Run, Screener, Settings, Thesis, WorkspaceResult,
+  AgentTaskMonitor, AgentTaskResult, IntegrationEdit, Integrations, ResearchStatus, RiskReview, Run, Screener, Settings, Thesis, WorkspaceResult,
+  AutopilotDashboard, AutopilotPreferences, AutopilotPushCleanupResult, AutopilotPushConfig, AutopilotPushSendResult,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
@@ -59,13 +60,32 @@ export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
   return { settings, instruments, integrations };
 }
 export const workspacePath = '/workspace';
+export const agentTaskPath = (id: string) => `/agent/tasks/${encodeURIComponent(id)}`;
+export const agentTaskEventsPath = (id: string) => `${researchApi}${agentTaskPath(id)}/events`;
+export const cancelAgentTask = (id: string) => writeResearch<AgentTaskResult>(`${agentTaskPath(id)}/cancel`);
+export async function retryAgentTask(id: string, adminToken = ''): Promise<AgentTaskResult> {
+  const response = await fetch(`${researchApi}${agentTaskPath(id)}/retry`, {
+    method: 'POST', headers: { Accept: 'application/json', ...(adminToken ? { 'X-Richman-Admin': adminToken } : {}) },
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'agent_retry_failed');
+  }
+  return response.json();
+}
+export const loadAgentMonitor = (signal?: AbortSignal) => readResearch<AgentTaskMonitor>('/agent/tasks?limit=40', { signal, cache: 'no-store' });
 export async function loadWorkspace({ params, request }: LoaderFunctionArgs) {
+  const agentTaskId = new URL(request.url).searchParams.get('agentTask');
+  if (agentTaskId) {
+    const agentTask = await readResearch<AgentTaskResult>(agentTaskPath(agentTaskId), request);
+    return { result: null, agentTask, recent: [] };
+  }
   if (params.answerId) {
     const result = await readResearch<WorkspaceResult>(`${workspacePath}/${encodeURIComponent(params.answerId)}`, request);
-    return { result, recent: [] };
+    return { result, agentTask: null, recent: [] };
   }
   const recent = await readResearch<AnswerPage>(`${workspacePath}?limit=4`, request);
-  return { result: null, recent: recent.items };
+  return { result: null, agentTask: null, recent: recent.items };
 }
 
 export async function loadAnswers({ request }: LoaderFunctionArgs) {
@@ -85,9 +105,24 @@ export const saveFavorite = (id: string, favorite: boolean) =>
   writeResearch(`${workspacePath}/${encodeURIComponent(id)}/favorite`, { favorite }, 'PUT');
 
 export async function submitWorkspace({ request }: ActionFunctionArgs) {
-  const question = (await request.formData()).get('question');
+  const form = await request.formData();
+  const question = form.get('question');
+  if (form.get('mode') === 'agent') {
+    try {
+      const priorityValue = Number(form.get('priority'));
+      const task = await writeResearch<AgentTaskResult>('/agent/tasks', {
+        question, maxRounds: 4, maxToolCalls: 12,
+        ...(Number.isInteger(priorityValue) && priorityValue >= 0 && priorityValue <= 100 ? { priority: priorityValue } : {}),
+        ...(form.get('template') === 'cross_asset' ? { template: 'cross_asset' } : {}),
+      }, 'POST', request.signal);
+      return redirect(`${workspacePath}?agentTask=${encodeURIComponent(task.id)}`);
+    } catch (error) {
+      return { problem: error instanceof Error && error.message === 'agent_unavailable'
+        ? '自主分析需要先配置本地研究模型。' : '自主分析任务执行失败，请重试。' };
+    }
+  }
   try {
-    const answer = await writeResearch<WorkspaceResult>(workspacePath, { question });
+    const answer = await writeResearch<WorkspaceResult>(workspacePath, { question }, 'POST', request.signal);
     return redirect(`${workspacePath}/${encodeURIComponent(answer.id)}`);
   } catch (error) {
     return { problem: error instanceof Error && error.message === 'invalid_workspace_date_range'
@@ -230,6 +265,21 @@ export async function loadOverview(args: LoaderFunctionArgs) {
   return { report, settings, runningPeriod: status?.runningPeriod ?? null };
 }
 
+export const loadAutopilot = ({ request }: LoaderFunctionArgs) =>
+  readResearch<AutopilotDashboard>('/autopilot', { signal: request.signal, cache: 'no-store' });
+export const saveAutopilotPreferences = (preferences: AutopilotPreferences, signal?: AbortSignal) =>
+  writeResearch<AutopilotPreferences>('/autopilot/preferences', preferences, 'PUT', signal);
+export const loadAutopilotPushConfig = (signal?: AbortSignal) =>
+  readResearch<AutopilotPushConfig>('/autopilot/push/config', { signal, cache: 'no-store' });
+export const saveAutopilotPushSubscription = (subscription: PushSubscriptionJSON, signal?: AbortSignal) =>
+  writeResearch<AutopilotPushConfig>('/autopilot/push/subscription', subscription, 'PUT', signal);
+export const removeAutopilotPushSubscription = (subscription: PushSubscriptionJSON, signal?: AbortSignal) =>
+  writeResearch<AutopilotPushConfig>('/autopilot/push/subscription', subscription, 'DELETE', signal);
+export const sendAutopilotPushTest = (signal?: AbortSignal) =>
+  writeResearch<AutopilotPushSendResult>('/autopilot/push/test', undefined, 'POST', signal);
+export const cleanupAutopilotPushSubscriptions = (signal?: AbortSignal) =>
+  writeResearch<AutopilotPushCleanupResult>('/autopilot/push/cleanup', undefined, 'POST', signal);
+
 export const loadEvents = (args: LoaderFunctionArgs) => loadArchive<FinancialEvent>('/events', args);
 
 export async function loadTheses(args: LoaderFunctionArgs) {
@@ -260,11 +310,11 @@ export async function loadMonitors(args: LoaderFunctionArgs) {
   const { request } = args;
   const query = new URL(request.url).searchParams;
   const conditionId = query.get('conditionId');
-  const [tasks, instruments, theses, settings, source, market] = await Promise.all([
+  const [tasks, instruments, theses, settings, source, market, agentMonitor] = await Promise.all([
     readTasks(request), loadInstruments(args), readResearch<Thesis[]>('/theses', request), loadSettings(args), loadClaimDraft(request),
-    conditionId && !query.has('reportId') ? readMarketDetail(conditionId, request.signal) : null,
+    conditionId && !query.has('reportId') ? readMarketDetail(conditionId, request.signal) : null, loadAgentMonitor(request.signal),
   ]);
-  return { tasks, instruments, theses, settings, source, market };
+  return { tasks, instruments, theses, settings, source, market, agentMonitor };
 }
 
 export const runCpiStudy = (request: CpiStudyRequest) => writeResearch<CpiStudy>('/lab/cpi-study', request);

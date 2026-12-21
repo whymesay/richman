@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { positionChange, positionIntervals } = await server.ssrLoadModule('/src/research/claude/positionChange.ts');
+const { positionChange, positionIntervals } = await loadModule('/src/research/claude/positionChange.ts');
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-10, a + ' vs ' + b);
 const point = (openInterest, managers, leveraged) => ({ openInterest, managers, leveraged });
 

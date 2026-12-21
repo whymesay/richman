@@ -46,7 +46,7 @@ class CpiSyncTest(TestCase):
         self.store = ResearchStore(self.path)
         self.addCleanup(self.store.close)
         self.now = NOW
-        self.source = ResearchSources.from_env(fred_key="original")
+        self.source = ResearchSources.from_settings(config={}, fred_key="original")
         self.sync = self.service()
         self.discover = self.enterContext(patch("backend.research_macro_sync.discover",
                                                return_value=Discovery([], [NOVEMBER, CURRENT], [])))
@@ -78,7 +78,7 @@ class CpiSyncTest(TestCase):
         self.sync = self.service(second_store)
         self.assertEqual(self.run_sync(), "throttled")
         self.assertEqual(self.discover.call_count, 1)
-        self.source = ResearchSources.from_env(fred_key="replaced")
+        self.source = ResearchSources.from_settings(config={}, fred_key="replaced")
         self.now += timedelta(days=1)
         self.assertEqual(self.sync.statuses()[0].status, "stale")
         self.assertEqual(self.run_sync(), "synced")

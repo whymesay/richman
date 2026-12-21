@@ -7,7 +7,6 @@ from pydantic import BaseModel, Field, FiniteFloat
 from .models import UtcDatetime
 from .research_grid import GRID_SOURCE, HOUR, TIMEZONE
 from .research_grid_demand import DemandWindow, _MEASURES, _window
-from .research_grid_replay import read_hours
 from .research_load_shape import LoadShape, split
 
 

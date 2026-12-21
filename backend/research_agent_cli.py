@@ -74,6 +74,18 @@ def _native_fetch(folder):
 
 
 def run_session(config, prompt, instructions, schema, exchange, *, native=False, precedents=False):
+    if config.enabled and config.acp_executable:
+        from .research_agent_acp import run_session as run_acp_session
+        return run_acp_session(
+            config.acp_executable,
+            config.acp_args,
+            prompt,
+            instructions,
+            schema,
+            exchange,
+            precedents=precedents,
+            timeout=TIMEOUT,
+        )
     if not SUPPORTED or config.profile != "local_gateway" or not config.configured or not config.executable:
         raise ClaudeError("claude_disabled")
     try:

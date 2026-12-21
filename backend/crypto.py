@@ -32,8 +32,7 @@ CRYPTO_INSTRUMENTS = tuple(
     for quote in ("USD", "USDT") for base, name in (("BTC", "Bitcoin"), ("ETH", "Ether"))
 )
 INSTRUMENTS_BY_ID = {instrument.id: instrument for instrument in CRYPTO_INSTRUMENTS}
-SOURCE_ORDER = {"USD": ("massive", "coinbase"), "USDT": ("okx", "binance")}
-VENDORS_BY_QUOTE = {"USD": ("yfinance", "alpha_vantage", *SOURCE_ORDER["USD"]), "USDT": SOURCE_ORDER["USDT"]}
+VENDORS_BY_QUOTE = {"USD": ("yfinance", "alpha_vantage", "massive", "coinbase"), "USDT": ("okx", "binance")}
 CRYPTO_VENDORS = (*VENDORS_BY_QUOTE["USD"], *VENDORS_BY_QUOTE["USDT"])
 
 Candle = Sequence[int | float | None]
@@ -161,7 +160,7 @@ class CryptoMarketProvider:
     ):
         enabled = {source.name: source for source in sources}
         self._sources = {
-            quote: tuple(enabled[name] for name in (order or SOURCE_ORDER[quote]) if name in supported and name in enabled)
+            quote: tuple(enabled[name] for name in (order or supported) if name in supported and name in enabled)
             for quote, supported in VENDORS_BY_QUOTE.items()
         }
         self._demo = {
@@ -176,14 +175,13 @@ class CryptoMarketProvider:
     @classmethod
     def from_env(cls, *, massive_key: str = "", alpha_key: str = "", order: tuple[str, ...] = ()) -> Self:
         order = order or vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
-        enabled = order or vendor_order("RICHMAN_CRYPTO_SOURCES", (*SOURCE_ORDER["USD"], *SOURCE_ORDER["USDT"]))
-        sources = [_exchange_source(name) for name in enabled if name in ("coinbase", "binance", "okx")]
-        if "yfinance" in enabled:
+        sources = [_exchange_source(name) for name in order if name in ("coinbase", "binance", "okx")]
+        if "yfinance" in order:
             sources.append(CryptoSource("yfinance", VENUES["yfinance"], partial(_vendor_candles, yahoo_prices)))
-        if "alpha_vantage" in enabled and (key := alpha_key.strip()):
+        if "alpha_vantage" in order and (key := alpha_key.strip()):
             sources.append(CryptoSource("alpha_vantage", VENUES["alpha_vantage"],
                                         partial(_vendor_candles, AlphaVantage(key).crypto_prices)))
-        if "massive" in enabled and (key := massive_key.strip()):
+        if "massive" in order and (key := massive_key.strip()):
             sources.append(CryptoSource("massive", "Massive aggregate", partial(_massive_candles, massive_client(key))))
         return cls(sources, order=order)
 

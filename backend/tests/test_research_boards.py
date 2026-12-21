@@ -24,7 +24,7 @@ UNKNOWN = "XNAS:UNKNOWN"
 class ResearchBoardTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
             "RICHMAN_RESEARCH_INSTRUMENTS": f"{MU},{BTC},{UNKNOWN}",
         }, clear=True))
         self.database = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"

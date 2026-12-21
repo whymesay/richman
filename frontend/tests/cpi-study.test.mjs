@@ -1,20 +1,13 @@
 // Run with node --test frontend/tests/cpi-study.test.mjs. No browser or upstream service required.
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { createServer } from 'vite';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { CpiStudyResult } = await server.ssrLoadModule('/src/research/CpiStudyResult.tsx');
-const { cpiRequest } = await server.ssrLoadModule('/src/research/CpiStudyFields.tsx');
+const { CpiStudyResult } = await loadModule('/src/research/CpiStudyResult.tsx');
+const { cpiRequest } = await loadModule('/src/research/CpiStudyFields.tsx');
 
 function summary(horizon, nReady, wins, nPending, nMissingQuote) {
   return {
@@ -111,7 +104,7 @@ test('a typed UTC cutoff is never interpreted as local browser time', () => {
 
 test('source management reports persisted gaps and navigates directly to CPI replay', async () => {
   const { createStaticHandler, createStaticRouter, StaticRouterProvider } = await import('react-router');
-  const { SourcesPage } = await server.ssrLoadModule('/src/research/ResearchPages.tsx');
+  const { SourcesPage } = await loadModule('/src/research/ResearchPages.tsx');
   const settings = {
     configured: [], credentials: [], statuses: [], instruments: [], automatic: true, cpiProviders: ['scotiabank', 'smbc'],
     cpiStudySources: [{

@@ -114,7 +114,7 @@ function Compute({ data }: { data: Dashboard }) {
   const divergence = selectEvent(data.events, 'chipDivergence');
   const supply = selectEvent(data.events, 'nuclearSupply');
   const singles = ['MSFT', 'NVDA', 'MU'].flatMap(name => selectEvent(data.events, name) ?? []);
-  const impact = useLocalImpact(data.events, data.demo);
+  const impact = useLocalImpact(data.events, data.localImpactAvailable);
   return <>{event?.cycle && <Reading event={event} />}
     <article className="theme-panel">
       {event?.cycle ? <><CycleTable rows={event.cycle} />
@@ -189,7 +189,7 @@ function Funding({ data }: { data: Dashboard }) {
   const after = through ? points.filter(p => p.day > through && p.day < data.now.slice(0, 10)) : [];
   const known = points.some(p => p.day === through);
   const result = event?.checks.find(c => c.kind === 'funding');
-  const impact = useLocalImpact(data.events, data.demo);
+  const impact = useLocalImpact(data.events, data.localImpactAvailable);
   return <>
     {event && <Reading event={event} />}
     <article className="theme-panel">

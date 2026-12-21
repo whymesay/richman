@@ -26,7 +26,7 @@ class IntegrationFeedsTest(TestCase):
     def setUp(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(environ, {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
             "RICHMAN_RESEARCH_DB": str(folder / "research.sqlite3"),
             "RICHMAN_POLYMARKET_ALERTS_DB": str(folder / "alerts.sqlite3"),
         }, clear=True))

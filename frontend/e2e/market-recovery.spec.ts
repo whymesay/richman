@@ -46,6 +46,18 @@ test('rechecks a missed settlement after the socket reconnects', async ({ page }
   expect(reads).toBe(4);
 });
 
+test('recovers missing payouts on a settled initial load and stops polling', async ({ page }) => {
+  let reads = 0;
+  await page.clock.install();
+  await page.route(detailUrl, route => route.fulfill({
+    json: ++reads === 1 ? { ...settled, settlementResult: null } : settled,
+  }));
+  await page.goto(detailPath);
+  await expect(page.getByText('100%', { exact: true })).toBeVisible();
+  await page.clock.fastForward(180_000);
+  expect(reads).toBe(2);
+});
+
 test('retains the winner through late payout data and stops after bounded retries', async ({ page }) => {
   let reads = 0;
   const sockets: WebSocketRoute[] = [];

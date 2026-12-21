@@ -75,10 +75,10 @@ class CryptoTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual((response.json()["source"], response.json()["price"]), ("coinbase_rest", 42))
 
-    def test_unconfigured_legacy_massive_source_keeps_demo_available(self):
+    def test_removed_source_variable_cannot_activate_a_provider(self):
         with patch.dict(environ, {"RICHMAN_CRYPTO_SOURCES": "massive"}, clear=True):
             with patch("backend.crypto.massive_client") as massive:
-                snapshot = CryptoMarketProvider.from_env().snapshot(USD)
+                snapshot = CryptoMarketProvider.from_env(massive_key="sample-only").snapshot(USD)
         self.assertEqual(snapshot.market_meta.source, "demo")
         massive.assert_not_called()
 
@@ -233,7 +233,7 @@ class CryptoTest(TestCase):
             return list(week_rows(day + timedelta(days=limit), count=limit, base=base + (day - TODAY).days * 2, step=2))
 
         with (
-            patch.dict(environ, {"RICHMAN_CRYPTO_SOURCES": "okx,coinbase,binance,massive"}, clear=True),
+            patch.dict(environ, {"RICHMAN_CRYPTO_VENDORS": "massive,coinbase,okx,binance"}, clear=True),
             patch("urllib3.PoolManager.request", side_effect=massive_reply) as massive,
             patch.object(ccxt.coinbaseexchange, "fetch_ohlcv", autospec=True, side_effect=exchange_reply),
             patch.object(ccxt.binance, "fetch_ohlcv", autospec=True, side_effect=exchange_reply),

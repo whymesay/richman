@@ -60,7 +60,7 @@ class AgentCLI(TestCase):
         self.server.steps = []
         Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.shutdown)
-        self.config = replace(CONFIG, executable=shutil.which("claude"), model=MODEL, provider_env={
+        self.config = replace(CONFIG, executable=shutil.which("claude"), model=MODEL, agent_enabled=True, provider_env={
             "ANTHROPIC_BASE_URL": "http://127.0.0.1:" + str(self.server.server_port),
             "ANTHROPIC_AUTH_TOKEN": "loopback-only-test", "ANTHROPIC_DEFAULT_HAIKU_MODEL": MODEL,
         })
@@ -177,7 +177,6 @@ class AgentCLI(TestCase):
                                          "DeferredToolPlaceholder", "StructuredOutput"})
 
     def test_cli_checks_partial_grid_and_combines_new_evidence(self):
-        from unittest.mock import patch
         from backend.research_agent_queue import missions
         from backend.research_claude import read_saved
         from backend.research_grid import HOUR, load_signal
@@ -189,7 +188,6 @@ class AgentCLI(TestCase):
         from backend.tests.test_research_grid import series
         from backend.tests.test_research_radar_weather import END, reports, readings
 
-        self.enterContext(patch.dict(os.environ, {"RICHMAN_AGENT_ENABLED": "1", "RICHMAN_AGENT_WEBFETCH": "0"}))
         store = ResearchStore()
         self.addCleanup(store.close)
         config = replace(self.config, daily=None, per_call=None)
@@ -251,7 +249,6 @@ class AgentCLI(TestCase):
         from backend.tests.test_research_claude import FACT, NOW
         from backend.tests.test_research_funding import study_for
 
-        self.enterContext(patch.dict(os.environ, {"RICHMAN_AGENT_ENABLED": "1", "RICHMAN_AGENT_WEBFETCH": "0"}))
         path = Path(self.enterContext(TemporaryDirectory())) / "study.sqlite3"
         config = replace(self.config, daily=None, per_call=None)
         # Two primary changes followed by a new secondary observation while

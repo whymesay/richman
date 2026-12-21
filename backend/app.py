@@ -29,10 +29,11 @@ from .market_live import CryptoQuotes, EquityQuotes
 from .market_vendors import NewsVendors, equity_and_news_from_env
 from .massive_stocks import MassiveUsEquityProvider
 from .models import ApiError, Brief, BriefContent, BriefRequest, Instrument, LatestQuote, Overview
-from .notifications import brief_notifier_from_env, notify_brief
+from .notifications import configured_brief_notifier, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
 from .research import ResearchEngine, public_database_path, research_database_path
 from .research_api import router as research_router
+from .research_autopilot import router as autopilot_router
 from .company_api import router as company_router
 from .research_alerts_api import router as alerts_router
 from .research_claude_api import router as claude_router
@@ -43,6 +44,9 @@ from .research_wealth_api import router as wealth_router
 from .research_boards import router as boards_router
 from .research_quality import router as quality_router
 from .research_store import ResearchStore
+from .research_push import WebPushService
+from .research_agent_acp import ACPResearchModel
+from .research_tasks import ResearchTaskManager
 from .vendor_config import demo_data_enabled
 
 
@@ -83,13 +87,16 @@ def create_app(
     market_services: Callable[[], _InstrumentProviders] | None = None,
     feed_preferences: FeedPreferences | None = None,
     directory: EquityDirectory | None = None,
+    web_push: WebPushService | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
             async with prediction_lifespan(app), app.state.research.schedule(app.state.prediction_markets):
+                await app.state.agent_tasks.start()
                 yield
         finally:
+            await app.state.agent_tasks.close()
             app.state.research.store.close()
             if app.state.research.public_store is not app.state.research.store:
                 app.state.research.public_store.close()
@@ -104,6 +111,7 @@ def create_app(
     credential_store = credentials if credentials is not None else CredentialStore(store.path)
     integrations = integrations or Integrations(credential_store, automatic=research_automatic)
     app.state.credentials = credential_store
+    app.state.web_push = web_push if web_push is not None else WebPushService(store)
     if market_services is None:
         fixed = _InstrumentProviders(provider, crypto_provider, news_vendors)
         resolve_market = lambda: fixed
@@ -262,7 +270,7 @@ def create_app(
         if request.snapshotId != overview.snapshotId:
             raise HTTPException(status_code=409, detail="snapshot_changed")
         evidence_ids = {evidence.id for evidence in overview.evidence}
-        interpreter = interpret if interpret is not None else OpenAIBrief.from_env(
+        interpreter = interpret if interpret is not None else OpenAIBrief.from_settings(
             credential_store.get("openai").key, config=integrations.values,
         ) or demo_brief
         try:
@@ -277,7 +285,7 @@ def create_app(
             if not evidence_ids.issuperset(item.evidenceIds):
                 raise HTTPException(status_code=502, detail="invalid_evidence")
         brief = Brief(snapshotId=overview.snapshotId, **content.model_dump())
-        notifier = brief_notifier if brief_notifier is not None else brief_notifier_from_env(integrations.values)
+        notifier = brief_notifier if brief_notifier is not None else configured_brief_notifier(integrations.values)
         if notifier is not None:
             background_tasks.add_task(notify_brief, notifier, overview.instrument.id)
         return brief
@@ -310,9 +318,19 @@ def create_app(
         public_store=public_research_store,
         automatic=research_automatic, intraday=intraday, overview_from=overview_from,
         minute_closes=minute_closes, credentials=credential_store, feed_preferences=feed_preferences, integrations=integrations,
+        web_push=app.state.web_push,
+    )
+    app.state.acp_agent_model = ACPResearchModel.from_settings(integrations.values)
+    app.state.agent_tasks = ResearchTaskManager(
+        lambda: app.state.research,
+        lambda: getattr(app.state, "prediction_markets", None),
+        app.state.research.store,
+        clock=app.state.research.now,
+        model_getter=lambda: app.state.research.local_model or app.state.acp_agent_model,
     )
     app.include_router(prediction_router)
     app.include_router(research_router)
+    app.include_router(autopilot_router)
     app.include_router(alerts_router)
     app.include_router(wealth_router)
     app.include_router(cashflow_router)
@@ -329,7 +347,9 @@ def create_app_from_env(*, credentials: CredentialStore | None = None) -> FastAP
     path = research_database_path()
     public_path = public_database_path()
     credential_store = credentials if credentials is not None else CredentialStore(path)
-    integrations = Integrations(credential_store)
+    # Background research is opt-in from System Settings. Environment variables
+    # cannot turn the scheduler on or off.
+    integrations = Integrations(credential_store, automatic=False)
     store = ResearchStore(path)
     preferences = FeedPreferences(store)
     catalog = EquityCatalog(store.added_instruments() if not demo_data_enabled() and path.exists() else ())
@@ -364,7 +384,9 @@ def create_app_from_env(*, credentials: CredentialStore | None = None) -> FastAP
         public_research_store=(ResearchStore(public_path)
                                if public_path is not None and public_path.resolve() != path.resolve() else None),
         feed_preferences=preferences,
-        research_automatic=integrations.values.get("RICHMAN_RESEARCH_AUTO", "1") == "1",
+        research_automatic=(not demo_data_enabled()
+                            and integrations.values.get("RICHMAN_RESEARCH_AUTO", "0") == "1"),
+        web_push=WebPushService(store),
     )
 
 

@@ -1,22 +1,15 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { sharedCitations } = await server.ssrLoadModule('/src/research/signals/sharedCitations.ts');
-const { caveats, confirmation } = await server.ssrLoadModule('/src/research/claude/opportunityGap.ts');
+const { sharedCitations } = await loadModule('/src/research/signals/sharedCitations.ts');
+const { caveats, confirmation } = await loadModule('/src/research/claude/opportunityGap.ts');
 
-const { exposure } = await server.ssrLoadModule('/src/research/signals/exposure.ts');
-const { coverage, dailyCapacity, earlyStudy, leadHours } = await server.ssrLoadModule('/src/research/signals/cadence.ts');
-const { stress, statements } = await server.ssrLoadModule('/src/research/signals/cashScenario.ts');
-const { connections, shockScenario } = await server.ssrLoadModule('/src/research/signals/scenario.ts');
-const { modelCash } = await server.ssrLoadModule('/src/research/signals/themeSignals.ts');
+const { exposure } = await loadModule('/src/research/signals/exposure.ts');
+const { coverage, dailyCapacity, earlyStudy, leadHours } = await loadModule('/src/research/signals/cadence.ts');
+const { stress, statements } = await loadModule('/src/research/signals/cashScenario.ts');
+const { connections, shockScenario } = await loadModule('/src/research/signals/scenario.ts');
+const { modelCash } = await loadModule('/src/research/signals/themeSignals.ts');
 
 const sample = {
   checkedAt: '2026-12-18T20:00:00Z', matched: ['MU', 'AAPL', 'MSFT'], unavailable: 3,
@@ -135,7 +128,7 @@ test('cash sensitivity holds the prior-year balance fixed and rejects mismatched
 });
 
 test('review groups flag contrary evidence without double counting one security or mixing currencies', async () => {
-  const { reviewExposure } = await server.ssrLoadModule('/src/research/signals/exposure.ts');
+  const { reviewExposure } = await loadModule('/src/research/signals/exposure.ts');
   const item = (id, symbols, direction, challenging = 0) => ({
     id, lead: { symbols, direction }, assessment: { challenging }, closedAt: null,
     validUntil: '2026-12-23T01:00:00Z',

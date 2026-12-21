@@ -313,7 +313,7 @@ class RiskApiTest(TestCase):
         self.now = NOW
         self.path = Path(self.enterContext(TemporaryDirectory())) / "archive.sqlite3"
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "demo",
             "RICHMAN_RESEARCH_DB": str(self.path),
         }, clear=True))
         self.app = create_app(crypto_provider=CryptoMarketProvider(), research_store=ResearchStore(self.path))

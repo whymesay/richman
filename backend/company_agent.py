@@ -5,7 +5,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import json
 import logging
-from os import getenv
 from uuid import uuid4
 
 from fastapi.concurrency import run_in_threadpool
@@ -71,14 +70,15 @@ class AgentState(BaseModel):
 
 def enabled(engine):
     return (not demo_data_enabled() and not engine.store.read_only and not engine.public_store.read_only
-            and (engine.automatic or getenv("RICHMAN_COMPANY_AGENT") == "1"))
+            and engine.integrations.values.get("RICHMAN_COMPANY_AGENT") == "1")
 
 
-def _settings(db) -> Settings:
+def _settings(db, engine=None) -> Settings:
     row = db.execute("SELECT paused,daily_calls,revision FROM company_agent_settings WHERE id=1").fetchone()
     if row:
         return Settings(paused=bool(row[0]), dailyCalls=row[1], revision=row[2])
-    return Settings(paused=getenv("RICHMAN_COMPANY_AGENT") != "1", dailyCalls=4, revision=0)
+    default_enabled = bool(engine and enabled(engine))
+    return Settings(paused=not default_enabled, dailyCalls=4, revision=0)
 
 
 def targets(engine):
@@ -109,14 +109,14 @@ def _used(db, now):
 def state(engine, instrument: str, now: datetime) -> AgentState:
     demo = demo_data_enabled()
     with engine.store.connect() as db:
-        settings = Settings(paused=True, dailyCalls=0, revision=0) if demo else _settings(db)
+        settings = Settings(paused=True, dailyCalls=0, revision=0) if demo else _settings(db, engine)
         used = 0 if demo else _used(db, now)
         row = db.execute("SELECT checked,due,state,issue,pinned FROM company_job WHERE instrument=?", (instrument,)).fetchone()
         prior = [] if demo else studies(db, instrument)
     with engine.public_store.connect() as db:
         stopped = policy(db).paused
     pinned = bool(row and row[4]) and not demo
-    provider, model = (None, None) if demo else _mode(engine, cli.ClaudeConfig.from_env())
+    provider, model = (None, None) if demo else _mode(engine, cli.ClaudeConfig.from_settings(engine.integrations.values))
     return AgentState(settings=settings, provider=provider, model=model, used=used, enabled=enabled(engine),
                       globalPause=stopped, tracked=instrument in targets(engine) or pinned, pinned=pinned,
                       state=row[2] if row and not demo else "waiting", issue=row[3] if row and not demo else None,
@@ -127,7 +127,7 @@ def state(engine, instrument: str, now: datetime) -> AgentState:
 def configure(engine, change: Settings):
     with engine.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        prior = _settings(db)
+        prior = _settings(db, engine)
         if prior.revision != change.revision:
             raise ValueError("company_changed")
         db.execute("INSERT OR REPLACE INTO company_agent_settings VALUES(1,?,?,?)",
@@ -152,7 +152,7 @@ def _claim(engine, now: datetime):
     selected = targets(engine)
     with engine.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        if _settings(db).paused:
+        if _settings(db, engine).paused:
             return
         selected += [i for i, in db.execute("SELECT instrument FROM company_job WHERE pinned=1")]
         selected = list(dict.fromkeys(i for i in selected if i in engine.instruments and eligible(engine.instruments[i])))
@@ -223,7 +223,7 @@ def _reserve(engine, instrument, lease, now, fingerprint):
             return "paused"
     with engine.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        settings = _settings(db)
+        settings = _settings(db, engine)
         job = db.execute("SELECT pinned FROM company_job WHERE instrument=? AND lease=?",
                          (instrument, lease)).fetchone()
         if settings.paused or not job or not job[0] and instrument not in targets(engine):
@@ -314,7 +314,7 @@ async def tick(engine):
     instrument, lease = work
     try:
         facts, fingerprint, base, scenario, last, errors = await run_in_threadpool(_prepare, engine, instrument, now)
-        config = await run_in_threadpool(cli.ClaudeConfig.from_env)
+        config = await run_in_threadpool(cli.ClaudeConfig.from_settings, engine.integrations.values)
         provider, model = _mode(engine, config)
         issue = ",".join(errors) or None
         same = last and last.fingerprint == fingerprint and last.reviewOn > now.date()

@@ -4,7 +4,7 @@ Richman is a single-user financial research terminal for US equities, crypto, ma
 
 ## Local development
 
-Use Python 3.13 and Node.js 22.12+ from the repository root.
+Use Python 3.13 and Node.js 22.22+ from the repository root.
 
 ```sh
 python3.13 -m venv .venv
@@ -12,7 +12,7 @@ python3.13 -m venv .venv
 npm --prefix frontend ci
 ```
 
-Start `backend.app:app` with the README's demo command, then run `npm --prefix frontend run dev` on port `5173`. Vite dev and preview proxy `/api` to `127.0.0.1:8000` by default. Set `RICHMAN_API_TARGET` to override it. `RICHMAN_STOCKS_API_TARGET` is the legacy fallback. [Demo startup](README.md#本地联调) · [Frontend setup](frontend/README.md)
+Start `backend.app:app` with the README's demo command, then run `npm --prefix frontend run dev` on port `5173`. Vite dev and preview proxy `/api` to `127.0.0.1:8000` by default. Set `RICHMAN_API_TARGET` to override it. [Demo startup](README.md#本地联调) · [Frontend setup](frontend/README.md)
 
 For local previews, share the running service URL so the user can open it directly in Google Chrome. For agent UI checks and debugging, default to the built-in browser in headless mode.
 

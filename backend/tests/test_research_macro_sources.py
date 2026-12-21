@@ -51,7 +51,7 @@ def calendar(*events):
 class CpiSourcesTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "live"}, clear=True))
-        self.sources = ResearchSources.from_env()
+        self.sources = ResearchSources.from_settings(config={})
 
     def transport(self, callback):
         self.enterContext(patch("backend.research_sources._client", side_effect=lambda: httpx.Client(
@@ -158,7 +158,7 @@ class CpiSourcesTest(TestCase):
                 ICS: calendar(("Consumer Price Index for December 2026", ":20270113T133000Z", "CONFIRMED")),
             }[str(request.url)])
         self.transport(upstream)
-        result = discover(ResearchSources.from_env(fred_key="new-key"), date(2025, 10, 1), date(2027, 1, 31))
+        result = discover(ResearchSources.from_settings(config={}, fred_key="new-key"), date(2025, 10, 1), date(2027, 1, 31))
         self.assertEqual(len(requests), 5)
         self.assertEqual(result.urls, [ARCHIVE + "01132027.htm", NOVEMBER, CURRENT])
         self.assertEqual([row.status for row in result.plans], ["scheduled", "scheduled", "not_published"])
@@ -201,7 +201,7 @@ class CpiSourcesTest(TestCase):
             return httpx.Response(503)
 
         self.transport(upstream)
-        result = discover(ResearchSources.from_env(calendars=lambda: feeds), date(2027, 1, 1), date(2027, 1, 31))
+        result = discover(ResearchSources.from_settings(config={}, calendars=lambda: feeds), date(2027, 1, 1), date(2027, 1, 31))
         self.assertEqual(result.urls, [ARCHIVE + "01142027.htm", ARCHIVE + "01132027.htm", CURRENT])
         self.assertEqual([event.status for event in result.plans], ["scheduled"])
         self.assertEqual([feed.model_dump_json() for feed in feeds], before)
@@ -257,7 +257,7 @@ class CpiSourcesTest(TestCase):
                                         ("2026-10-01", "300", "2026-12-11"))
             ]})
         self.transport(upstream)
-        values = verify_vintage(ResearchSources.from_env(fred_key="new-key"), parse_release(report(), CURRENT))
+        values = verify_vintage(ResearchSources.from_settings(config={}, fred_key="new-key"), parse_release(report(), CURRENT))
         self.assertEqual(len(values), 1)
         self.assertEqual(values[0].value_pp, 100 * (Decimal(303) / 302 - 1))
         self.assertNotIn("new-key", repr(values))

@@ -10,7 +10,7 @@ from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
 
-import httpx
+import httpx2
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -138,15 +138,15 @@ def cloud_environment(server, api_key=None):
         # 保留 SDK 和真实 HTTP 传输，只在本次测试重写目的地址。
         if str(request.url) != PROVIDER_URL or request.method != "POST":
             raise AssertionError("预期 SDK 只请求官方 Responses API")
-        request.url = httpx.URL(f"{server.base_url}/responses")
+        request.url = httpx2.URL(f"{server.base_url}/responses")
         request.headers["Host"] = request.url.netloc.decode("ascii")
 
     def client_for_capture(**kwargs):
-        return httpx.Client(trust_env=False, event_hooks={"request": [route_to_capture]}, **kwargs)
+        return httpx2.Client(trust_env=False, event_hooks={"request": [route_to_capture]}, **kwargs)
 
     with (
         patch.dict(os.environ, {"OPENAI_MODEL": MODEL}, clear=True),
-        patch("backend.cloud.DefaultHttpxClient", side_effect=client_for_capture),
+        patch("backend.cloud.DefaultHttpx2Client", side_effect=client_for_capture),
     ):
         yield credentials
 

@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { earningsExposure, earningsWindow } = await server.ssrLoadModule('/src/research/earningsWindow.ts');
+const { earningsExposure, earningsWindow } = await loadModule('/src/research/earningsWindow.ts');
 
 const asOf = '2026-03-08T04:59:59Z';
 const group = {

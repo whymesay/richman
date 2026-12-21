@@ -93,7 +93,7 @@ class ReserveTest(TestCase):
 
     def test_combined_request_charged_once_and_public_mcp_parity(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         store = ResearchStore(Path(self.enterContext(TemporaryDirectory())) / "reserve.sqlite3")
         app = create_app(provider=DemoUsEquityProvider(), research_store=store)

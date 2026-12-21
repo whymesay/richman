@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { stressCoverage, capitalRows } = await server.ssrLoadModule('/src/research/claude/capitalMath.ts');
+const { stressCoverage, capitalRows } = await loadModule('/src/research/claude/capitalMath.ts');
 
 test('coverage percentage grid keeps dollar changes exact and both endpoints reconcile', () => {
   for (const [a, l, r, i] of [[75, 50, 15, 25], [80, 100, 20, 10], [1e9, 9e8, 6e8, 4e8], [8, 8, 0, 0]]) {

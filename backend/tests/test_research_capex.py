@@ -8,7 +8,8 @@ from unittest.mock import patch
 from backend.research_agent import Investigation, collect
 from backend.research_agent_queue import providers_for
 from backend.research_capex import SUBJECT, assemble, SYMBOLS
-from backend.research_claude import Assessment, ClaudeError, ClaudeReading, Packet, _validate_citations
+from backend.research_agent_models import Assessment, ClaudeReading
+from backend.research_claude import ClaudeError, Packet, _validate_citations
 from backend.research_profit import ISSUERS
 from backend.research_public import PublicFact
 from backend.research_radar import _report

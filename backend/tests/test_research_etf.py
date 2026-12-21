@@ -122,7 +122,7 @@ class EtfTest(TestCase):
 
     def test_one_request_for_seven_days_and_same_public_mcp_prompt(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         store = ResearchStore(Path(self.enterContext(TemporaryDirectory())) / "etf.sqlite3")
         app = create_app(provider=DemoUsEquityProvider(), research_store=store)

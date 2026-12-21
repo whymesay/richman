@@ -182,7 +182,7 @@ function SamplingStudy({ replay, chosen }: { replay: NonNullable<Dashboard['repl
 
 function Queue({ data, save, busy }: { data: Dashboard; save: Save; busy: boolean }) {
   const [query, setQuery] = useSearchParams();
-  const impact = useLocalImpact(data.events, data.demo);
+  const impact = useLocalImpact(data.events, data.localImpactAvailable);
   const filter = queueFilter(query);
   const before = query.get('before');
   const target = query.get('eventId');
@@ -316,7 +316,7 @@ export function SignalPage() {
       </button>}
     </PageHeading>
     {!data.enabled && <p className="signal-note">{data.demo ? '模拟事件与传导假设。未连接外部数据或模型。' :
-      <>自动化未启用。使用 <code>.venv/bin/python scripts/start_local.py --claude-gateway --autopilot</code> 启动。</>}</p>}
+      <>自动化未启用。请打开<Link className="text-link" to="/settings?section=features">系统设置 → 功能开关</Link>启用主动预警。</>}</p>}
     {data.enabled && policy.paused && <p className="signal-note">已暂停新采集和新研判，进行中的请求会完成。</p>}
     {data.issue && <p role="alert" className="signal-note">{data.issue === 'archive'
       ? '部分历史记录未通过校验，已从列表中隔离。原文仍保存在本机归档，其他信号照常处理。'

@@ -26,6 +26,7 @@ import {
   loadEarnings, loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
   loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadRisk, loadScreener, loadSettings, loadTheses,
   loadAnswers, loadWorkspace, submitWorkspace, workspacePath,
+  loadAutopilot,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
 import { loadAlerts } from './research/alerts/api';
@@ -82,6 +83,7 @@ type NavigationGroup = { title: string; items: NavigationItem[]; compact?: boole
 const navigationGroups: NavigationGroup[] = [
   { title: '我的空间', items: [
     ['首页总览', '/', 'overview'],
+    ['AI 自动驾驶', '/autopilot', 'agents'],
     ['自选看板', '/watchlist', 'watchlist'],
     ['净资产', '/wealth', 'wealth'],
     ['月度收支', '/cashflow', 'cashflow'],
@@ -174,6 +176,7 @@ const navigationKeywords: Record<string, string> = {
   '/cashflow': '花费 记账 预算 收入 支出 现金流 cashflow budget spending',
   '/wealth': '净值 现金 存款 负债 wealth net worth', '/portfolio': '资产 组合 portfolio holdings', '/lab': '实验 lab backtest', [workspacePath]: '提问 Claude Code 公开数据 投研 workspace',
   '/agents': '监控 agents monitor', '/history': '报告 archive history', '/sources': '连接 sources', '/settings': '配置 settings',
+  '/autopilot': 'AI 自动驾驶 买入 卖出 长线 组合 通知 主题 复盘 autopilot',
 };
 
 function ThemeToggle() {
@@ -457,20 +460,6 @@ function TerminalFallback() {
 
 type ReturnLink = { href: string; index: number; scrollLeft: number };
 
-const workspace = import.meta.env.VITE_RICHMAN_LOCAL_WORKSPACE;
-const workspaceLabel = workspace === 'public' ? '公开研判库' : '个人工作区';
-const workspaceDetail = workspace === 'paired' ? '公开研判独立存储' : workspace === 'public' ? '单库模式' : '本机存储';
-
-function WorkspaceNotice({ pathname }: { pathname: string }) {
-  if (workspace !== 'public' || !['/', '/wealth', '/portfolio', '/risk', '/cashflow', '/settings'].includes(pathname)) return null;
-  return <details className="terminal-workspace-note">
-    <summary>当前使用公开研判库 · 未单独指定个人库</summary>
-    <p>本页新增记录将保存在当前工作区。若要使用个人账本并复用公开数据，请在项目根目录用以下命令启动双库模式。</p>
-    <code>.venv/bin/python scripts/start_local.py --claude-gateway --with-personal</code>
-    <p>切换启动方式不会自动迁移记录。<Link to="/workspace/claude/board">返回投研速览</Link></p>
-  </details>;
-}
-
 function matchingLinks(container: HTMLElement, href: string) {
   return Array.from(container.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) => link.href === href);
 }
@@ -600,16 +589,15 @@ function TerminalLayout({ children }: PropsWithChildren) {
       <div className="terminal-shell" data-collapsed={collapsed}>
         <aside className="terminal-index" id="terminal-sidebar">
           <div className="terminal-index-scroll"><NavigationLinks collapsed={collapsed} /></div>
-          <Link className="terminal-profile" to="/settings" aria-label={workspaceLabel + '设置'} title={workspaceLabel + '设置'}>
+          <Link className="terminal-profile" to="/settings" aria-label="个人工作区设置" title="个人工作区设置">
             <span className="profile-avatar"><UserRound size={17} aria-hidden="true" /></span>
-            <span className="profile-copy"><strong>{workspaceLabel}</strong><small>{workspaceDetail}</small></span>
+            <span className="profile-copy"><strong>个人工作区</strong><small>本机存储</small></span>
             <Settings size={16} aria-hidden="true" />
           </Link>
         </aside>
         <main className="workspace" id="main-content" ref={main} tabIndex={-1} onClickCapture={rememberLink}>
           <div className="terminal-route">
             <div className="terminal-route-content" inert={skeletonPath !== null}>
-              <WorkspaceNotice pathname={pathname} />
               {['/', '/alerts', '/workspace'].includes(pathname) && <RadarBrief inbox={inbox} />}
               {children ?? <Outlet />}
             </div>
@@ -647,6 +635,8 @@ const router = createBrowserRouter([
         lazy: async () => ({ Component: (await reportPages()).OverviewPage }) },
       { path: '/watchlist', loader: loadWatchlist, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await import('./research/WatchlistPage')).WatchlistPage }) },
+      { path: '/autopilot', loader: loadAutopilot, errorElement: <ResearchRouteError />,
+        lazy: async () => ({ Component: (await import('./research/AutopilotPage')).AutopilotPage }) },
       { path: '/daily', loader: loadDaily, errorElement: <ResearchRouteError />,
         lazy: async () => ({ Component: (await import('./research/DailyPage')).DailyPage }) },
       { path: '/companies', loader: loadCompany, shouldRevalidate: revalidateFor('instrument', 'peer'),

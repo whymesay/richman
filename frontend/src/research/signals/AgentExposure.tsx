@@ -12,7 +12,7 @@ const percentage = (n: number) => (n * 100).toFixed(2) + '%';
 export function AgentExposure({ data }: { data: Dashboard }) {
   const events = useMemo(() => data.events.filter(e => !e.closedAt &&
     Date.parse(e.validUntil) > Date.parse(data.now) && e.lead.symbols.length), [data.events, data.now]);
-  const local = useLocalImpact(events, data.demo);
+  const local = useLocalImpact(events, data.localImpactAvailable);
   if (!local.paired || local.hidden || !events.length) return null;
   if (local.failed) return <p className="signal-caption">本机持仓暂不可用，公开研究任务仍可查看。</p>;
   if (!local.data) return null;

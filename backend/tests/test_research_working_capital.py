@@ -76,8 +76,8 @@ class WorkingCapitalTest(TestCase):
         self.assertEqual(_parse(payload, view, "call", NOW).model, "vendor/actual-model")
 
     def test_mcp_api_and_board_have_same_cached_only_inputs(self):
-        with patch.dict("os.environ", {"RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo",
-                                      "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_PUBLIC_REQUESTS_PER_DAY": "0"}, clear=True):
+        with patch.dict("os.environ", {"RICHMAN_DATA_MODE": "live",
+                                      "RICHMAN_PUBLIC_REQUESTS_PER_DAY": "0"}, clear=True):
             store = ResearchStore()
             app = create_app(provider=DemoUsEquityProvider(), research_store=store)
             app.state.research.now = lambda: NOW

@@ -10,7 +10,6 @@ from requests import PreparedRequest, Response
 
 from backend.app import create_app
 from backend.demo import demo_brief
-from backend.notifications import brief_notifier_from_env
 
 
 AAPL = "/api/v1/instruments/XNAS:AAPL"
@@ -50,7 +49,7 @@ class BriefNotificationTest(TestCase):
                     patch("requests.sessions.Session.send", autospec=True, side_effect=respond) as transport,
                     self.assertLogs("uvicorn.error.richman.notifications", level="INFO") as logs,
                 ):
-                    app = create_app(interpret=demo_brief, brief_notifier=brief_notifier_from_env())
+                    app = create_app(interpret=demo_brief)
                     with TestClient(app) as client:
                         overview = client.get(f"{AAPL}/overview").json()
                         stale = client.post(f"{AAPL}/brief", json={"snapshotId": "0" * 64})
@@ -87,7 +86,7 @@ class BriefNotificationTest(TestCase):
         with (
             patch.dict(environ, {NOTIFICATION_ENV: ""}),
             patch("requests.sessions.Session.send") as transport,
-            TestClient(create_app(interpret=demo_brief, brief_notifier=brief_notifier_from_env())) as client,
+            TestClient(create_app(interpret=demo_brief)) as client,
         ):
             overview = client.get(f"{AAPL}/overview").json()
             brief = client.post(f"{AAPL}/brief", json={"snapshotId": overview["snapshotId"]})

@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { syncPlans } = await server.ssrLoadModule('/src/research/claude/syncPlans.ts');
+const { syncPlans } = await loadModule('/src/research/claude/syncPlans.ts');
 
 function source(provider, topicIds, maxRequests = 1, availability = 'ready') {
   return { provider, topicIds, minRequests: 1, maxRequests, refreshId: provider, availability };

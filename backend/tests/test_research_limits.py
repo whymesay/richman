@@ -24,7 +24,7 @@ from backend.tests.test_research_claude import CONFIG, FACT, HEADERS, NOW, PACKE
 class ArchiveLimitsTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "live",
             "RICHMAN_PUBLIC_REQUESTS_PER_MONTH": "50",
         }, clear=True))
         self.folder = Path(self.enterContext(TemporaryDirectory()))
@@ -36,7 +36,7 @@ class ArchiveLimitsTest(TestCase):
         app.state.research.public_store = self.store
         app.state.research.now = lambda: NOW
         self.client = self.enterContext(TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234)))
-        self.enterContext(patch.object(ClaudeConfig, "from_env", return_value=CONFIG))
+        self.enterContext(patch.object(ClaudeConfig, "from_settings", return_value=CONFIG))
         self.invoke = self.enterContext(patch("backend.research_claude._invoke", return_value=result()))
         self.fetch = self.enterContext(patch("backend.research_public.fetch_public",
                                              return_value=PublicBatch(facts=[FACT], fingerprint="v1")))

@@ -56,7 +56,7 @@ class LiveMarketTest(TestCase):
     def setUp(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
         self.env = self.enterContext(patch.dict(environ, {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_RESEARCH_DB": str(database),
+            "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_DB": str(database),
         }, clear=True))
         self.credentials = CredentialStore()
         self.upstreams: dict[str, Upstream] = {}

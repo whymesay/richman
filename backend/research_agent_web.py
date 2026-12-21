@@ -7,7 +7,6 @@ citable observations. Only the independently parsed feed may supply X references
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from urllib.parse import urlencode
-from os import getenv
 from typing import Literal
 
 from .research_cftc import CFTC_API, CFTC_QUERY, CONTRACTS
@@ -193,7 +192,7 @@ Window = Literal["disabled", "used", "reserved", "staggered", "exhausted", "open
 def window(db, now, plan=None) -> Window:
     """Shared request window only. An eligible document still needs a live grant."""
     mode = policy(db).webMode
-    if mode == "off" or getenv("RICHMAN_AGENT_WEBFETCH", "1") != "1":
+    if mode == "off":
         return "disabled"
     if db.execute("SELECT 1 FROM public_request_usage WHERE day=? AND source_key LIKE '%:webfetch'",
                   (now.date().isoformat(),)).fetchone():

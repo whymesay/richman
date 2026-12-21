@@ -116,7 +116,7 @@ def _reconcile(db, now):
                    (label, now.isoformat(), event_id))
 
 
-def _select(db, leads, now, config):
+def _select(db, leads, now, config, *, agent_enabled):
     settings = policy(db)
     limit = settings.dailyCalls
     available = limit is None or count(db, now, "model") < limit
@@ -146,7 +146,7 @@ def _select(db, leads, now, config):
                 reused = True
                 break
         else:
-            if row[0] == "linked" or (agent.enabled() and agent.forecast_study(db, lead, now)):
+            if row[0] == "linked" or (agent_enabled and agent.forecast_study(db, lead, now)):
                 status = "linked"
             elif config.profile != "local_gateway" or not config.enabled or not config.configured or not config.executable:
                 status = "disabled"
@@ -167,6 +167,7 @@ def _select(db, leads, now, config):
 
 
 def _report(store, token, now, config, clock):
+    agent_enabled = agent.enabled(config)
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if not active(db, now, token):
@@ -177,7 +178,7 @@ def _report(store, token, now, config, clock):
         stations = read_document(db, "weather", now)
         retain(db, stations.temperatures if stations else [], now)
         leads, endings, batch = screen(store, db, now)
-        if agent.enabled():
+        if agent_enabled:
             from .research_policy_split import signal as policy_signal
             if policy_lead := policy_signal(batch, now):
                 leads.append(policy_lead)
@@ -195,19 +196,19 @@ def _report(store, token, now, config, clock):
         capture_timing(db, batch, now, leads)
         record_followups(db, batch, now)
         # Record arrivals first so a newly published forecast doesn't launch two paid studies.
-        pending = agent.review(store, db, batch, now) if agent.enabled() else None
+        pending = agent.review(store, db, batch, now) if agent_enabled else None
         if any(l.topic == "inflation" for l in eligible):
             from .research_agent import snapshot
             # A pending cross-check must not block independent studies if its rate series is missing.
-            if not agent.enabled() or not snapshot(store, batch, "realRates", now):
+            if not agent_enabled or not snapshot(store, batch, "realRates", now):
                 for item in eligible:
                     if item.topic == "inflation":
                         db.execute("UPDATE radar_event SET model_state='local' WHERE id=? AND model_state='pending'",
                                    (item.key(),))
                 eligible = [l for l in eligible if l.topic != "inflation"]
-        chosen, reused = _select(db, eligible, now, config)
+        chosen, reused = _select(db, eligible, now, config, agent_enabled=agent_enabled)
         prior = investigation = origin = None
-        if agent.enabled():
+        if agent_enabled:
             cap = policy(db).dailyCalls
             if (not chosen and config.enabled and config.profile == "local_gateway"
                     and config.configured and config.executable and (cap is None or count(db, now, "model") < cap)):
@@ -261,18 +262,18 @@ def _report(store, token, now, config, clock):
 
 def tick(store, clock, *, config=None, transport=None):
     now = clock().astimezone(UTC)
+    current_config = config or ClaudeConfig.from_settings({})
     token = acquire(store, now)
     if not token:
         return None
     error = source = state = reachable = None
     try:
         try:
-            source = refresh_one(store, now, token, clock=clock, transport=transport)
+            source = refresh_one(store, now, token, clock=clock, transport=transport, config=current_config)
         except Exception:
             # A provider failure must not suppress alerts from independent public data.
             error = "refresh"
             LOG.warning("Radar source refresh failed")
-        current_config = config or ClaudeConfig.from_env()
         state = _report(store, token, clock().astimezone(UTC), current_config, clock)
         reachable = gateway_reachable(current_config)
         try:
@@ -289,8 +290,8 @@ def tick(store, clock, *, config=None, transport=None):
                 reachable=reachable)
 
 
-def _iteration(store, clock):
-    tick(store, clock)
+def _iteration(store, clock, settings):
+    tick(store, clock, config=ClaudeConfig.from_settings(settings))
     # A competing process or an early timer wake can leave a short wait on the
     # same lease. Sleeping another fixed minute would miss a whole scan.
     with store.connect() as db:
@@ -301,10 +302,10 @@ def _iteration(store, clock):
     return min(61, max(1, seconds + .25))
 
 
-async def run_radar(store, clock):
+async def run_radar(store, clock, integrations):
     while True:
         delay = 60
-        worker = asyncio.create_task(run_in_threadpool(_iteration, store, clock))
+        worker = asyncio.create_task(run_in_threadpool(_iteration, store, clock, integrations.values))
         try:
             delay = await asyncio.shield(worker)
         except asyncio.CancelledError:

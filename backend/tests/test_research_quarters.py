@@ -48,7 +48,7 @@ def statement(end):
 class QuarterTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         path = Path(self.enterContext(TemporaryDirectory())) / "test.sqlite3"
         self.store = ResearchStore(path)

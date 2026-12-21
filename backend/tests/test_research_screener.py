@@ -22,7 +22,7 @@ ETH_USDT = "CRYPTO:ETH-USDT"
 class ResearchScreenerTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
             "RICHMAN_RESEARCH_INSTRUMENTS": f"{QQQ},{SPY},{BTC},{ETH}",
         }, clear=True))
         directory = self.enterContext(TemporaryDirectory())

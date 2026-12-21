@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { holdingFundamentals, holdingCoverage } = await server.ssrLoadModule('/src/research/holdingFundamentals.ts');
+const { holdingFundamentals, holdingCoverage } = await loadModule('/src/research/holdingFundamentals.ts');
 
 const asOf = '2026-12-18T18:00:00Z';
 const group = {

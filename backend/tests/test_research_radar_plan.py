@@ -71,7 +71,7 @@ class PlanTest(TestCase):
         for remaining in range(25):
             with self.subTest(remaining=remaining):
                 early = request_plan(self.db, START, remaining)
-                self.assertEqual((early.flexibleLeft, early.gridReserved), (remaining, 0))
+                self.assertEqual(early.flexibleLeft, remaining)
                 self.assertLessEqual(early.released, 3)
                 self.assertLessEqual(early.released, early.flexibleLeft)
                 self.assertEqual(early.nextRelease is None, early.flexibleLeft == early.released)

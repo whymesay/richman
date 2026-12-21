@@ -1,12 +1,17 @@
 """Public-agent continuity, isolation and optional spend ceilings."""
 from dataclasses import replace
 from datetime import datetime, timedelta
+import asyncio
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+from backend.app import create_app
+from backend.demo import demo_brief
 from backend.research_agent import Investigation
 from backend.research_agent_series import comparable, history
 from backend.research_agent_models import AgentTrace
@@ -19,21 +24,150 @@ from backend.research_radar import tick
 from backend.research_radar_feeds import Digest, _store, candidate, sources
 from backend.research_radar_store import acquire, count, policy, update_policy
 from backend.research_store import ResearchStore
+from backend.research_models import AgentToolDefinition, EvidenceItem
+from backend.research_orchestrator import ResearchTaskExecutor
+from backend.research_tools import EmptyArguments, RegisteredTool, ResearchToolRegistry, ToolContext, ToolOutput, build_research_tool_registry
+from backend.polymarket import PredictionMarkets
+from backend.polymarket_source import DEMO_OPEN, DemoPolymarket
 from backend.research_usage import usage_detail
 from backend.tests.test_research_claude import CONFIG, FACT, NOW, PACKET, result
 from backend.tests.test_research_cftc import parse as tff, samples as position_samples
 from backend.tests.test_research_funding import study_for
 
 
+class _AgentExecutorModel:
+    name = "fixture-agent"
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+
+    async def complete_json(self, _system, _payload):
+        return self.replies.pop(0)
+
+
+class RegistryAndExecutorTest(TestCase):
+    def test_registry_exposes_schemas_and_rejects_unknown_or_denied_tools(self):
+        registry = ResearchToolRegistry()
+        registry.register(RegisteredTool("public_probe", "测试工具", EmptyArguments,
+                                         lambda _context, _args: ToolOutput(data={"ok": True})))
+        registry.register(RegisteredTool("private_probe", "受限工具", EmptyArguments,
+                                         lambda _context, _args: ToolOutput(data={"ok": True}), ("portfolio",)))
+        definitions = registry.definitions()
+        self.assertIsInstance(definitions[0], AgentToolDefinition)
+        self.assertEqual([item.name for item in definitions], ["public_probe", "private_probe"])
+        context = type("Context", (), {"scopes": frozenset({"public"}), "engine": None, "now": NOW})()
+        self.assertEqual(registry.call("missing", {}, context).error, "unknown_tool")
+        self.assertEqual(registry.call("private_probe", {}, context).error, "scope_denied")
+        self.assertEqual(registry.call("public_probe", {"unexpected": 1}, context).error, "invalid_arguments")
+
+    def test_executor_uses_tool_result_in_a_later_round_and_rewrites_evidence_ids(self):
+        evidence = EvidenceItem(id="evidence-1", kind="macro", title="样例证据", source="fixture",
+                                observedAt=NOW, value=1, unit="点")
+        registry = ResearchToolRegistry()
+        registry.register(RegisteredTool("public_probe", "读取样例证据", EmptyArguments,
+                                         lambda _context, _args: ToolOutput(data={"value": 1}, evidence=[evidence])))
+        model = _AgentExecutorModel(
+            '{"action":"tools","toolCalls":[{"id":"call-1","name":"public_probe","arguments":{}}],"reading":null,"limitations":[]}',
+            '{"action":"final","toolCalls":[],"reading":{"headline":"完成","summary":[{"text":"基于样例证据。","evidenceIds":["E1"]}],"risks":[],"nextChecks":[],"pendingJudgments":[]},"limitations":[]}',
+        )
+        result = asyncio.run(ResearchTaskExecutor(model, registry, type("Engine", (), {})(), timeout_seconds=10)
+                             .run("检查样例", max_rounds=3, max_tool_calls=2))
+        self.assertEqual(result.status, "completed")
+        self.assertEqual((result.rounds, result.toolCalls), (2, 1))
+        self.assertEqual(result.reading.summary[0].evidenceIds, ["evidence-1"])
+        self.assertEqual(result.steps[0].tool, "public_probe")
+
+    def test_executor_applies_one_timeout_budget_to_the_whole_task(self):
+        class SlowModel:
+            name = "slow-fixture"
+
+            async def complete_json(self, _system, _payload):
+                await asyncio.sleep(0.05)
+                return '{"action":"final","toolCalls":[],"reading":null,"limitations":[]}'
+
+        started = datetime.now()
+        result = asyncio.run(ResearchTaskExecutor(SlowModel(), ResearchToolRegistry(), type("Engine", (), {})(),
+                                                   timeout_seconds=0.01).run("超时检查"))
+        self.assertEqual(result.status, "needs_review")
+        self.assertIn("模型响应超过时间上限。", result.limitations)
+        self.assertLess((datetime.now() - started).total_seconds(), 0.2)
+
+    def test_registry_calls_async_prediction_tools_and_exposes_crypto_tools(self):
+        service = PredictionMarkets(DemoPolymarket())
+
+        class Engine:
+            instruments = {}
+
+        registry = build_research_tool_registry(Engine())
+        names = {item.name for item in registry.definitions()}
+        self.assertTrue({"list_crypto_instruments", "get_crypto_overview", "list_prediction_markets",
+                         "get_prediction_market", "get_prediction_market_history"}.issubset(names))
+        context = ToolContext(engine=Engine(), scopes=frozenset({"public"}), now=NOW, prediction_markets=service)
+        listing = asyncio.run(registry.acall("list_prediction_markets", {"limit": 1}, context))
+        self.assertEqual((listing.status, len(listing.evidence)), ("ok", 1))
+        detail = asyncio.run(registry.acall("get_prediction_market", {"conditionId": DEMO_OPEN}, context))
+        self.assertEqual((detail.status, detail.evidence[0].kind), ("ok", "probability"))
+        invalid = asyncio.run(registry.acall("get_prediction_market", {"conditionId": "bad"}, context))
+        self.assertEqual(invalid.error, "invalid_arguments")
+
+
+class AgentEndpointTest(TestCase):
+    def test_agent_endpoint_runs_prediction_tool_and_reopens_archived_task(self):
+        model = _AgentExecutorModel(
+            '{"action":"tools","toolCalls":[{"id":"call-1","name":"list_prediction_markets","arguments":{"limit":1}}],"reading":null,"limitations":[]}',
+            '{"action":"final","toolCalls":[],"reading":{"headline":"预测市场核查完成","summary":[{"text":"已读取预测市场目录。","evidenceIds":["E1"]}],"risks":[],"nextChecks":[],"pendingJudgments":[]},"limitations":[]}',
+        )
+        with patch.dict(os.environ, {"RICHMAN_DATA_MODE": "demo"}):
+            app = create_app(interpret=demo_brief)
+            with TestClient(app) as client:
+                app.state.research.local_model = model
+                tools = client.get("/api/v1/research/agent/tools")
+                self.assertEqual(tools.status_code, 200)
+                self.assertIn("list_prediction_markets", {item["name"] for item in tools.json()})
+                response = client.post("/api/v1/research/agent/tasks", json={"question": "核查预测市场", "maxRounds": 2})
+                self.assertEqual(response.status_code, 202, response.text)
+                task = response.json()
+                self.assertIn(task["status"], {"queued", "running"})
+                with client.stream("GET", f"/api/v1/research/agent/tasks/{task['id']}/events") as events:
+                    payloads = []
+                    for line in events.iter_lines():
+                        if line.startswith("data: "):
+                            payloads.append(json.loads(line[6:]))
+                            if payloads[-1]["status"] == "completed":
+                                break
+                self.assertEqual(payloads[-1]["steps"][0]["tool"], "list_prediction_markets")
+                reopened = client.get(f"/api/v1/research/agent/tasks/{task['id']}")
+                self.assertEqual(reopened.status_code, 200)
+                self.assertEqual(reopened.json()["id"], task["id"])
+                self.assertEqual(reopened.json()["status"], "completed")
+
+    def test_agent_endpoint_cancels_a_running_task(self):
+        class SlowModel:
+            name = "slow-fixture"
+
+            async def complete_json(self, _system, _payload):
+                await asyncio.sleep(0.5)
+                return '{"action":"final","toolCalls":[],"reading":null,"limitations":[]}'
+
+        with patch.dict(os.environ, {"RICHMAN_DATA_MODE": "demo"}):
+            app = create_app(interpret=demo_brief)
+            with TestClient(app) as client:
+                app.state.research.local_model = SlowModel()
+                response = client.post("/api/v1/research/agent/tasks", json={"question": "取消任务"})
+                task_id = response.json()["id"]
+                cancelled = client.post(f"/api/v1/research/agent/tasks/{task_id}/cancel")
+                self.assertEqual((cancelled.status_code, cancelled.json()["status"]), (200, "cancelled"))
+
+
 class InvestigationTest(TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {"RICHMAN_AGENT_ENABLED": "1"}, clear=True))
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.path = self.root / "public.sqlite3"
         self.store = ResearchStore(self.path)
         self.addCleanup(self.store.close)
         self.now = NOW
-        self.config = replace(CONFIG, daily=None, per_call=None)
+        self.config = replace(CONFIG, daily=None, per_call=None, agent_enabled=True)
         with self.store.connect() as db:
             settings = policy(db)
             _store(db, "funding", NOW, "ok", timedelta(days=1),
@@ -144,7 +278,8 @@ class InvestigationTest(TestCase):
         self.assertEqual(self.check(), "ready")
         from types import SimpleNamespace
         from backend.research_radar_api import dashboard
-        engine = SimpleNamespace(public_store=self.store, now=lambda: self.now, radar_enabled=True)
+        engine = SimpleNamespace(public_store=self.store, now=lambda: self.now, radar_enabled=True, local_impact_available=False,
+                                 integrations=SimpleNamespace(values={"RICHMAN_RADAR_ENABLED": "1"}))
         with patch.dict(os.environ, {"RICHMAN_DATA_MODE": "live"}):
             case, = dashboard(engine, queue="opportunity").events
             self.assertNotEqual(case.lead.direction, "opportunity")
@@ -257,7 +392,8 @@ class InvestigationTest(TestCase):
 
         self.invoke.side_effect = research
         self.assertEqual(self.check(), "ready")
-        engine = SimpleNamespace(public_store=self.store, now=lambda: self.now, radar_enabled=True)
+        engine = SimpleNamespace(public_store=self.store, now=lambda: self.now, radar_enabled=True, local_impact_available=False,
+                                 integrations=SimpleNamespace(values={"RICHMAN_RADAR_ENABLED": "1"}))
         with patch.dict(os.environ, {"RICHMAN_DATA_MODE": "live"}), self.store.connect() as db:
             task, = missions(db, self.now)
             self.assertIsNone(task.opportunity)
@@ -594,7 +730,7 @@ class InvestigationTest(TestCase):
             self.assertEqual((failed.state, first.state), ("failed", "waiting"))
             self.assertEqual(first.failedThrough, NOW.date())
             self.assertEqual(first.watch.value, 10)
-            self.assertIn("treasury", watched_sources(db, self.now))
+            self.assertIn("treasury", watched_sources(db, self.now, self.config))
         self.assertEqual(self.invoke.call_count, 2)
         self.now += timedelta(days=1)
         self.curve(7)
@@ -803,7 +939,7 @@ class InvestigationTest(TestCase):
             db.execute("BEGIN")
             task, = missions(db, self.now, store=self.store)
             self.assertEqual(task.crossWatch.topic, "reserves")
-            self.assertIn("h41", watched_sources(db, self.now))
+            self.assertIn("h41", watched_sources(db, self.now, self.config))
         for args in [(-1, 10), (0, 10, True), (0, -2), (0, 0)]:
             self.now += timedelta(minutes=2)
             deposit(*args)
@@ -891,7 +1027,7 @@ class InvestigationTest(TestCase):
             prior, = missions(db, self.now)
             self.assertEqual(prior.sourceRequest.topic, "reserves")
             self.assertIsNone(prior.sourceRequest.receivedAt)
-            self.assertIn("h41", watched_sources(db, self.now))
+            self.assertIn("h41", watched_sources(db, self.now, self.config))
             self.assertEqual(count(db, self.now, "data"), 0)
         for imported in (True, False):
             self.now += timedelta(minutes=2)
@@ -918,21 +1054,27 @@ class InvestigationTest(TestCase):
     def test_active_dependency_gets_a_turn_only_when_due_and_budgeted(self):
         self.assertEqual(self.check(), "ready")
         with self.store.connect() as db:
-            self.assertEqual(watched_sources(db, NOW), {"treasury"})
+            self.assertEqual(watched_sources(db, NOW, self.config), {"treasury"})
             items = {s.key: s for s in sources(db, NOW)}
             def order(key, hours):
                 return items[key].model_copy(update={"dueAt": NOW + timedelta(hours=hours), "checkedAt": NOW})
 
             feeds = [order("grid", 4), order("treasury", -1), order("tips", -6)]
-            self.assertEqual(candidate(db, NOW, 16, feeds), "treasury")
-            self.assertIsNone(candidate(db, NOW, 0, feeds))
-            self.assertEqual(candidate(db, NOW, 16, [*feeds, order("grid", 0)]), "treasury")
-            self.assertEqual(candidate(db, NOW, 16, [feeds[0], order("treasury", 1), feeds[2]]), "tips")
-            self.assertEqual(candidate(db, NOW, 16, [*feeds[:2], order("tips", -14)]), "tips")
-            self.assertEqual(watched_sources(db, NOW + timedelta(days=200)), set())
+            from backend.research_radar_activity import forecast, NAMES
+            self.assertEqual(candidate(db, NOW, 16, feeds, config=self.config), "treasury")
+            for enabled, expected in ((True, "treasury"), (False, "tips")):
+                config = replace(self.config, agent_enabled=enabled)
+                projected = forecast(db, NOW, 16, feeds, policy(db).model_copy(update={"dailyRequests": 16}),
+                                     False, config=config)
+                self.assertEqual(projected, ("ready", NAMES[expected], NOW))
+            self.assertIsNone(candidate(db, NOW, 0, feeds, config=self.config))
+            self.assertEqual(candidate(db, NOW, 16, [*feeds, order("grid", 0)], config=self.config), "treasury")
+            self.assertEqual(candidate(db, NOW, 16, [feeds[0], order("treasury", 1), feeds[2]], config=self.config), "tips")
+            self.assertEqual(candidate(db, NOW, 16, [*feeds[:2], order("tips", -14)], config=self.config), "tips")
+            self.assertEqual(watched_sources(db, NOW + timedelta(days=200), self.config), set())
 
     def test_unlimited_default_and_optional_period_cap(self):
-        defaults = ClaudeConfig.from_env()
+        defaults = ClaudeConfig.from_settings({})
         self.assertEqual((defaults.per_call, defaults.daily, defaults.monthly), (None, None, None))
         self.assertEqual(cli_budget(defaults), [])
         with self.store.connect() as db:
@@ -1210,7 +1352,7 @@ class InvestigationTest(TestCase):
     def test_tool_activity_counts_each_slot_once_even_for_incomplete_sessions(self):
         from backend.research_agent_queue import _log, tool_activity
         from backend.research_radar_feeds import RequestPlan
-        plan = RequestPlan(gridReserved=1, flexibleLeft=2, released=0, nextRelease=None)
+        plan = RequestPlan(flexibleLeft=2, released=0, nextRelease=None)
         earlier = NOW - timedelta(days=1)
         with self.store.connect() as db:
             db.execute("INSERT INTO radar_agent_run(id,event,started,mode) VALUES('run','a',?,'initial')",
@@ -1232,10 +1374,10 @@ class InvestigationTest(TestCase):
             self.assertEqual(tool_activity(db, NOW, plan).webWindow, "reserved")
             self.assertEqual(count(db, NOW, "data"), 0)
 
-    def test_native_priority_keeps_hard_reserves_and_honors_live_disable(self):
+    def test_native_priority_keeps_hard_reserves_and_honors_live_policy_disable(self):
         from backend.research_agent_web import window
         from backend.research_radar_feeds import RequestPlan
-        plan = RequestPlan(gridReserved=3, flexibleLeft=2, released=0, nextRelease=None)
+        plan = RequestPlan(flexibleLeft=2, released=0, nextRelease=None)
         with self.store.connect() as db:
             original = policy(db)
             self.assertEqual(original.webMode, "shared")
@@ -1243,14 +1385,14 @@ class InvestigationTest(TestCase):
         changed = update_policy(self.store, original.model_copy(update={"webMode": "priority", "dailyRequests": 16}))
         with self.store.connect() as db:
             self.assertEqual(window(db, NOW, plan), "open")
-            with patch.dict(os.environ, {"RICHMAN_AGENT_WEBFETCH": "0"}):
-                self.assertEqual(window(db, NOW, plan), "disabled")
             plan.flexibleLeft = 0
             self.assertEqual(window(db, NOW, plan), "exhausted")
             plan.weeklyFor, plan.flexibleLeft = "cftc", 1
             self.assertEqual(window(db, NOW, plan), "reserved")
         session = Investigation(self.store, acquire(self.store, NOW), lambda: NOW, PACKET, {}, native=True)
         update_policy(self.store, changed.model_copy(update={"webMode": "off"}))
+        with self.store.connect() as db:
+            self.assertEqual(window(db, NOW, plan), "disabled")
         self.assertFalse(session.exchange("PreToolUse", SOFR_LATEST)["allow"])
         with self.store.connect() as db:
             self.assertEqual(count(db, NOW, "data"), 0)

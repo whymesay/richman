@@ -24,7 +24,7 @@ NOW = datetime(2026, 12, 3, 22, tzinfo=UTC)
 
 class ResearchWatchlistTest(TestCase):
     def setUp(self):
-        self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True))
         self.database = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
         self.provider = DemoUsEquityProvider()
 

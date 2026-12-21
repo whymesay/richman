@@ -1,6 +1,5 @@
 """Durable, event-driven research. Only validated public numbers travel between sessions."""
 from datetime import date, datetime, timedelta, UTC
-from os import getenv
 import sqlite3
 from typing import Literal
 
@@ -15,7 +14,7 @@ from .research_agent import Continuation, Investigation, choices, collect, newes
 from .research_agent_positions import SIDE_TOPICS
 from .research_agent_series import Companion, SeriesComparison, aligned_companions, companions
 from .research_agent_series import comparable, compare, history, observation_key
-from .research_claude import AttemptUsage, ClaudeError, FailureStage, TIMEOUT, analyze, read_saved
+from .research_claude import AttemptUsage, ClaudeConfig, ClaudeError, FailureStage, TIMEOUT, analyze, read_saved
 from .research_public import PublicFact
 from .research_public_packets import TOPICS
 from .research_radar_balance import CONVERSION_TOPICS
@@ -23,8 +22,8 @@ from .research_radar_signals import Lead
 from .research_radar_store import active, count, family_wait, model_guard, policy
 
 
-def enabled():
-    return SUPPORTED and getenv("RICHMAN_AGENT_ENABLED", getenv("RICHMAN_RADAR_ENABLED")) == "1"
+def enabled(config: ClaudeConfig) -> bool:
+    return SUPPORTED and config.agent_enabled
 
 
 class Checkpoint(BaseModel):
@@ -461,9 +460,9 @@ def tracked_observations(db, now, exclude):
     return frozenset(keys)
 
 
-def watched_sources(db, now):
+def watched_sources(db, now, config):
     """Prioritize only validated, active subscriptions to the built-in sources."""
-    if not enabled():
+    if not enabled(config):
         return set()
     keys = set()
     for row in _rows(db, now, current=True):

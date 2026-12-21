@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from .models import UtcDatetime
 from .research_api import Engine
 from . import research_agent_queue as agent
-from .research_claude import Assessment, ClaudeConfig, ClaudeError, ClaudeResult, budget, read_saved, remaining_model_calls
+from .research_claude import ClaudeConfig, ClaudeError, ClaudeResult, budget, read_saved, remaining_model_calls
 from .research_claude_api import _local_action, _no_store
 from .research_review import CashConversion, cash_conversion
 from .research_grid_outlook import Outlook, available, outlooks
@@ -16,7 +16,7 @@ from .research_capex import CycleRow, assemble, SYMBOLS as CYCLE_SYMBOLS
 from .research_grid import HOUR, LoadSignal, load_signal
 from .research_grid_demand import DemandWatch, fallback as demand_fallback
 from .research_position_context import PositionContext, read as read_position_context
-from .research_agent_models import test_boundary, test_hit
+from .research_agent_models import Assessment, test_boundary, test_hit
 from .research_micron_collection import CollectionPlan, plan_for as collection_plan
 from .research_micron_timing import MicronTiming, read as read_timing
 from .research_grid_early import EarlyDemand, read as read_early
@@ -209,6 +209,7 @@ class ScanVersion(BaseModel):
 
 
 class Dashboard(ScanVersion):
+    localImpactAvailable: bool
     releases: list[ReleaseCheck] = Field(default_factory=list)
     paths: list[ResearchPath] = Field(default_factory=list)
     gridQuality: GridQuality | None = None
@@ -340,8 +341,7 @@ def _linked_step(db, event, now):
         return None
 
 
-def _usage(db, now, feeds):
-    config = ClaudeConfig.from_env()
+def _usage(db, now, feeds, config):
     model = budget(db, config, now)
     tokens = daily_totals(db, now)
     public = _usage_snapshot(db, "grid", now)
@@ -427,7 +427,7 @@ def _demo(now, review=False):
     split = monitor(samples, area, now)
     planned = [track(e.lead, e.openedAt, bool(e.closedAt), e.checks, now, treasury=e.treasuryPlan, collection=e.collectionPlan) for e in events] if review else []
     return Dashboard(now=now, paths=paths(events, now), tracking=Tracking(items=planned, truncated=False, excluded=0) if review else None,
-                     demo=True, regional=split, enabled=False, running=False, lastScan=None, nextScan=None, issue=None,
+                     demo=True, localImpactAvailable=False, regional=split, enabled=False, running=False, lastScan=None, nextScan=None, issue=None,
                      policy=RadarPolicy(paused=True, dailyCalls=0, dailyRequests=0, revision="0"*32),
                      usage=None, aihotReady=False, grid=grid, outlook=outlooks(samples, now), weather=weather,
                      replay=None, funding=None, feeds=[], headlines=[], events=events, unread=0)
@@ -795,14 +795,17 @@ def dashboard(engine: Engine,
                         headlines.append(SourceItem(source=source, **item.model_dump()))
         feeds = sources(db, now)
         settings = policy(db)
-        usage = _usage(db, now, feeds)
+        config = ClaudeConfig.from_settings(engine.integrations.values)
+        usage = _usage(db, now, feeds, config)
         running = bool(lease and lease > now.isoformat())
-        trace = activity(db, now, usage.remainingRequests, feeds, settings, running) if engine.radar_enabled else None
+        trace = activity(db, now, usage.remainingRequests, feeds, settings, running, config=config) if engine.radar_enabled else None
         return Dashboard(now=now, paths=paths(events, now), demo=False,
+                         localImpactAvailable=engine.local_impact_available,
                          releases=release_review(FeedBatch(engine.public_store, db, now), now), enabled=engine.radar_enabled, activity=trace,
                          scanVersion=scan_version(db, now) if engine.radar_enabled else None,
                          toolActivity=agent.tool_activity(db, now, usage.plan),
-                         agentEnabled=engine.radar_enabled and agent.enabled(), missions=agent.missions(db, now, store=engine.public_store, feeds=feeds),
+                         agentEnabled=engine.radar_enabled and agent.enabled(config),
+                         missions=agent.missions(db, now, store=engine.public_store, feeds=feeds),
                          tracking=tracking(db, now) if review else None,
                          running=running, lastScan=last, nextScan=upcoming,
                          issue=issue, policy=settings, usage=usage, aihotReady=ready(),

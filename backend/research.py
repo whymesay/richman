@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from .aihot import AIHotNews
 from .credentials import ApiCredential, CredentialProvider, CredentialStore
-from .crypto import CRYPTO_VENDORS, SOURCE_ORDER, VENDORS_BY_QUOTE
+from .crypto import CRYPTO_VENDORS, VENDORS_BY_QUOTE
 from .exchange_rates import ExchangeRates
 from .feed_preferences import FeedPreferences
 from .integrations import IntegrationEdit, Integrations, IntegrationView, associations_for
@@ -24,13 +24,13 @@ from .market import NEW_YORK, IntradayPrice
 from .market_vendors import EQUITY_VENDORS, NEWS_VENDORS
 from .models import Instrument, Overview, SourceMeta
 from .notifications import (
-    research_notification_body, research_notifiers_from_env, research_report_base_url, send_research_notification,
+    research_notification_body, research_notifiers, research_report_base_url, send_research_notification,
 )
-from .polymarket import PREDICTION_VENDORS, PredictionDetail, PredictionMarkets
+from .polymarket import PREDICTION_VENDORS, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
 from .research_alerts import AlertQuote, active_alerts, alert_quotes, evaluate_earnings_alerts
 from .research_analysis import (
-    BENCHMARK_ID, BTC_ID, DEFAULT_ASSETS, INDEX_ID, ROLLING_PROBABILITY_SAMPLE_INTERVAL, ROLLING_PROBABILITY_WINDOW,
+    BTC_ID, DEFAULT_ASSETS, INDEX_ID, ROLLING_PROBABILITY_SAMPLE_INTERVAL, ROLLING_PROBABILITY_WINDOW,
     assets_for, collect_news, compare, current_mark_status, event_evidence_version, event_evidence_versions, event_groups,
     find_signals, intraday_marks, key, macro_marks, material_claims, news_available_at, price_marks, probability_mark,
     probability_signal, relationships, review_theses, rule_reading, thesis_signals, thesis_statements, with_event_analysis,
@@ -52,6 +52,7 @@ from .research_quality_capture import quality_sample
 from .research_query import InvalidWorkspaceDateRange, correlation_findings, plan_workspace, research_tools, sec_findings
 from .research_sources import FILING_VENDORS, MACRO_VENDORS, ResearchSources, SourceBatch, _FRED_TIMEZONE
 from .research_store import ProbabilityObservation, ProbabilityWindow, ResearchConflict, ResearchStore, calendar_revision
+from .research_push import WebPushService
 from .vendor_config import demo_data_enabled, vendor_order
 
 
@@ -137,21 +138,17 @@ class ResearchEngine:
         minute_closes: Callable[[str, datetime, datetime], tuple[str, float, float] | None] | None = None,
         credentials: CredentialStore | None = None, expectation_provider: ExpectationProvider | None = None,
         feed_preferences: FeedPreferences | None = None, integrations: Integrations | None = None,
-        public_store: ResearchStore | None = None,
+        public_store: ResearchStore | None = None, web_push: WebPushService | None = None,
     ):
         self.store = store
         self.public_store = public_store if public_store is not None else store
+        self.web_push = web_push
         self.instruments = instruments
         self.overview = overview
         self.overview_from = overview_from
         self.intraday = intraday
         self.minute_closes = minute_closes
         self.automatic = automatic
-        self.radar_enabled = (getenv("RICHMAN_RADAR_ENABLED") == "1" and not demo_data_enabled()
-                              and not self.public_store.read_only
-                              and (public_store is not None or (public_database_path() is not None
-                                   and self.public_store.path is not None
-                                   and public_database_path().resolve() == self.public_store.path.resolve())))
         self.credentials = credentials if credentials is not None else CredentialStore(store.path)
         self._credential_lock = Lock()
         self.integrations = integrations or Integrations(self.credentials, automatic=automatic)
@@ -173,14 +170,21 @@ class ResearchEngine:
         self.model_lock = asyncio.Lock()
         self._apply_integrations()
 
+    @property
+    def local_impact_available(self) -> bool:
+        return (not demo_data_enabled() and self.store is not self.public_store
+                and (self.store.path is None or self.store.path != self.public_store.path))
+
     def _apply_integrations(self) -> None:
         config = self.integrations.values
-        self.local_model, self.model_config_error = LocalResearchModel.from_env(
+        self.radar_enabled = (config.get("RICHMAN_RADAR_ENABLED") == "1"
+                              and not demo_data_enabled() and not self.public_store.read_only)
+        self.local_model, self.model_config_error = LocalResearchModel.from_settings(
             api_key=self.credentials.get("local_model").key, config=config,
         )
-        self.notification_channels = research_notifiers_from_env(config)
+        self.notification_channels = research_notifiers(config)
         self.report_base_url = research_report_base_url(config)
-        self.use_derivatives = config.get("RICHMAN_RESEARCH_DERIVATIVES", "").lower() == "binance"
+        self.use_derivatives = config.get("RICHMAN_RESEARCH_DERIVATIVES") == "binance"
         self.condition = config.get("RICHMAN_RESEARCH_POLYMARKET_CONDITION", "").lower() or None
         if self.condition and not WATCH_CONDITION.fullmatch(self.condition):
             self.condition = None
@@ -213,7 +217,7 @@ class ResearchEngine:
 
     def _configured_sources(self) -> ResearchSources:
         orders = self.feed_preferences.orders if self.feed_preferences else {}
-        return ResearchSources.from_env(
+        return ResearchSources.from_settings(
             fred_key=self.credentials.get("fred").key, gdelt_key=self.credentials.get("gdelt_cloud").key,
             calendars=self.store.calendar_subscriptions, config=self.integrations.values,
             macro_order=orders.get("macro", ()), filing_order=orders.get("filings", ()),
@@ -244,7 +248,7 @@ class ResearchEngine:
             if provider in ("fred", "gdelt_cloud"):
                 self.sources = self._configured_sources()
             if provider == "local_model":
-                self.local_model, self.model_config_error = LocalResearchModel.from_env(
+                self.local_model, self.model_config_error = LocalResearchModel.from_settings(
                     api_key=self.credentials.get(provider).key, config=self.integrations.values,
                 )
 
@@ -274,10 +278,6 @@ class ResearchEngine:
         macro = orders.get("macro") or vendor_order("RICHMAN_MACRO_VENDORS", MACRO_VENDORS)
         filings = orders.get("filings") or vendor_order("RICHMAN_FILINGS_VENDORS", FILING_VENDORS)
         config = self.integrations.values
-        exchanges = (*SOURCE_ORDER["USD"], *SOURCE_ORDER["USDT"])
-        if not crypto:
-            enabled = vendor_order("RICHMAN_CRYPTO_SOURCES", exchanges)
-            crypto = tuple(name for name in exchanges if name in enabled)
         market_vendors = set(equity).union(crypto, news, self.fx.order)
         credentials = self.credentials.configured()
         calendars = self.store.calendar_subscriptions()
@@ -289,7 +289,7 @@ class ResearchEngine:
             "Alpaca": (not equity or "alpaca" in equity) and "alpaca" in credentials,
             "Massive": (not equity or not news or "massive" in market_vendors) and "massive" in credentials,
             "交易所现货": any(name in crypto for name in ("coinbase", "binance", "okx", "massive")),
-            "Polymarket": "polymarket" in active_prediction or (not active_prediction and getenv("RICHMAN_POLYMARKET_MODE") == "live"),
+            "Polymarket": "polymarket" in active_prediction,
             "Skewtape": "skewtape" in active_prediction and "skewtape" in credentials,
             "AIHOT": (not news or "aihot" in news) and AIHotNews.available(config) is not None,
             "FRED / ALFRED": "fred" in self.sources.macro_vendors,
@@ -310,7 +310,7 @@ class ResearchEngine:
             "fx": list(self.fx.order),
             "macro": list(macro or (self.sources.macro_vendors if demo_data_enabled() else ("fred",))),
             "filings": list(filings or (self.sources.filing_vendors if demo_data_enabled() else ("sec_edgar",))),
-            "prediction": list(prediction) or ["polymarket" if getenv("RICHMAN_POLYMARKET_MODE") == "live" else "demo"],
+            "prediction": list(prediction) or ["demo"],
         }
         if demo_data_enabled():
             if not equity:
@@ -375,7 +375,7 @@ class ResearchEngine:
             tasks.append(asyncio.create_task(company_agent.run(self)))
         if self.radar_enabled:
             from .research_radar import run_radar
-            tasks.append(asyncio.create_task(run_radar(self.public_store, self.now)))
+            tasks.append(asyncio.create_task(run_radar(self.public_store, self.now, self.integrations)))
         if self.automatic:
             tasks.append(asyncio.create_task(self._loop(markets)))
             if not self.cpi_sync.offline:
@@ -384,6 +384,10 @@ class ResearchEngine:
                 tasks.append(asyncio.create_task(self._earnings_loop()))
         # A channel can be added after startup. The empty queue path performs no I/O.
         tasks.append(asyncio.create_task(self._notification_loop()))
+        if self.web_push is not None and self.web_push.enabled and not demo_data_enabled():
+            from .research_autopilot import dashboard_for
+            from .research_push import autopilot_push_loop
+            tasks.append(asyncio.create_task(autopilot_push_loop(self, self.web_push, dashboard_for)))
         try:
             yield
         finally:

@@ -19,10 +19,9 @@ class CredentialsTest(TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.env = self.enterContext(patch.dict(environ, {
-            "RICHMAN_RESEARCH_AUTO": "0",
             "RICHMAN_RESEARCH_DB": str(self.folder / "research.sqlite3"),
             "RICHMAN_MASSIVE_CACHE": str(self.folder / "massive.sqlite3"),
-            "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
         }, clear=True))
 
     def client(self):

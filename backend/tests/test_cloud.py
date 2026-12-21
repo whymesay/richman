@@ -4,7 +4,7 @@ from os import environ
 from unittest import TestCase
 from unittest.mock import patch
 
-import httpx
+import httpx2
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -17,8 +17,8 @@ INSTRUMENT_ID = "XNAS:AAPL"
 PATH = f"/api/v1/instruments/{INSTRUMENT_ID}"
 
 
-def completed_response(content: list[dict]) -> httpx.Response:
-    return httpx.Response(200, json={
+def completed_response(content: list[dict]) -> httpx2.Response:
+    return httpx2.Response(200, json={
         "id": "resp_test", "object": "response", "created_at": 1, "status": "completed",
         "output": [{
             "id": "msg_test", "type": "message", "role": "assistant", "status": "completed", "content": content,
@@ -34,18 +34,18 @@ class OpenAIBriefTest(TestCase):
         }))
         self.credentials = CredentialStore()
         self.credentials.set("openai", ApiCredential("sk-test-transport-only"))
-        self.requests: list[httpx.Request] = []
+        self.requests: list[httpx2.Request] = []
         self.respond = self.valid_response
         self.enterContext(patch(
-            "backend.cloud.DefaultHttpxClient",
-            side_effect=lambda **kwargs: httpx.Client(transport=httpx.MockTransport(self.capture), **kwargs),
+            "backend.cloud.DefaultHttpx2Client",
+            side_effect=lambda **kwargs: httpx2.Client(transport=httpx2.MockTransport(self.capture), **kwargs),
         ))
 
-    def capture(self, request: httpx.Request) -> httpx.Response:
+    def capture(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         return self.respond(json.loads(request.content))
 
-    def valid_response(self, payload: dict, reference: str | None = None) -> httpx.Response:
+    def valid_response(self, payload: dict, reference: str | None = None) -> httpx2.Response:
         citations = [row["id"] for row in json.loads(payload["input"])["evidence"]]
         observations = [{"text": "样例事实", "evidenceIds": [ref]} for ref in citations]
         checks = [{"text": "核查原始证据", "evidenceIds": [reference if reference is not None else citations[-1]]}]
@@ -162,7 +162,7 @@ class OpenAIBriefTest(TestCase):
         with TestClient(create_app(credentials=self.credentials)) as client:
             overview = client.get(f"{PATH}/overview").json()
             body = {"snapshotId": overview["snapshotId"]}
-            self.respond = lambda _: httpx.Response(429, json={"error": {"message": "provider diagnostic"}})
+            self.respond = lambda _: httpx2.Response(429, json={"error": {"message": "provider diagnostic"}})
             unavailable = client.post(f"{PATH}/brief", json=body)
             self.assertEqual(unavailable.status_code, 503)
             self.assertEqual(unavailable.json(), {"detail": "brief_unavailable"})

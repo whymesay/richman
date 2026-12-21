@@ -13,7 +13,7 @@ def main() -> None:
             if key.startswith(("RICHMAN_", "OPENAI_")):
                 del os.environ[key]
         os.environ.update(
-            RICHMAN_DATA_MODE="demo", RICHMAN_POLYMARKET_MODE="demo", RICHMAN_RESEARCH_AUTO="0",
+            RICHMAN_DATA_MODE="demo",
             RICHMAN_RESEARCH_DB=str(Path(temp) / "research.sqlite3"),
         )
         seed_sample(Path(temp))

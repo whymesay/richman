@@ -108,7 +108,7 @@ class FomcTest(TestCase):
 
     def test_combines_two_real_fetch_paths_without_automatic_download_or_model(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         store = ResearchStore(Path(self.enterContext(TemporaryDirectory())) / "calendar.sqlite3")
         app = create_app(provider=DemoUsEquityProvider(), research_store=store)

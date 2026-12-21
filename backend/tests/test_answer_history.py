@@ -16,7 +16,7 @@ PATH = f"{ROOT}/workspace"
 
 class AnswerHistoryTest(TestCase):
     def test_search_pagination_favorites_and_reopen_original_evidence(self):
-        self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True))
         db = Path(self.enterContext(TemporaryDirectory())) / "archive.db"
 
         def open_app():

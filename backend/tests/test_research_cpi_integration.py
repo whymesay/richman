@@ -42,8 +42,8 @@ class CpiEndpointIntegrationTest(TestCase):
         folder = Path(self.enterContext(TemporaryDirectory()))
         path = folder / "research.sqlite"
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_RESEARCH_DB": str(path), "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_AUTO": "0",
-            "RICHMAN_MASSIVE_CACHE": str(folder / "cache.sqlite"), "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_RESEARCH_DB": str(path), "RICHMAN_DATA_MODE": "live",
+            "RICHMAN_MASSIVE_CACHE": str(folder / "cache.sqlite"),
         }, clear=True))
         from backend.app import create_app
 

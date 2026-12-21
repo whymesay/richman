@@ -29,7 +29,7 @@ NOW = datetime(2026, 12, 2, 22, tzinfo=UTC)
 class DashboardApiTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(environ, {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
             "RICHMAN_RESEARCH_INSTRUMENTS": f"{QQQ},{BTC}",
         }, clear=True))
         path = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
@@ -245,7 +245,7 @@ class FeedPreferencesTest(TestCase):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
         self.enterContext(patch.dict(environ, {
             "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_DB": str(self.path),
-            "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_PREDICTION_VENDORS": "skewtape",
+            "RICHMAN_PREDICTION_VENDORS": "skewtape",
         }, clear=True))
         self.credentials = CredentialStore()
 
@@ -277,11 +277,20 @@ class FeedPreferencesTest(TestCase):
             self.assertEqual(routes["cryptoUsd"], original["feedRoutes"]["cryptoUsd"])
             self.assertEqual(routes["cryptoUsdt"], ["binance", "okx"])
 
+    def test_retired_crypto_source_cannot_lock_or_replace_saved_order(self):
+        with patch.dict(environ, {"RICHMAN_CRYPTO_SOURCES": "massive"}), self.client() as client:
+            settings = client.get(SETTINGS).json()
+            self.assertIn("cryptoUsd", settings["feedChoices"])
+            self.assertIn("cryptoUsdt", settings["feedChoices"])
+            self.assertEqual(settings["feedRoutes"]["cryptoUsd"][0], "coinbase")
+            client.put(f"{SETTINGS}/feeds/cryptoUsd", json={"vendors": ["yfinance"], "previous": None}).raise_for_status()
+            self.assertEqual(client.get(SETTINGS).json()["feedRoutes"]["cryptoUsd"], ["yfinance"])
+
     def test_explicit_deployment_rules_win_and_local_order_reappears_when_unlocked(self):
         feed = f"{SETTINGS}/feeds/equity"
         with self.client() as client:
             self.assertEqual(client.put(feed, json={"vendors": ["yfinance"], "previous": None}).status_code, 204)
-        with patch.dict(environ, {"RICHMAN_EQUITY_VENDORS": "massive,alpaca", "RICHMAN_CRYPTO_SOURCES": "coinbase"}), \
+        with patch.dict(environ, {"RICHMAN_EQUITY_VENDORS": "massive,alpaca", "RICHMAN_CRYPTO_VENDORS": "coinbase"}), \
                 self.client() as client:
             settings = client.get(SETTINGS).json()
             self.assertNotIn("equity", settings["feedChoices"])

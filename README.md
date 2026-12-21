@@ -4,7 +4,7 @@ Richman 是自部署的中文个人金融面板。把净资产、持仓或市场
 
 ## 本机快速启动
 
-在仓库根目录安装 Python 3.13 和 Node.js 22.12+ 对应的依赖。安装一次即可。
+在仓库根目录安装 Python 3.13 和 Node.js 22.22+ 对应的依赖。安装一次即可。
 
 ```sh
 python3.13 -m venv .venv
@@ -16,22 +16,27 @@ npm --prefix frontend ci
 
 | 启动命令 | 页面与数据 |
 | --- | --- |
-| `.venv/bin/python scripts/start_local.py` | [真实行情](http://127.0.0.1:5174/) · API 8001。无需先填密钥。首次启动会生成一份研究报告。默认使用 `~/.cache/richman/research-live.sqlite3`，保留后续录入的持仓和资产。 |
-| `.venv/bin/python scripts/start_local.py --company-agent --claude-gateway --claude-model claude-sonnet-4-5` | [公司自动研究](http://127.0.0.1:5174/companies) · 自动跟踪持仓、自选和固定公司，生成带来源的长期复盘。启动后可能计费，默认每天最多 4 次自动研判尝试，单次 CLI 预算至多 0.30 美元。详见[运行、覆盖与费用](docs/company-research.md)。 |
-| `.venv/bin/python scripts/start_local.py --company-agent` | [公司研究](http://127.0.0.1:5174/companies) · 使用已配置的兼容研究模型，可能计费。未配置时只自动采集并按规则整理。可在[离线样例](http://127.0.0.1:5173/companies?instrument=XNAS%3AAAPL)体验。 |
-| `.venv/bin/python scripts/start_local.py --claude-gateway` | [公开数据研判](http://127.0.0.1:5174/workspace/claude) · API 8001。使用本机 Claude Code 网关，默认独立归档，手动同步和按次确认。参见[配置与费用](#claude-code-公开数据研判)。 |
-| `.venv/bin/python scripts/start_local.py --claude-gateway --with-personal` | [个人终端与公开研判](http://127.0.0.1:5174/workspace/claude) · API 8001。正式持仓留在个人库，公开数据、网关研判与额度共用独立公开库。仍关闭自动调度。 |
-| `.venv/bin/python scripts/start_local.py --claude-gateway --autopilot` | [主动预警](http://127.0.0.1:5174/workspace/radar) · API 8001。启动即自动采集和研判。模型金额和次数默认不限，可在页面设置上限。可加 `--with-personal` 进行本机持仓核对。先读[使用说明和费用](docs/radar.md)。 |
+| `.venv/bin/python scripts/start_local.py` | [真实行情](http://127.0.0.1:5174/) · API 8001。无需先填密钥。可在首页手动生成研究报告。默认使用 `~/.cache/richman/research-live.sqlite3`，保留后续录入的持仓和资产。 |
 | `.venv/bin/python scripts/start_local.py --sample` | [个人看板样例](http://127.0.0.1:5173/?view=wealth) · API 8000。含 5 笔持仓、4 笔手工余额、12 份净资产快照、6 个月的收支与本月预算。过往快照使用模拟的月末对账单，本期按单项余额和持仓计算。 |
 | `.venv/bin/python scripts/start_local.py --demo` | [空白演示](http://127.0.0.1:5173/) · API 8000。离线行情，无预填持仓。 |
 
-两个演示选项都忽略外部的 `RICHMAN_*` 和 `OPENAI_*` 配置，每次新建临时归档，正常退出后删除。请勿录入个人数据或密钥。真实版沿用当前进程中导出的数据库路径、供应商、调度等配置。请为真实版和演示版保留独立数据库。若端口占用，可在启动命令后追加 `--port 5180 --api-port 8080`。也可以采用[分进程联调](#本地联调)或下方 Docker 方案。
+启动后在「系统设置 → 功能开关」选择功能。标有「重启后端后生效」的选项会在下次启动时应用。
+
+两个演示选项都忽略外部的 `RICHMAN_*` 和 `OPENAI_*` 配置，每次新建临时归档，正常退出后删除。请勿录入个人数据或密钥。真实版沿用当前进程中导出的数据库路径、供应商和额度等部署配置。请为真实版和演示版保留独立数据库。若端口占用，可在启动命令后追加 `--port 5180 --api-port 8080`。也可以采用[分进程联调](#本地联调)或下方 Docker 方案。
 
 ### 主动预警
 
-[事件传导](http://127.0.0.1:5174/workspace/radar)按研究问题汇总财报、宏观发布、利率和资金变化。每条路径保留原始观察、替代解释和下一项需要核实的数据。用 `--autopilot` 启动后，后台每分钟检查本机证据和到期任务。浏览器关闭后继续工作，终止后端即停止。[持续研究](http://127.0.0.1:5174/workspace/radar?view=agent)可跟进模型选择的观察指标。**模型费用和自动研判次数默认不限**，自动数据请求默认每天 16 次。浏览页面只读归档。打开[自动化与预算](http://127.0.0.1:5174/workspace/radar?view=controls)可暂停、调低额度、更改采集间隔或开启浏览器通知。
+[事件传导](http://127.0.0.1:5174/workspace/radar)按研究问题汇总财报、宏观发布、利率和资金变化。每条路径保留原始观察、替代解释和下一项需要核实的数据。在「系统设置 → 功能开关」启用主动预警后，后台每分钟检查本机证据和到期任务。浏览器关闭后继续工作，终止后端即停止。[持续研究](http://127.0.0.1:5174/workspace/radar?view=agent)可跟进模型选择的观察指标。**模型费用和自动研判次数默认不限**，自动数据请求默认每天 16 次。浏览页面只读归档。打开[自动化与预算](http://127.0.0.1:5174/workspace/radar?view=controls)可暂停、调低额度、更改采集间隔或开启浏览器通知。
 
 要加入 [AIHOT 财经采集器](integrations/aihot/README.md)，在项目根目录用 Node.js 24.22.1 或更高版本执行 `.venv/bin/python integrations/aihot/install.py --install`。未安装时仍可监测结构化数据。详见[信号、复核与隐私说明](docs/radar.md)。
+
+### AI 自动驾驶
+
+[AI 自动驾驶](http://127.0.0.1:5174/autopilot)面向一个月到一年的持有周期。它会把本地持仓和自选标的的仓位集中度、完整日线、近一个月收益、覆盖约一年时的收益、50 日趋势、研究信号和投资主题放进行动队列。持仓市值可按美元、人民币、港元、欧元、日元或英镑统一折算，真实汇率沿用净资产页的日线缓存。风险权重只使用 fresh 行情和 fresh 汇率，缺少汇率或过期数据会降级为人工复核。买入线索只表示分批建仓观察，减仓线索要求先核对失效条件。系统始终只读，不连接券商，也不会自动下单。
+
+页面默认每分钟刷新 live 数据。打开浏览器通知后，fresh 行情触发的买入、减仓和主题失效线索可以在页面外提醒。需要页面关闭后继续投递时，保持 Richman 服务和研究或雷达调度运行，并为 Web Push 配置 `RICHMAN_WEB_PUSH_SUBJECT`。通知只携带需要复核的摘要，失效的浏览器订阅会自动清理。demo 模式会明确标注样例数据，不会发送真实提醒。
+
+可在页面保存防守、均衡或成长风险偏好，选择净值基准币种，也可以单独设置单标的仓位上限、买入观察阈值和减仓复核阈值。偏好保存在本地研究库，修改采用版本校验。对应接口包括 `GET /api/v1/research/autopilot`、`PUT /api/v1/research/autopilot/preferences`、`GET /api/v1/research/autopilot/push/config` 和 Web Push 订阅接口。完整 wire format 以 `backend/openapi.json` 为准。
 
 ### 自动预警怎么用
 
@@ -46,7 +51,7 @@ npm --prefix frontend ci
 
 ### 低成本投研入口
 
-以下链接对应 `--claude-gateway` 的默认端口。已有公开归档时，从速览和复核开始。新库请按[首次同步步骤](#claude-code-公开数据研判)补充需要的数据。
+以下链接对应系统设置中启用 Claude 研究后的默认端口。已有公开归档时，从速览和复核开始。新库请按[首次同步步骤](#claude-code-公开数据研判)补充需要的数据。
 
 | 需要解决的问题 | 从这里开始 |
 | --- | --- |
@@ -56,7 +61,7 @@ npm --prefix frontend ci
 | 议息后利率如何变化？ | [议息前后利率分解](http://127.0.0.1:5174/workspace/claude?focus=policyPath)分开查看声明日和后续五个间隔，再到[通胀与就业](http://127.0.0.1:5174/workspace/claude?focus=inflation#joint-months)核查方向。 |
 | 资金流量与机构净仓是否同向？ | 在[资金与持仓](http://127.0.0.1:5174/workspace/claude/board?area=2)先核对统计期、计量单位和市场范围，避免将跨境交易、基金净发行与期货净仓直接相加。 |
 | 上一次研判能否经受新数据检验？ | [研判复核](http://127.0.0.1:5174/workspace/claude/review)保留原核查项和引用，可选择证据变化状态后打印。只有另行勾选并生成新研判才调用模型。 |
-| 对自己的组合影响多大？ | 以 `--claude-gateway --with-personal` 启动后看[持仓风险](http://127.0.0.1:5174/risk)。模型输入与个人持仓分开。合成持仓演练可单独运行 `--sample`，打开[风险样例](http://127.0.0.1:5173/risk)。 |
+| 对自己的组合影响多大？ | 在系统设置中启用 Claude 研究后看[持仓风险](http://127.0.0.1:5174/risk)。模型输入与个人持仓分开。合成持仓演练可单独运行 `--sample`，打开[风险样例](http://127.0.0.1:5173/risk)。 |
 
 ### 第一次使用
 
@@ -109,10 +114,8 @@ curl -fsS http://127.0.0.1:5173/api/v1/research/status
 | 变量 | 用途 |
 | --- | --- |
 | `RICHMAN_PORT` | 宿主机本地访问端口，默认 `5173`。 |
-| `RICHMAN_EQUITY_DIRECTORY` | 默认 `1`。设为 `0` 后停用美股目录搜索，已保存的标的仍可访问。 |
 | `RICHMAN_MASSIVE_CACHE` | Massive 缓存，容器内默认 `/var/cache/richman/massive-stocks.sqlite3`。 |
 | `RICHMAN_EQUITY_SESSION_CACHE` | 可选的完整美股日线缓存文件，默认不落盘。在容器内可指定 `/var/cache/richman/equity-session.sqlite3`。 |
-| `RICHMAN_CRYPTO_SOURCES` | 逗号分隔的加密货币行情源，配置值见下文。 |
 | `RICHMAN_POLYMARKET_WEBHOOK_URL` | 机会通知地址，默认不发送。 |
 | `RICHMAN_POLYMARKET_ALERTS_DB` | 通知去重库，容器内默认 `/var/cache/richman/polymarket-alerts.sqlite3`。自定义时使用 `/var/cache/richman/` 下的绝对路径以保留去重状态。 |
 | `RICHMAN_AIHOT_URL` | 可选的 AIHOT 实例地址，需与查询词一起配置。 |
@@ -142,7 +145,7 @@ docker compose run --rm --no-deps -T \
   python -m backend.research_backup restore \
   /backups/research-backup.sqlite3 /var/cache/richman/research-restored.sqlite3
 RICHMAN_RESEARCH_DB=/var/cache/richman/research-restored.sqlite3 \
-  RICHMAN_RESEARCH_AUTO=0 RICHMAN_RESEARCH_NOTIFICATION_URLS= RICHMAN_POLYMARKET_WEBHOOK_URL= \
+  RICHMAN_RESEARCH_NOTIFICATION_URLS= RICHMAN_POLYMARKET_WEBHOOK_URL= \
   docker compose up --wait
 ```
 
@@ -156,7 +159,7 @@ RICHMAN_RESEARCH_DB=/var/cache/richman/research-restored.sqlite3 \
 mkdir -p -m 700 research-backups
 .venv/bin/python -m backend.research_backup backup --public-only research-backups/public.sqlite3
 .venv/bin/python -m backend.research_backup restore research-backups/public.sqlite3 research-backups/recovered.sqlite3
-RICHMAN_PUBLIC_RESEARCH_DB="$PWD/research-backups/recovered.sqlite3" .venv/bin/python -m backend.research_public_check --gateway
+RICHMAN_PUBLIC_RESEARCH_DB="$PWD/research-backups/recovered.sqlite3" .venv/bin/python -m backend.research_public_check
 ```
 
 备份保留公开研究问题、证据、模型回复、费用和调用时间，请按私人文件存放。迁移前先等正在进行的研判与数据同步完成。旧备份不含之后的用量，请勿并行使用多个可写副本，以免分开计费和重复提交。检查器返回 `invalid_usage` 表示计数类型、金额范围或记录与回执不一致。保留原库，核对提供商账单和可信备份后再切换。检查不会修改数据。
@@ -166,18 +169,18 @@ RICHMAN_PUBLIC_RESEARCH_DB="$PWD/research-backups/recovered.sqlite3" .venv/bin/p
 
 在「系统设置 → 部署环境」中按变量名或用途搜索，可直接跳转到对应设置。
 
-打开「系统设置」即可管理 API 凭据、OpenAI 和自部署模型、AIHOT 新闻、SEC 与 RSS、宏观及财报来源、预测市场、通知、自动研究、美股目录、基础关注列表和币安衍生品。发布日历和手动添加的关注标的也在这里管理。
+在「功能开关」中选择后台自动研究、扩展美股目录、加密衍生品、Claude 研究、公司自动研究和主动预警，并配置 Claude 连接方式和 ACP 适配器。加密衍生品启用后，研究会读取币安 BTC 和 ETH 永续合约的标记价格、资金费率和未平仓量。
 
-同一项配置按 **非空环境变量 → 页面保存值 → 内置默认值** 的顺序读取。环境变量锁定对应项，移除变量或设为空并重启后端后，原有页面设置会重新生效。Compose 修改 `.env` 后运行 `docker compose up --wait` 以更新容器环境。API 密钥只从「API 凭据」读取，旧版密钥环境变量已停用。
+功能开关只读取系统设置。支持部署覆盖的数据源和服务参数按 **非空环境变量 → 页面保存值 → 内置默认值** 的顺序读取。Compose 修改 `.env` 后运行 `docker compose up --wait` 以更新容器环境。API 密钥只从「API 凭据」读取，旧版密钥环境变量已停用。
 
 | 页面操作 | 生效时间 |
 | --- | --- |
-| 修改自动研究、美股目录、预测市场供应商顺序或 Polymarket Webhook | 保存后重启后端。Compose 可运行 `docker compose restart backend`。 |
+| 修改标有重启提示的功能、预测市场供应商顺序或 Polymarket Webhook | 保存后重启后端。Compose 可运行 `docker compose restart backend`。 |
 | 修改其他第三方服务或研究参数 | 下一次请求或研究使用新值。已归档的报告和证据保持原样。 |
 
 API 凭据和第三方服务设置保存在研究库旁的 `<研究库文件名>.credentials` 文件中，权限为 `0600`。Compose 默认路径为 `/var/cache/richman/research-live.sqlite3.credentials`，随 `massive-cache` 卷持久化。研究归档备份不包含该文件，迁移时请单独妥善保管。页面不会回显已保存的 API 密钥、Apprise 地址和 Webhook 地址。供应商顺序、发布日历和手动添加的关注项保存在研究库中，随归档一起备份。
 
-数据模式（`RICHMAN_DATA_MODE`、`RICHMAN_POLYMARKET_MODE`）、数据库与缓存路径、端口和前端代理由部署环境决定。额外的模型受信任主机（`RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS`）、[CPI 本地文件与授权](docs/cpi-evidence.md)（`RICHMAN_CPI_LIVE_FILE`、`RICHMAN_CPI_LIVE_PROVIDER`、`RICHMAN_CPI_LIVE_AUTHORIZED`）和[只读 MCP 的真实数据权限](#只读-mcp)（`RICHMAN_MCP_LOCAL_DATA`）也只能在对应进程中配置。
+数据模式（`RICHMAN_DATA_MODE`）、数据库与缓存路径、端口和前端代理由部署环境决定。额外的模型受信任主机（`RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS`）、[CPI 本地文件与授权](docs/cpi-evidence.md)（`RICHMAN_CPI_LIVE_FILE`、`RICHMAN_CPI_LIVE_PROVIDER`、`RICHMAN_CPI_LIVE_AUTHORIZED`）和[只读 MCP 的真实数据权限](#只读-mcp)（`RICHMAN_MCP_LOCAL_DATA`）也只能在对应进程中配置。
 
 ### API 凭据
 
@@ -235,13 +238,15 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 | 变量 | 用途 |
 | --- | --- |
 | `RICHMAN_RESEARCH_DB` | 研究 SQLite 文件。Compose 默认使用独立的正式库 `/var/cache/richman/research-live.sqlite3`。自定义正式归档时使用命名卷内的真实数据归档路径。本机正式库默认为 `~/.cache/richman/research-live.sqlite3`，直接启动演示后端时为 `~/.cache/richman/research.sqlite3`。快速启动的两种演示使用临时库。 |
-| `RICHMAN_RESEARCH_AUTO` | 默认 `1`，设为 `0` 时由用户手动发起研究。 |
+| 后台自动研究 | 在「系统设置 → 功能开关」中切换，环境变量不再覆盖。 |
 | `RICHMAN_RESEARCH_INSTRUMENTS` | 逗号分隔的基础关注列表。默认关注 QQQ、SOXX、SPY、TLT、MU、WDC、BTC/USD 和 ETH/USD。手动添加的关注项另存在研究库中。主题、持仓、待评估预测和任务也可纳入标的。 |
 | `RICHMAN_RESEARCH_POLYMARKET_CONDITION` | 实时模式下研究报告使用的完整二元市场条件 ID。个别监控任务可指定市场和 Yes／No 结果。 |
 | `RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS` | 按完整条件 ID 索引的 JSON 对象。每项填写 `instruments`（已注册的标的 ID）、`reason`、`status`（`confirmed` 或 `candidate`），可选填 `topic`。只有已确认且未到市场截止时间的配置给信号关联标的。未配置的市场仍可按条件 ID 监控概率。 |
 | `RICHMAN_RESEARCH_NOTIFICATION_URLS` | 以空白分隔的研究通知 Apprise 地址，每个地址独立记录投递结果。 |
 | `RICHMAN_RESEARCH_APP_URL` | 通知中的报告访问地址，默认 `http://localhost:5173`。Compose 沿用 `RICHMAN_PORT`，快速启动脚本使用实际前端端口。在其他设备阅读通知时，设置为接收者能访问的 Richman 地址。 |
-| `RICHMAN_RESEARCH_DERIVATIVES` | 设为 `binance` 后读取 BTC、ETH 的 USDⓈ-M 永续标记价格、资金费率和未平仓量。 |
+| `RICHMAN_WEB_PUSH_VAPID_FILE` | Web Push VAPID 密钥文件。未设置时按研究库路径生成 `.vapid` 侧车文件并以 `0600` 保存。 |
+| `RICHMAN_WEB_PUSH_VAPID_PRIVATE_KEY` | 可选的 VAPID 私钥文件路径或 URL-safe 原始私钥。设置后优先使用它，公开密钥会由服务端推导。 |
+| `RICHMAN_WEB_PUSH_SUBJECT` | VAPID 联系标识，默认 `mailto:richman@localhost`。部署到公网时建议改成可接收邮件的地址。 |
 | `RICHMAN_SEC_USER_AGENT`、`RICHMAN_SEC_CIKS` | 启用 SEC EDGAR。用带联系邮箱的 User-Agent。CIK 为标的 ID 到 SEC CIK 的 JSON 对象，例如 `{"XNAS:MU":"723125"}`。省略映射时使用 AAPL 和 MU。 |
 | `RICHMAN_RESEARCH_RSS` | JSON 数组，每项包含 `name`、`url`、`nature`，可带 `instruments`。`nature` 取 `official`、`report` 或 `rumor`，用于标记官方 IR、媒体和传闻来源。 |
 | `RICHMAN_LOCAL_MODEL_URL`、`RICHMAN_LOCAL_MODEL` | 一起设置 OpenAI 兼容服务的 API 基础地址和模型名，例如 `http://127.0.0.1:11434/v1`。Docker Desktop 可用 `http://host.docker.internal:11434/v1`。模型需支持 Chat Completions JSON 输出。 |
@@ -291,7 +296,7 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 跟踪指定合约时，任务接口可用 `polymarketTracking` 保存合约截止时间和用户确认的关联依据，或只跟踪合约。滚动一小时模式使用一小时内最早的合格盘口作基线，按最多 30 分钟的间隔安排采样，为调度和上游延迟留出余量。同方向持续越过阈值只提醒一次，直到回到阈值内或反向越过阈值。合约关闭或到达截止时间后，任务自动停用。
 
-关联 BTC/USD 时，通知和报告引用同一盘口窗口内、两个时点之前最近已完成的 Coinbase Exchange 分钟收盘价。通过 `RICHMAN_CRYPTO_VENDORS` 或 `RICHMAN_CRYPTO_SOURCES` 启用 `coinbase` 可读取分钟线。端点缺失时标明同窗口行情缺失。
+关联 BTC/USD 时，通知和报告引用同一盘口窗口内、两个时点之前最近已完成的 Coinbase Exchange 分钟收盘价。通过 `RICHMAN_CRYPTO_VENDORS` 启用 `coinbase` 可读取分钟线。端点缺失时标明同窗口行情缺失。
 
 跟踪美光存储供需时，在「投资主题」选择 `XNAS:MU`，添加如「美光 GAAP 毛利率同比上升」的假设，并记录下次要核对的 DRAM／NAND 售价、出货量和成本。启用 SEC 后，研究报告从最近一份美光 10-Q／10-K 归档收入、GAAP 毛利率、期末库存和购置固定资产支出。从主题假设的引用可打开披露值、报表对照期间及 SEC 原文位置。业绩 8-K 的 Exhibit 99.1 提供管理层指引区间、点估计及公告所列对照财季。美光官网有同季电话会讲稿时，归档同时摘录管理层列出的原因并链接相应页码。
 
@@ -333,7 +338,7 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 在「个人持仓」记账，再生成包含持仓的报告。打开 `/risk?sessions=60&days=30`，或使用 `GET /api/v1/research/portfolio/risk`。两个参数分别控制回看的完整日收益期数（20–120）和截至当前时刻的买卖天数（1–365）。页面只读本机归档，刷新不会触发行情、新闻、宏观或模型请求。使用 `.venv/bin/python scripts/start_local.py --sample` 可直接查看样例。
 
-开启 `--claude-gateway --with-personal` 时，风险页只读独立公开库的收益率、议息日历与已核实的政策决定。同步美联储日历后，真实美元美股组以声明前一个交易日收盘为基准，回看声明日和之后第五个美股交易日（D5）的累计涨跌。「随后五日」按声明当日收盘至 D5 收盘的收益复合计算，剔除声明当日。2 年期和 10 年期美债只取和美股窗口起止日相同的观测，缺失留空。未核实的决定不当作利率维持不变。议息页单独按美债观测日排序，D5 日期可能不同。两个窗口都包含其他事件的影响。
+启用系统设置中的 Claude 研究并配置独立公开库时，风险页只读独立公开库的收益率、议息日历与已核实的政策决定。同步美联储日历后，真实美元美股组以声明前一个交易日收盘为基准，回看声明日和之后第五个美股交易日（D5）的累计涨跌。「随后五日」按声明当日收盘至 D5 收盘的收益复合计算，剔除声明当日。2 年期和 10 年期美债只取和美股窗口起止日相同的观测，缺失留空。未核实的决定不当作利率维持不变。议息页单独按美债观测日排序，D5 日期可能不同。两个窗口都包含其他事件的影响。
 
 - 按资产类别、报价币种及样例标记分组。以各标的最近完整收盘价乘持有量计算市值。缺价标的单列，组内日期错位时暂停风险计算。过期行情明确标出。N 期计算需要 N+1 根连续收盘价。
 - 「连续收盘价覆盖」核对所选窗口内每个标的可用的连续期数和日期。若最后收盘日相同、共同区间至少 20 期，可手动将所有组切换到较短的窗口。保留原买卖记录范围，不请求新行情。期末错位时不会退回旧估值日期。
@@ -374,7 +379,7 @@ Richman 将财报日美东零点以前、本机实际采集且来源尚未返回
 
 ### CPI 公告事件研究
 
-在「数据源管理」查看最近成功时间、已核实公告、缺期与下次重试，也可手动同步。真实模式下，开启 `RICHMAN_RESEARCH_AUTO=1` 后，现有调度器从 2023-11 参考月开始分批回填，并按天检查最近 90 天和未来 45 天。到期计划会提前安排检查，失败时退避重试。BLS 公告正文和 Table A 确认首发时间与四项初值。BLS 日历、FRED 和 ICS 只提供候选，未配置密钥时仍能通过公开源同步。独立的 ALFRED 公告日版本只用于核验。离线 demo 只读本地 CPI 记录，不会自动填充真实事件或联网。
+在「数据源管理」查看最近成功时间、已核实公告、缺期与下次重试，也可手动同步。在「系统设置 → 功能开关」开启后台自动研究后，现有调度器从 2023-11 参考月开始分批回填，并按天检查最近 90 天和未来 45 天。到期计划会提前安排检查，失败时退避重试。BLS 公告正文和 Table A 确认首发时间与四项初值。BLS 日历、FRED 和 ICS 只提供候选，未配置密钥时仍能通过公开源同步。独立的 ALFRED 公告日版本只用于核验。离线 demo 只读本地 CPI 记录，不会自动填充真实事件或联网。
 
 在「预测与回测 → 历史回放」选择「CPI 公告事件研究」。可指定时区明确的截止时间、参考月区间（最多 120 个月）或滚动 36 个月。默认按总体季调环比、`manual_verified` 来源、市场共识和 `strict_archive` 重建。没有合格预期仍可查看全部公告。预期按来源和类别单独选取，市场共识不使用模型估算或机构自家预测补缺。[预期来源、证据、授权边界与导入方法](docs/cpi-evidence.md)
 
@@ -386,17 +391,17 @@ Richman 将财报日美东零点以前、本机实际采集且来源尚未返回
 
 ### Claude Code 公开数据研判
 
-先启动本机网关，在仓库根目录运行 `.venv/bin/python scripts/start_local.py --claude-gateway`，打开[公开数据研判](http://127.0.0.1:5174/workspace/claude)。需要支持 `--restricted`、`--safe-mode`、`--json-schema` 和 `--max-budget-usd` 的 [Claude Code CLI](https://code.claude.com/docs/en/cli-reference)。未安装或未登录时仍可查阅公开指标和历史结果。该启动方式使用真实数据，关闭研究任务自动调度，默认另建 `~/.cache/richman/research-public.sqlite3`。如需自定义公开库，请设置 `RICHMAN_PUBLIC_RESEARCH_DB`。单独使用 `--claude-gateway` 会忽略通用的 `RICHMAN_RESEARCH_DB`，以免读入个人归档或将额度记入另一个库。离线演示不会联网研判。
+先按通常方式启动 Richman，在「系统设置 → 功能开关」选择 Claude 研究和本机网关，再打开[公开数据研判](http://127.0.0.1:5174/workspace/claude)。Claude 交互通过 Agent Client Protocol（ACP）连接 Claude ACP 适配器，适配器命令和参数也在该页面保存。未安装或未登录时仍可查阅公开指标和历史结果。切换功能后重启后端，离线演示不会联网研判。
 
-单库模式下，持仓和收支等页面新增的记录也保存在公开研判库中。侧栏和个人页面会提示当前模式。要使用已有个人账本，请从一开始就加 `--with-personal`，切换启动方式不会自动迁移记录。
+默认情况下，公开研判与个人记录共用研究库。需要分开存储时，请将 `RICHMAN_PUBLIC_RESEARCH_DB` 指向独立文件。切换路径不会自动迁移记录。
 
 1. 展开「数据源与同步用量」，可检查各来源的最新观测、核验时间、今日请求、正文大小和同步冷却期。查看总览只读取本机公开库。选择研究方向后点同步。网页按预览时的来源、快照、UTC 日期和请求范围核对后下载。跨日、快照被另一页更新或回退额度变化时，只重读本地数据。手动模式下，只有同步、补入缺失的历史公告和提取决议会为此页面下载数据。另行启用主动预警后，后台按独立的自动化额度更新共享公开缓存。重读本地数据、切换方向、查看分析指标和留档都不会触发模型调用。
 2. 核对观测期间、来源、完整研究提示词、模型与预算。按次勾选同意并点击「生成一次研判」。数据、模型、网关地址、UTC 预算日或预算上限变化后需要重新确认。调整预算不会使已完成的研判失效。关闭页面后已开始的后台调用仍可能完成，可重开页面检查。网络异常不会自动重发。
-3. 研判分为主要观察、反向解释和后续核查，点击 E 编号定位原始证据。系统会拦截不在当前证据集合内的编号，引用的语义是否成立仍需自行核对。结果仅供历史研究。留档固定当时的数值、链接和 CLI 报告的模型，源网站后来的修订不会覆盖已存数据。
+3. 研判分为主要观察、反向解释和后续核查，点击 E 编号定位原始证据。系统会拦截不在当前证据集合内的编号，引用的语义是否成立仍需自行核对。结果仅供历史研究。留档固定当时的数值、链接和 ACP agent 返回的模型，源网站后来的修订不会覆盖已存数据。
 
-在已保存的研报打开「核对模型请求」可分别查看配置模型与 CLI 报告模型、单次预留和估算费用，以及提交给 Claude Code 的系统提示、公开输入和输出格式。新记录另存 CLI 报告的缓存读写 token 数及耗时，缺项留空。只保留这些指定字段，不存 CLI 原始事件和环境变量。可单独导出 JSON，公开输入的 SHA-256 使用 prompt 字符串原始 UTF-8 字节。记录完整性校验用于发现本地内容意外变化，不能验证服务商身份。旧版记录只在原缓存键完全匹配时重建请求并明确标注。原有 TXT 与证据 CSV 不包含请求记录。
+在已保存的研报打开「核对模型请求」可分别查看配置模型与 ACP agent 返回的模型、单次预留和估算费用，以及提交给 Claude 的系统提示、公开输入和输出格式。新记录另存 ACP 返回的缓存读写 token 数及耗时，缺项留空。只保留这些指定字段，不存 ACP 原始事件和环境变量。可单独导出 JSON，公开输入的 SHA-256 使用 prompt 字符串原始 UTF-8 字节。记录完整性校验用于发现本地内容意外变化，不能验证服务商身份。旧版记录只在原缓存键完全匹配时重建请求并明确标注。原有 TXT 与证据 CSV 不包含请求记录。
 
-需要在正式持仓页回看美债敏感度时，可在上述启动命令后加 `--with-personal`。个人账本、持仓、行情和一般研究仍使用 `RICHMAN_RESEARCH_DB`（默认 `~/.cache/richman/research-live.sqlite3`），公开研判使用 `RICHMAN_PUBLIC_RESEARCH_DB`（默认 `~/.cache/richman/research-public.sqlite3`）。两个文件路径须不同。本机风控读取公共收益率，公开研判不会回读个人报告中的 FRED 数据，也不会复制持仓或交易。两种启动方式共用同一公开库时仅计算一份模型预算。普通部署也可单独指定 `RICHMAN_PUBLIC_RESEARCH_DB`。离线演示忽略该变量。
+需要在正式持仓页回看美债敏感度时，请在部署环境中配置独立的个人库和公开库路径。个人账本、持仓、行情和一般研究仍使用 `RICHMAN_RESEARCH_DB`（默认 `~/.cache/richman/research-live.sqlite3`），公开研判使用 `RICHMAN_PUBLIC_RESEARCH_DB`（例如 `~/.cache/richman/research-public.sqlite3`）。两个文件路径须不同。本机风控读取公共收益率，公开研判不会回读个人报告中的 FRED 数据，也不会复制持仓或交易。两种启动方式共用同一公开库时仅计算一份模型预算。普通部署也可单独指定 `RICHMAN_PUBLIC_RESEARCH_DB`。离线演示忽略该变量。
 
 | 方向 | 数据与计算 | 成功后同步间隔 |
 | --- | --- | --- |
@@ -528,14 +533,14 @@ SEC 半年、九个月累计须有匹配的 Q2、Q3 和期间长度，且与最�
 - 公开研判同步允许服务端用 gzip 压缩传输。用量按解压前读取的正文计量，缓存校验和证据仍以原始文档为准。压缩前后分别限制大小，截断、校验失败或额外压缩成员会令本次同步失败，保留上次有效记录。服务端可直接返回未压缩文档。压缩不减少请求计次。
 - 常规市场报告仅在单一宏观来源返回完整观测时，在当前进程复用同一截止日版本最多 6 小时。保留原始采集时间，换配置或重启后失效。发布日历、手动历史查询和公告初值核查不复用该缓存。
 
-- 专用启动命令等效于在真实模式启用 `RICHMAN_CLAUDE_ENABLED=1`、`RICHMAN_CLAUDE_PROFILE=local_gateway` 并关闭自动调度。仅从 `~/.claude/settings.json` 的 `env` 中取回指向显式端口的回环地址 `ANTHROPIC_BASE_URL`、配对的 `ANTHROPIC_AUTH_TOKEN` 和 `ANTHROPIC_DEFAULT_HAIKU_MODEL`。配置不完整时禁止请求。直接登录模式使用 `RICHMAN_CLAUDE_PROFILE=direct`，需保证 CLI 在受限模式下已登录。
-- Claude Code 负责执行。网关可以将 haiku 别名映射到其他模型。发送前展示配置映射，生成后展示 `modelUsage` 实际返回的标识。无法识别模型或格式、引用不符合要求时不会形成有效研报。网关决定最终路由和账单。
-- 手动单轮研判仅将固定研究问题、公开标的、观测日期、公开数值及口径交给 CLI。不给它加载 Richman MCP、工作树、个人持仓、交易、备注、密钥、新闻全文或上传资料。网关认证仅供 CLI 在隔离临时目录中使用。CLI 协议还可能带有会话标识、运行环境说明与随机工作目录名。本机网关模式将 HOME 和临时目录指向一次性目录，POSIX 上建立在 /tmp 下。只在可信本机运行，不要对外开放开发端口。
+- 在「系统设置 → 功能开关」启用 Claude 研究并选择 `local_gateway` 后，系统仅从 `~/.claude/settings.json` 的 `env` 中取回指向显式端口的回环地址 `ANTHROPIC_BASE_URL`、配对的 `ANTHROPIC_AUTH_TOKEN` 和 `ANTHROPIC_DEFAULT_HAIKU_MODEL`。配置不完整时禁止请求。直接登录模式选择 `direct`，需保证 CLI 在受限模式下已登录。
+- ACP agent 负责执行。网关可以将 haiku 别名映射到其他模型。发送前展示配置映射，生成后展示实际返回的模型标识。无法识别模型或格式、引用不符合要求时不会形成有效研报。网关决定最终路由和账单。
+- 手动单轮研判仅将固定研究问题、公开标的、观测日期、公开数值及口径交给 ACP agent。不给它加载 Richman MCP、工作树、个人持仓、交易、备注、密钥、新闻全文或上传资料。网关认证仅供 ACP agent 在隔离临时目录中使用。ACP 会话可能带有会话标识、运行环境说明与随机工作目录名。本机网关模式将 HOME 和临时目录指向一次性目录，POSIX 上建立在 /tmp 下。只在可信本机运行，不要对外开放开发端口。
 - **单次、每日和每月模型费用默认不限。** 可在工作台的「模型与预算」设置本库上限，留空采用服务器设置。服务器可分别设置 `RICHMAN_CLAUDE_CALL_USD` 和 `RICHMAN_CLAUDE_DAY_USD`，每项可填 0.001 到 10 美元，填 0 或非法值会停用新请求。旧的明确限额继续生效。
-- 未设单次上限时，按 CLI 已知估算累计。若只设日或月上限，向 CLI 传入剩余可用金额。设置单次上限后按该金额预留，失败也保留占用，估算高于预留时取较高值。费用未知的请求单列。一次 CLI 会话可能包含多次推理，**本地限额不能保证最终账单金额**。多个数据库独立计数。
-- 按 [CLI 参数](https://code.claude.com/docs/en/cli-reference) 与[环境变量](https://code.claude.com/docs/en/env-vars)，手动单轮模式使用 `--max-turns 1`、`CLAUDE_CODE_MAX_RETRIES=0`、`MAX_STRUCTURED_OUTPUT_RETRIES=1`，限制终端研判的轮次及重试。升级 CLI 后可运行 `RICHMAN_TEST_CLAUDE_CLI=1 .venv/bin/python -m unittest backend.tests.test_claude_acceptance -v`，用本机回环服务、虚拟令牌与合成样本核对一次成功、限流和无效结构的实际请求数。测试不加载真实网关或个人归档，不能证明外部网关不会自行重试。
+- 未设单次上限时，按 ACP agent 返回的估算累计。若只设日或月上限，向 agent 传入剩余可用金额。设置单次上限后按该金额预留，失败也保留占用，估算高于预留时取较高值。费用未知的请求单列。一次 ACP 会话可能包含多次推理，**本地限额不能保证最终账单金额**。多个数据库独立计数。
+- ACP agent 的模型和重试策略由适配器配置。Richman 只负责传递结构化研究提示、只读 MCP 工具和预算边界。测试不加载真实网关或个人归档，不能证明外部 agent 不会自行重试。
 - 同一网关配置模型、问题、提示词结构、证据与来源链接复用已成功的结果。手动工作台不自动重试或定时生成研判。启动主动模式才会运行[持续研究](docs/radar.md#持续研究)。更换数据、问题或模型会要求重新核对。
-- `RICHMAN_CLAUDE_MONTH_USD` 为可选的本库 UTC 自然月额度。未设置时不限制月费用。若填写，允许 0.001 到 310 美元，填 0 或非法值将阻止新调用。月度和每日预留在同一写入事务中检查。已保存的结果仍能复用。工作台按日列出本月数据请求、CLI 调用和未报价次数，可在本机导出仅含用量的 CSV。
+- `RICHMAN_CLAUDE_MONTH_USD` 为可选的本库 UTC 自然月额度。未设置时不限制月费用。若填写，允许 0.001 到 310 美元，填 0 或非法值将阻止新调用。月度和每日预留在同一写入事务中检查。已保存的结果仍能复用。工作台按日列出本月数据请求、ACP 调用和未报价次数，可在本机导出仅含用量的 CSV。
 - 每份主证据输入最多 64 项、12,000 字节，重复指标不发送。长表按相邻期间和来源合并公共字段，保留各行引用号。提示词字节仅计算公开证据与研究问题的 JSON，不含系统提示、结构约束和 CLI 自身开销。实际 token 消耗以 CLI 回执和网关记录为准。
 
 在「按实际模型和数据来源核账」中可按 UTC 月份查看及导出用量。数据来源按请求次数与正文大小汇总，SEC 的不同公司合并。模型按 CLI 返回的实际标识分组，多模型结果只计一次，失败仍保留占用，未取得有效模型标识时列入未确认项。同时设置单次和周期上限时，按剩余日、月额度中的较小者除以单次额度，向下取整估算次数，不保证等于最终账单。
@@ -591,18 +596,18 @@ docker compose exec -T backend python -m backend.research_mcp
 #### 离线核查公开归档
 
 ```sh
-.venv/bin/python -m backend.research_public_check --gateway --require curve inflation MU
+.venv/bin/python -m backend.research_public_check --require curve inflation MU
 # 同时要求指定公司的两组四季损益和现金流均完整
-.venv/bin/python -m backend.research_public_check --gateway --require-quarters AAPL MSFT NVDA MU
+.venv/bin/python -m backend.research_public_check --require-quarters AAPL MSFT NVDA MU
 # 通过 stdio 核对独立公开服务的工具权限、全量证据、逐条引用及四组版本
-.venv/bin/python -m backend.research_public_check --gateway --verify-mcp
+.venv/bin/python -m backend.research_public_check --verify-mcp
 ```
 
 `--verify-mcp` 只启动本仓库的公开 MCP 进程，最长等待 30 秒。输出中的 `available` 为有合格证据的主题数，`citations` 为按各主题编号核对的条数，跨主题可能重复。缺失主题在两端一致时可通过核对，要求特定主题有数可同时传入 `--require`。核对期间库有写入将返回 `archive_changed`，待同步结束再执行。
 
 `routing` 汇总已验证的成功研判。网关配置与 CLI 返回的模型标识按原文比较，分别计入 `matched` 和 `different`。直接登录计入 `direct`，无法还原原配置的旧记录计入 `unverified`。模型标识不同也可能源于版本别名或多模型调用，网页会在研判结果中提醒核对。
 
-检查器仅以只读方式打开 `RICHMAN_PUBLIC_RESEARCH_DB` 或默认公开库，不读取个人持仓。它按当前本机网关配置检查证据是否合格、能否复用、输入字节数、归档引用与今日额度。它不执行 Claude、不联网，不验证服务商登录状态或账单。`--require` 可省略，主题与上述 MCP 相同，检查范围仅含公开源和四家发行人公告。成功退出码为 0，归档异常为 1，指定主题缺少合格证据为 2。默认关闭的外部源不会被自动刷新。
+检查器仅以只读方式打开 `RICHMAN_PUBLIC_RESEARCH_DB` 或默认公开库，不读取个人持仓。它按「系统设置 → 功能开关」中保存的 Claude 配置检查证据是否合格、能否复用、输入字节数、归档引用与今日额度。它不执行 Claude、不联网，不验证服务商登录状态或账单。`--require` 可省略，主题与上述 MCP 相同，检查范围仅含公开源和四家发行人公告。成功退出码为 0，归档异常为 1，指定主题缺少合格证据为 2。默认关闭的外部源不会被自动刷新。
 
 #### 通过本机 Claude Code 复测所有主题
 
@@ -633,22 +638,13 @@ bash scripts/claude_sample.sh
 python3.13 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
 richman_demo_dir=$(mktemp -d)
-env -u RICHMAN_CRYPTO_SOURCES \
-  -u RICHMAN_EQUITY_VENDORS -u RICHMAN_CRYPTO_VENDORS -u RICHMAN_NEWS_VENDORS -u RICHMAN_FX_VENDORS \
-  -u RICHMAN_FILINGS_VENDORS -u RICHMAN_MACRO_VENDORS -u RICHMAN_PREDICTION_VENDORS \
-  -u RICHMAN_AIHOT_URL -u RICHMAN_AIHOT_QUERIES -u RICHMAN_SEC_USER_AGENT -u RICHMAN_SEC_CIKS -u RICHMAN_RESEARCH_RSS \
-  -u RICHMAN_RESEARCH_DERIVATIVES -u RICHMAN_LOCAL_MODEL_URL -u RICHMAN_LOCAL_MODEL \
-  -u RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS \
-  -u RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS -u RICHMAN_LOCAL_MODEL_MAX_TOKENS \
-  -u RICHMAN_BRIEF_NOTIFICATION_URLS -u RICHMAN_RESEARCH_NOTIFICATION_URLS -u RICHMAN_RESEARCH_APP_URL \
-  -u RICHMAN_POLYMARKET_WEBHOOK_URL -u RICHMAN_RESEARCH_POLYMARKET_CONDITION -u RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS \
-  -u RICHMAN_RESEARCH_AUTO -u RICHMAN_RESEARCH_INSTRUMENTS -u RICHMAN_EQUITY_DIRECTORY -u RICHMAN_PORT -u OPENAI_MODEL \
-  RICHMAN_DATA_MODE=demo RICHMAN_POLYMARKET_MODE=demo \
+env -i PATH="$PATH" HOME="$richman_demo_dir" \
+  RICHMAN_DATA_MODE=demo \
   RICHMAN_RESEARCH_DB="$richman_demo_dir/research.sqlite3" \
   .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-另开一个终端，在仓库根目录使用 Node.js 22.12 或更新版本启动界面。
+另开一个终端，在仓库根目录使用 Node.js 22.22 或更新版本启动界面。
 
 ```sh
 npm --prefix frontend ci
@@ -672,6 +668,13 @@ OpenAPI 契约位于 `backend/openapi.json`，运行时可从 `http://127.0.0.1:
 | `GET /api/v1/instruments/{id}/overview` | 返回 `snapshotId`、最多 252 根日 K、逐日 `indicators`、新闻、两组来源状态和 `evidence`。日 K 与指标按 `sessionDate` 升序，可按日期关联。 |
 | `GET /api/v1/instruments/{id}/quote` | 返回最新美股报价的 `source`、`price`、`asOf` 和 `dayChangePct`。无可用报价时返回 `null`。 |
 | `POST /api/v1/instruments/{id}/brief` | 传入 `{ "snapshotId": "…" }`，返回中文观察、风险、下一步研究建议和局限。 |
+| `GET /api/v1/research/agent/tools` | 列出多轮分析器可用的只读工具、参数 JSON Schema 和数据权限范围。 |
+| `POST /api/v1/research/agent/tasks` | 传入问题，可选 `maxRounds`、`maxToolCalls`、`scopes` 和 `template`。接口立即返回后台任务，模型会在受控轮次内选择工具、接收结果并生成带证据引用的研究结论。 |
+| `GET /api/v1/research/agent/tasks/{id}` | 读取已归档的任务结果、工具调用轨迹、证据和局限。 |
+| `GET /api/v1/research/agent/tasks/{id}/events` | 通过 SSE 接收任务状态、工具调用和最终结果快照。无状态变化时发送 `: heartbeat` 注释保持连接。 |
+| `POST /api/v1/research/agent/tasks/{id}/cancel` | 请求取消排队中或执行中的任务。 |
+| `GET /api/v1/research/agent/tasks` | 返回任务监控面板需要的队列计数、并发度、最早排队时间、下次重试时间和最近任务。可用 `status`、`limit` 过滤。 |
+| `POST /api/v1/research/agent/tasks/{id}/retry` | 管理员将失败、待复核或已取消的任务重新排队。设置 `RICHMAN_AGENT_ADMIN_TOKEN` 后需通过 `X-Richman-Admin` 传入相同令牌。 |
 
 同一服务进程内，多个页面查看相同交易对时共用上游连接。美元交易对的 Coinbase 推送受限或中断时，自动改为每 15 秒查询[最近一笔成交](https://docs.cdp.coinbase.com/api-reference/exchange-api/rest-api/products/get-product-ticker)，标为「定时」，每 8 次查询后尝试恢复推送。推送与查询都使用交易所提供的成交时间。
 
@@ -688,6 +691,22 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS:AAPL/brief \
   -H 'Content-Type: application/json' \
   --data "{\"snapshotId\":\"$richman_snapshot_id\"}"
 ```
+
+多轮分析器需要先配置本地研究模型。工作台的「自主分析」模式会在同一任务中多轮调用结构化只读工具，当前覆盖研究档案、股票与加密资产概览、宏观序列、价格回放、组合风险和 Polymarket。模型不会接触数据库连接、文件路径或凭据。组合工具需要显式传入 `scopes` 中的 `portfolio`。
+
+```sh
+curl -fsS http://127.0.0.1:8000/api/v1/research/agent/tasks \
+  -H 'Content-Type: application/json' \
+  --data '{"question":"比较 AAPL 最近的行情、研究报告和财务事件，列出支持判断的证据与下一步核查","maxRounds":4,"maxToolCalls":8}'
+```
+
+跨资产模板可以直接传入 `template`，例如 `{"template":"cross_asset"}`。工作台中的「跨资产共振」按钮会自动填入该模板，并优先要求模型比较传统资产、Crypto 和 Polymarket 的共振与背离。
+
+后台任务使用 SQLite 持久队列和原子租约认领，多个后端进程可以共享同一队列。默认最多同时执行 2 个任务，可用 `RICHMAN_AGENT_MAX_CONCURRENCY` 调整，范围为 1 到 16。提交请求支持 `priority`（0 到 100，默认 50）和 `maxRetries`（0 到 5，默认 2）。失败任务按指数退避自动重试，重试间隔可用 `RICHMAN_AGENT_RETRY_BACKOFF_SECONDS` 调整。执行租约默认 120 秒，可用 `RICHMAN_AGENT_LEASE_SECONDS` 调整，模型执行期间会自动续租。服务启动或进程异常退出后，会重新认领已过期或没有租约的 `queued` 和 `running` 任务，并保留原任务 ID。恢复任务会从已保存的请求重新执行，不能恢复进程内的模型上下文。SSE 心跳默认每 15 秒发送一次，可用 `RICHMAN_AGENT_SSE_HEARTBEAT_SECONDS` 调整。
+
+Claude 交互使用 ACP。安装 `agent-client-protocol` 和 Claude ACP 适配器后，在「系统设置 → 功能开关」填写适配器命令和参数，重启后端即可生效。未配置 ACP agent 时不会启动 Claude 任务模型。
+
+后台自主分析也会优先使用真实 ACP Claude 适配器。任务监控页显示队列指标和最近任务，失败、待复核或取消的任务可以在管理员令牌验证后手动重试。设置 `RICHMAN_AGENT_ADMIN_TOKEN` 启用令牌保护，开发环境未设置时保留单用户本地操作。使用 `RICHMAN_TEST_REAL_ACP=1 .venv/bin/python -m unittest backend.tests.test_research_acp_acceptance -v` 或直接运行 `RICHMAN_ACP_ACCEPTANCE=1 .venv/bin/python scripts/acceptance_acp.py` 验证真实 ACP 端到端链路。该验收会调用外部 Claude 适配器，可能产生服务商费用。
 
 ## 解读完成通知
 
@@ -754,7 +773,7 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 
 使用 `GET /api/v1/instruments` 查找 `assetClass=crypto`，再通过概览接口读取 `CRYPTO:BTC-USD`、`CRYPTO:ETH-USD`、`CRYPTO:BTC-USDT` 或 `CRYPTO:ETH-USDT`。页面从 `instrument.quote` 读取报价币种，从 `marketMeta.venue` 读取交易场所。日线按 UTC 划日，包含已收盘的周末，`marketMeta.through` 为最后一根日线结束的 UTC 零点。当前交易对提供日 K、指标和解读，新闻面板显示接入状态。
 
-在目标运行地核对访问和用途许可后，可用 `RICHMAN_CRYPTO_VENDORS` 配置尝试顺序。旧配置 `RICHMAN_CRYPTO_SOURCES` 非空且新变量未设置时，沿用旧配置的来源集合和旧版优先级。正式版缺少可用上游时报告不可用。演示版默认使用本地合成数据。
+在目标运行地核对访问和用途许可后，可用 `RICHMAN_CRYPTO_VENDORS` 配置尝试顺序。正式版缺少可用上游时报告不可用。演示版默认使用本地合成数据。
 
 | 配置值 | 报价币 | 场所和凭据 |
 | --- | --- | --- |
@@ -764,7 +783,7 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 | `okx` | USDT 首选 | 欧易（OKX Spot）官方公共现货行情，无 Key，使用 `1Dutc`。 |
 | `binance` | USDT 备选 | 币安（Binance Spot）官方公共现货行情，无 Key。 |
 
-例如 `RICHMAN_CRYPTO_SOURCES=massive,coinbase` 启用 USD 主备。启用多源时，优先使用覆盖最近已收盘 UTC 日且可预热 SMA50 的完整连续序列。回退后根据所选来源的整段行情重算指标，短历史只计算有足够样本的值。加密行情缓存保存在服务进程内，真实证据留在本机。
+例如 `RICHMAN_CRYPTO_VENDORS=massive,coinbase` 启用 USD 主备。启用多源时，优先使用覆盖最近已收盘 UTC 日且可预热 SMA50 的完整连续序列。回退后根据所选来源的整段行情重算指标，短历史只计算有足够样本的值。加密行情缓存保存在服务进程内，真实证据留在本机。
 
 ## AIHOT 新闻
 
@@ -804,7 +823,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/instruments/XNAS%3AAAPL/overview
 
 从列表打开两个样例，核对标题旁的「本地样例」和上述结果。可直接访问 `/prediction-markets/<conditionId>` 复验详情。后端离线样例的来源为合成机构。官方子市场及判定来源链接、缺失行情、争议和均分兑付可用 `backend/tests/test_polymarket.py` 的固定模拟上游用例复跑。
 
-Docker 默认读取 Polymarket 官方公共 API。直接启动后端时，可将 `RICHMAN_POLYMARKET_MODE` 设为 `live` 启用官方 API。本地联调默认使用 `demo`。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
+正式模式默认读取 Polymarket 官方公共 API。可在系统设置中调整预测市场数据源顺序。本地联调默认使用 `demo`。真实模式的列表读取未关闭市场，已关闭市场可通过完整条件 ID 打开。行情缓存 30 秒，市场元数据、澄清和结算缓存 60 秒。行情刷新失败时，详情继续显示可用的规则和来源，并标明报价缺失。
 
 ### 新事件机会通知
 

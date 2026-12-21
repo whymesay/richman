@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from math import isfinite
-from os import environ
 from time import monotonic
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -776,15 +775,10 @@ async def prediction_lifespan(app: FastAPI):
     order = preferences.orders.get("prediction", ()) if preferences else ()
     order = order or vendor_order("RICHMAN_PREDICTION_VENDORS", PREDICTION_VENDORS)
     if not order:
-        mode = environ.get("RICHMAN_POLYMARKET_MODE", "demo")
-        if mode == "demo":
-            engine.active_prediction_order = ("demo",)
-            app.state.prediction_markets = PredictionMarkets(DemoPolymarket())
-            yield
-            return
-        if mode != "live":
-            raise ValueError("RICHMAN_POLYMARKET_MODE must be demo or live")
-        order = ("polymarket",)
+        engine.active_prediction_order = ("demo",)
+        app.state.prediction_markets = PredictionMarkets(DemoPolymarket())
+        yield
+        return
 
     engine.active_prediction_order = order
     async with AsyncExitStack() as stack:

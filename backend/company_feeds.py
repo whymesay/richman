@@ -1,7 +1,7 @@
 """Public inputs only. No portfolio fields, personal sources, model text or arbitrary URLs."""
 
 from collections import defaultdict
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from math import isfinite
 import re

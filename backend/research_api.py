@@ -1,12 +1,14 @@
 import asyncio
 import csv
 import sqlite3
+import os
+import secrets
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from io import StringIO
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -14,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from .credentials import ApiCredential, CredentialProvider
@@ -36,7 +39,7 @@ from .research_metrics import (
     prediction_close_at, prediction_window, summarize_predictions, trailing_completed_closes,
 )
 from .research_models import (
-    AnswerFavorite, AnswerPage,
+    AgentTaskMonitor, AgentTaskRequest, AgentTaskResult, AgentToolDefinition, AnswerFavorite, AnswerPage,
     CalendarSubscriptionsEdit, Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, MarkStatus, ModelDiagnostic,
     Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput, ReportClaimRef, ReportSummary, ResearchPeriod, ResearchQuery,
     ResearchReport, RunRecord, RunRequest, SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit,
@@ -50,6 +53,8 @@ from .research_risk import RiskReview, portfolio_review
 from .research_screener import ResearchScreener, build_screener
 from .research_sources import GDELT_MACRO_SOURCE, CalendarRelease, FundamentalFact, MacroSeries
 from .research_store import ArchiveFilters, ArchivePage, ResearchConflict
+from .research_tasks import AgentRetryRejected, AgentUnavailable, ResearchTaskManager
+from .research_tools import build_research_tool_registry
 
 
 router = APIRouter(prefix="/api/v1/research", tags=["Research terminal"])
@@ -61,6 +66,13 @@ def engine_from(request: Request) -> ResearchEngine:
 
 Engine = Annotated[ResearchEngine, Depends(engine_from)]
 Markets = Annotated[PredictionMarkets, Depends(get_prediction_markets)]
+
+
+def task_manager_from(request: Request) -> ResearchTaskManager:
+    return request.app.state.agent_tasks
+
+
+TaskManager = Annotated[ResearchTaskManager, Depends(task_manager_from)]
 ARCHIVE_PAGINATION = {200: {"headers": {
     "Previous-Cursor": {"description": "Cursor for the previous page", "schema": {"type": "string"}},
     "Next-Cursor": {"description": "Cursor for the next page", "schema": {"type": "string"}},
@@ -685,6 +697,85 @@ async def workspace(query: ResearchQuery, engine: Engine) -> WorkspaceResult:
         raise HTTPException(422, "invalid_workspace_date_range") from exc
     await run_in_threadpool(engine.store.save_workspace_answer, answer)
     return answer
+
+
+@router.get("/agent/tools", response_model=list[AgentToolDefinition])
+def agent_tools(engine: Engine) -> list[AgentToolDefinition]:
+    """List the read-only tools available to the analyst executor."""
+    return build_research_tool_registry(engine).definitions()
+
+
+@router.post("/agent/tasks", status_code=202, response_model=AgentTaskResult,
+             responses={503: {"model": ApiError, "description": "Agent model unavailable (agent_unavailable)."}})
+async def run_agent_task(request: AgentTaskRequest, manager: TaskManager) -> AgentTaskResult:
+    try:
+        return await manager.submit(request)
+    except AgentUnavailable:
+        raise HTTPException(503, "agent_unavailable") from None
+
+
+@router.get("/agent/tasks", response_model=AgentTaskMonitor)
+async def monitor_agent_tasks(
+    manager: TaskManager,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=40, ge=1, le=100),
+) -> AgentTaskMonitor:
+    if status is not None and status not in {"queued", "running", "completed", "failed", "needs_review", "cancelled"}:
+        raise HTTPException(422, "invalid_agent_task_status")
+    return await manager.monitor(limit=limit, status=status)
+
+
+def _require_agent_admin(request: Request) -> None:
+    expected = os.getenv("RICHMAN_AGENT_ADMIN_TOKEN", "").strip()
+    if expected and not secrets.compare_digest(request.headers.get("X-Richman-Admin", ""), expected):
+        raise HTTPException(403, "agent_admin_required")
+
+
+@router.get("/agent/tasks/{task_id}", response_model=AgentTaskResult)
+def agent_task(task_id: str, manager: TaskManager) -> AgentTaskResult:
+    task = manager.get(task_id)
+    if task is None:
+        raise HTTPException(404, "agent_task_not_found")
+    return task
+
+
+@router.post("/agent/tasks/{task_id}/cancel", response_model=AgentTaskResult)
+async def cancel_agent_task(task_id: str, manager: TaskManager) -> AgentTaskResult:
+    task = await manager.cancel(task_id)
+    if task is None:
+        raise HTTPException(404, "agent_task_not_found")
+    return task
+
+
+@router.post("/agent/tasks/{task_id}/retry", status_code=202, response_model=AgentTaskResult,
+             responses={403: {"model": ApiError, "description": "Administrator token required."},
+                        409: {"model": ApiError, "description": "Task cannot be retried in its current state."}})
+async def retry_agent_task(task_id: str, request: Request, manager: TaskManager) -> AgentTaskResult:
+    _require_agent_admin(request)
+    try:
+        task = await manager.retry(task_id)
+    except AgentRetryRejected:
+        raise HTTPException(409, "agent_task_not_retryable") from None
+    if task is None:
+        raise HTTPException(404, "agent_task_not_found")
+    return task
+
+
+@router.get("/agent/tasks/{task_id}/events", response_class=StreamingResponse,
+            responses={404: {"model": ApiError, "description": "Unknown agent task (agent_task_not_found)."}})
+async def agent_task_events(task_id: str, manager: TaskManager) -> StreamingResponse:
+    if manager.get(task_id) is None:
+        raise HTTPException(404, "agent_task_not_found")
+
+    async def events():
+        async for state in manager.stream(task_id):
+            if state is None:
+                yield ": heartbeat\n\n"
+            else:
+                yield f"event: {state.status}\ndata: {state.model_dump_json()}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.get("/workspace/{answer_id}", responses={

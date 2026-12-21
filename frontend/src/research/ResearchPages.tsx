@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ArrowUpRight, BellRing, Bot, CalendarDays, ChartNoAxesCombined, CircleDot, History, KeyRound, Landmark,
-  Layers, Newspaper, Plus, Send, Server, SlidersHorizontal, Timer, TrendingUpDown,
+  Layers, Newspaper, Plus, Send, Server, SlidersHorizontal, Timer, ToggleRight, TrendingUpDown,
 } from 'lucide-react';
 import { Form, Link, useActionData, useLoaderData, useLocation, useNavigate, useNavigation, useSearchParams } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
@@ -17,7 +17,7 @@ import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
 import type { Instrument } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
-import { readResearch, readTasks, syncCpi, writeResearch } from './api';
+import { agentTaskEventsPath, cancelAgentTask, loadAgentMonitor, readResearch, readTasks, retryAgentTask, syncCpi, writeResearch } from './api';
 import { WorkspaceDates } from './WorkspaceDates';
 import { AnswerList } from './AnswerHistory';
 import { MacroCalendar, MacroDetailsButton, MacroExplorer } from './MacroExplorer';
@@ -25,10 +25,11 @@ import { RefreshReport } from './boards/RefreshReport';
 import { CredentialEditor } from './CredentialEditor';
 import { DeploymentReference, IntegrationEditor } from './IntegrationEditor';
 import './settings.css';
+import './workspace.css';
 import { FeedRoutes } from './FeedRoutes';
 import { EventFeed } from './EventFeed';
 import type {
-  CalendarSubscription, CounterEvidenceDecision, CpiSync, Evidence, FinancialEvent, Hypothesis, MacroSeries,
+  AgentTaskMonitor, AgentTaskResult, CalendarSubscription, CounterEvidenceDecision, CpiSync, Evidence, FinancialEvent, Hypothesis, MacroSeries,
   Monitor, MonitorDraft, Period,
   Report, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
@@ -378,8 +379,62 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
   </form>;
 }
 
+function AgentQueuePanel({ initial }: { initial: AgentTaskMonitor }) {
+  const [monitor, setMonitor] = useState(initial);
+  const [adminToken, setAdminToken] = useState('');
+  const [retrying, setRetrying] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  useEffect(() => setMonitor(initial), [initial]);
+  useEffect(() => {
+    if (!monitor.metrics.queued && !monitor.metrics.running) return;
+    const timer = window.setInterval(() => {
+      void loadAgentMonitor().then(setMonitor).catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [monitor.metrics.queued, monitor.metrics.running]);
+  async function retry(id: string) {
+    setRetrying(id);
+    setRetryError(null);
+    try {
+      const task = await retryAgentTask(id, adminToken);
+      setMonitor((current) => ({ ...current, tasks: current.tasks.map((item) => item.id === id ? task : item) }));
+    } catch (error) {
+      setRetryError(error instanceof Error && error.message === 'agent_admin_required'
+        ? '管理员令牌不正确。' : '任务重新排队失败。');
+    } finally {
+      setRetrying(null);
+    }
+  }
+  const metrics = monitor.metrics;
+  const statusLabel: Record<AgentTaskResult['status'], string> = {
+    queued: '排队中', running: '执行中', completed: '已完成', failed: '失败', needs_review: '待复核', cancelled: '已取消',
+  };
+  return <Panel title="自主分析队列" action={<span className="research-tag" data-tone={metrics.running ? undefined : 'quiet'}>
+    {metrics.running} / {metrics.concurrency} 执行中
+  </span>}>
+    <div className="research-meta agent-queue-metrics">
+      <span>排队 {metrics.queued}</span><span>失败 {metrics.failed}</span><span>待复核 {metrics.needsReview}</span>
+      <span>完成 {metrics.completed}</span><span>工作进程 {metrics.activeWorkers}</span>
+      {metrics.oldestQueuedAt && <span>最早排队 <UtcTime value={metrics.oldestQueuedAt} /></span>}
+      {metrics.nextRetryAt && <span>下次重试 <UtcTime value={metrics.nextRetryAt} /></span>}
+    </div>
+    {retryError && <Notice tone="warning">{retryError}</Notice>}
+    <label className="research-field agent-admin-token"><span>管理员令牌（可选）</span>
+      <input type="password" value={adminToken} onChange={(event) => setAdminToken(event.currentTarget.value)} placeholder="仅在服务端配置 RICHMAN_AGENT_ADMIN_TOKEN 时填写" />
+    </label>
+    {monitor.tasks.length ? <ul className="research-list">{monitor.tasks.slice(0, 8).map((task) => <li className="research-list-item" key={task.id}>
+      <div className="research-row-title"><strong>{task.question}</strong><span className="research-tag">{statusLabel[task.status]}</span></div>
+      <p className="research-meta"><span>优先级 {task.priority}</span><span>尝试 {task.attempts}</span><span>工具 {task.toolCalls}</span><span><UtcTime value={task.createdAt} /></span></p>
+      {(task.status === 'failed' || task.status === 'needs_review' || task.status === 'cancelled') &&
+        <button className="secondary-button" type="button" disabled={retrying === task.id} onClick={() => void retry(task.id)}>
+          {retrying === task.id ? '正在重新排队…' : '管理员重试'}
+        </button>}
+    </li>)}</ul> : <StatePanel layout="compact" title="暂无自主分析任务" />}
+  </Panel>;
+}
+
 export function AgentsPage() {
-  const { tasks: initial, instruments, theses, settings, source, market } = useLoaderData<typeof loadMonitors>();
+  const { tasks: initial, instruments, theses, settings, source, market, agentMonitor } = useLoaderData<typeof loadMonitors>();
   const [draft, setDraft] = useState<MonitorDraft | Monitor | null>(null);
   const [version, setVersion] = useState(0);
   const [saved, setSaved] = useState(false);
@@ -412,6 +467,7 @@ export function AgentsPage() {
   </PageHeading>
     <NewResearchNotice reportId={latestReportId} initialId={initialReportId} />
     <Feedback {...action} /><Feedback message={saved ? '自动研究任务已保存。' : undefined} />
+    <AgentQueuePanel initial={agentMonitor} />
     <div className="research-grid research-grid-wide">
       {sourceDraft && origin ? <Panel title={market ? '合约跟踪草稿' : '监控草稿'}>
         {source && <ArchivedClaim source={source} />}
@@ -579,20 +635,23 @@ export function MacroPage() {
 }
 
 export function WorkspacePage() {
-  const { result, recent } = useLoaderData<typeof loadWorkspace>();
+  const { result, agentTask, recent } = useLoaderData<typeof loadWorkspace>();
   const { state } = useLocation();
   const feedback = useActionData<typeof submitWorkspace>();
   const busy = useNavigation().formMethod === 'POST';
   const [query] = useSearchParams();
-  const draft = result ? '' : correlationDraft(query);
+  const draft = result || agentTask ? '' : correlationDraft(query);
   const [question, setQuestion] = useState(draft);
-  useEffect(() => { if (!result) setQuestion(draft); }, [draft, result]);
+  const [mode, setMode] = useState<'workspace' | 'agent'>(agentTask ? 'agent' : 'workspace');
+  const [template, setTemplate] = useState<'cross_asset' | null>(agentTask?.template ?? null);
+  const [priority, setPriority] = useState(agentTask?.priority ?? 50);
+  useEffect(() => { if (!result && !agentTask) setQuestion(draft); }, [draft, result, agentTask]);
   const input = useRef<HTMLTextAreaElement>(null);
   const canSubmit = !busy && question.trim().length > 0;
   return <><PageHeading title="AI 研究工作台" description={draft
     ? '已带入对比标的。工作台按提交时可用的日线计算，日期可能与对比图不同。'
-    : '检索本地行情、财报与归档证据'}>
-    {result && <button type="button" className="research-primary" onClick={() => input.current?.focus()}>
+    : mode === 'agent' ? '让模型自主选择工具，跨行情、研究档案、加密资产和预测市场组织证据。' : '检索本地行情、财报与归档证据'}>
+    {(result || agentTask) && <button type="button" className="research-primary" onClick={() => input.current?.focus()}>
       <Plus size={16} aria-hidden="true" />继续提问
     </button>}
     <Link className="research-ghost-link" to="/workspace/claude/board">投研速览</Link>
@@ -604,9 +663,23 @@ export function WorkspacePage() {
   </PageHeading>
     <div className="research-stack">
       {result && <WorkspaceAnswer key={result.id} result={result} />}
+      {agentTask && <AgentTaskAnswer key={agentTask.id} result={agentTask} />}
       <div className="research-grid research-grid-wide workspace-tools">
         <Panel title="研究问题">
           <Form className="research-form workspace-composer" method="post">
+            <div className="workspace-mode-switch" role="group" aria-label="研究模式">
+              <button type="button" className={mode === 'workspace' ? 'button-quiet is-active' : 'button-quiet'}
+                aria-pressed={mode === 'workspace'} onClick={() => setMode('workspace')} disabled={busy}>规则研究</button>
+              <button type="button" className={mode === 'agent' ? 'button-quiet is-active' : 'button-quiet'}
+                aria-pressed={mode === 'agent'} onClick={() => setMode('agent')} disabled={busy}>自主分析</button>
+            </div>
+            <input type="hidden" name="mode" value={mode} />
+            <input type="hidden" name="template" value={template ?? ''} />
+            {mode === 'agent' && <label className="research-field workspace-priority"><span>任务优先级</span>
+              <select name="priority" value={priority} onChange={(event) => setPriority(Number(event.currentTarget.value))} disabled={busy}>
+                <option value="80">高</option><option value="50">普通</option><option value="20">低</option>
+              </select>
+            </label>}
             <div className="workspace-input">
               <textarea aria-label="研究问题" ref={input} name="question" rows={3} required maxLength={240}
                 value={question} onChange={(event) => setQuestion(event.currentTarget.value)}
@@ -620,14 +693,16 @@ export function WorkspacePage() {
                 <span id="workspace-question-limit" className="research-muted" data-limit={question.length === 240}>已输入 {question.length} / 240</span>
                 <kbd>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} + Enter</kbd>
                 <button className="research-primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" aria-busy={busy} disabled={!canSubmit}>
-                  {!busy && <Send size={15} aria-hidden="true" />}{busy ? '正在检索…' : '开始研究'}
+                  {!busy && <Send size={15} aria-hidden="true" />}{busy ? (mode === 'agent' ? '正在自主分析…' : '正在检索…') : (mode === 'agent' ? '开始自主分析' : '开始研究')}
                 </button>
               </div>
             </div>
             <div className="workspace-templates" role="group" aria-label="问题示例">
-              {workspaceTemplates.map(({ label, prompt, icon: Icon }) => <button key={label} className="button-quiet" type="button"
+              {workspaceTemplates.map(({ label, prompt, icon: Icon, template: templateId }) => <button key={label} className="button-quiet" type="button"
                 aria-label={label} aria-describedby={`template-${label}`} disabled={busy} onClick={() => {
                   setQuestion(prompt);
+                  setTemplate(templateId ?? null);
+                  if (templateId) setMode('agent');
                   input.current?.focus();
                 }}>
                 <Icon size={16} aria-hidden="true" />{label}<ArrowUpRight size={15} aria-hidden="true" />
@@ -648,7 +723,7 @@ export function WorkspacePage() {
           input.current?.focus();
         }} />
       </div>
-      {!result && (busy ?
+      {!result && !agentTask && (busy ?
         <LoadingSkeleton variant="detail" label="正在检索本地研究资料…" /> :
         <Panel title="最近问答" action={<Link className="text-link" to="/workspace/history">查看全部问答</Link>}>
           <AnswerList items={recent} />
@@ -657,9 +732,77 @@ export function WorkspacePage() {
   </>;
 }
 
+const agentTaskStatusLabel: Record<AgentTaskResult['status'], string> = {
+  queued: '排队中', running: '执行中', completed: '已完成', failed: '执行失败', needs_review: '待人工复核', cancelled: '已取消',
+};
+
+function AgentTaskClaims({ title, claims, evidence }: {
+  title: string; claims: NonNullable<AgentTaskResult['reading']>['summary']; evidence: Evidence[];
+}) {
+  const titles = new Map(evidence.map(item => [item.id, item.title]));
+  return <section className="research-subsection"><h3>{title}</h3>
+    {claims.length ? <ul className="research-claims">{claims.map((claim, index) => <li key={index}>
+      {claim.text}<span className="research-citations" aria-label="引用证据">
+      {claim.evidenceIds.map(id => <a className="research-tag" href={`#agent-evidence-${encodeURIComponent(id)}`}
+        title={titles.get(id) ?? id} key={id}>{id}</a>)}
+      </span>
+    </li>)}</ul> : <p className="research-muted">暂无结论。</p>}
+  </section>;
+}
+
+function AgentTaskAnswer({ result }: { result: AgentTaskResult }) {
+  const [task, setTask] = useState(result);
+  const [cancelling, setCancelling] = useState(false);
+  useEffect(() => {
+    setTask(result);
+    if (result.status !== 'queued' && result.status !== 'running') return;
+    const stream = new EventSource(agentTaskEventsPath(result.id));
+    stream.onmessage = event => {
+      const next = JSON.parse(event.data) as AgentTaskResult;
+      setTask(next);
+      if (next.status !== 'queued' && next.status !== 'running') stream.close();
+    };
+    return () => stream.close();
+  }, [result.id]);
+  const reading = task.reading;
+  const active = task.status === 'queued' || task.status === 'running';
+  async function cancel() {
+    setCancelling(true);
+    try { setTask(await cancelAgentTask(task.id)); } finally { setCancelling(false); }
+  }
+  return <Panel title={reading?.headline ?? '自主分析任务'} action={<span className="workspace-task-actions">
+    <span className="research-tag">{agentTaskStatusLabel[task.status]}</span>
+    {active && <button type="button" className="button-quiet" onClick={() => void cancel()} disabled={cancelling}>
+      {cancelling ? '正在取消…' : '取消任务'}
+    </button>}
+  </span>}>
+    <div className="research-origin"><p>{task.question}</p>
+      <p className="research-meta"><span>模型 {task.model ?? '—'}</span><span>轮次 {task.rounds}</span><span>工具调用 {task.toolCalls}</span><span>保存于 <UtcTime value={task.createdAt} /></span></p>
+    </div>
+    {reading && <>
+      <AgentTaskClaims title="核心判断" claims={reading.summary} evidence={task.evidence} />
+      <AgentTaskClaims title="风险与反例" claims={reading.risks} evidence={task.evidence} />
+      <AgentTaskClaims title="下一步核查" claims={reading.nextChecks} evidence={task.evidence} />
+      <AgentTaskClaims title="待验证判断" claims={reading.pendingJudgments ?? []} evidence={task.evidence} />
+    </>}
+    <section className="research-subsection"><h3>工具轨迹</h3>
+      {task.steps.length ? <ol className="research-list">{task.steps.map((step, index) => <li className="research-list-item" key={`${step.round}-${step.tool}-${index}`}>
+        <strong>第 {step.round} 轮 · {step.tool}</strong><p className="research-muted">{step.status === 'ok' ? '成功' : `失败 · ${step.error ?? '未知错误'}`} · {step.durationMs} ms
+          {step.evidenceIds.length > 0 && ` · ${step.evidenceIds.length} 条证据`}</p>
+      </li>)}</ol> : <p className="research-muted">模型尚未调用工具。</p>}
+    </section>
+    {task.evidence.length > 0 && <section className="research-subsection"><h3>证据目录</h3><ul className="research-list">
+      {task.evidence.map(item => <li className="research-list-item" id={`agent-evidence-${encodeURIComponent(item.id)}`} key={item.id}><strong>{item.title}</strong>
+        <p className="research-muted">{item.id} · {item.source}{item.value !== null ? ` · ${formatNumber(item.value)} ${item.unit ?? ''}` : ''}</p>
+      </li>)}
+    </ul></section>}
+    {task.limitations.length > 0 && <p className="research-note">局限 · {task.limitations.join('；')}</p>}
+  </Panel>;
+}
+
 const workspaceTemplates = [
   { label: '财报后表现', prompt: 'MU 最近四次财报发布后三个交易日的表现', icon: ChartNoAxesCombined },
-  { label: '跨资产相关性', prompt: 'MU 和 BTC 最近 30 天的相关性如何？', icon: Layers },
+  { label: '跨资产共振', prompt: '比较 AAPL、BTC 和相关 Polymarket 市场近期走势、概率变化与风险分歧，找出共振和背离', icon: Layers, template: 'cross_asset' as const },
   { label: '价格回测', prompt: 'QQQ 连续两天同向后，接下来一个交易日的表现如何？', icon: TrendingUpDown },
   { label: '宏观事件', prompt: 'CPI 发布后，SPY 接下来五个交易日的表现如何？', icon: Landmark },
 ];
@@ -914,6 +1057,7 @@ function CalendarEditor({ subscriptions, revision }: { subscriptions: CalendarSu
 
 const settingsSections = [
   ['credentials', 'API 凭据', KeyRound],
+  ['features', '功能开关', ToggleRight],
   ['sources', '数据源优先级', SlidersHorizontal],
   ['models', '研究模型', Bot],
   ['news', '新闻与披露', Newspaper],

@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest import TestCase
 
 from backend.research_micron_collection import CollectionPlan, follow

@@ -124,7 +124,7 @@ function Verification({ event, row }: { event: RadarEvent; row?: Mission }) {
 
 function Detail({ path, items, data }: { path: ResearchPath; items: RadarEvent[]; data: Dashboard }) {
   const [query, setQuery] = useSearchParams();
-  const impact = useLocalImpact(data.events, data.demo);
+  const impact = useLocalImpact(data.events, data.localImpactAvailable);
   const selected = query.get('focus');
   const event = selected ? items.find(e => e.id === selected) : items.find(e => e.result?.agent?.opportunity) ?? items[0];
   if (!event) return <p role="status">该事件已离开当前列表。<Link className="signal-link" to={'?view=paths&path=' + path.key}>返回本组</Link></p>;

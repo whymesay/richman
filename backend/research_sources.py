@@ -9,7 +9,6 @@ from hashlib import sha256
 from io import StringIO
 from ipaddress import ip_address
 from itertools import islice
-from os import environ
 from threading import Lock
 from time import monotonic
 from typing import Annotated, Literal, Self
@@ -853,11 +852,11 @@ class ResearchSources:
         return bool(self._feeds)
 
     @classmethod
-    def from_env(
+    def from_settings(
         cls, *, fred_key: str = "", gdelt_key: str = "",
         calendars: Callable[[], Sequence[CalendarSubscription]] | None = None,
         macro_order: tuple[str, ...] = (), filing_order: tuple[str, ...] = (),
-        config: Mapping[str, str] = environ,
+        config: Mapping[str, str],
     ) -> Self:
         macro_order = macro_order or vendor_order("RICHMAN_MACRO_VENDORS", MACRO_VENDORS)
         public_fred = not demo_data_enabled()
@@ -1028,16 +1027,16 @@ class ResearchSources:
         with _client() as client:
             for vendor in self.filing_vendors:
                 facts = []
-                for field in _SEC_FACT_FIELDS:
+                for concept in _SEC_FACT_FIELDS:
                     if vendor == "sec_edgar":
-                        url = _sec_concept_url(field, cik)
+                        url = _sec_concept_url(concept, cik)
                         rows = _fetch(client, url, lambda body: _fundamentals(
-                            body, field, cik, as_of, period_start=period_start, period_end=period_end),
+                            body, concept, cik, as_of, period_start=period_start, period_end=period_end),
                                       headers={"User-Agent": self._sec_user_agent})
                     elif period_start is None:
-                        result = self._gdelt_rows(client, f"filings/{company}/facts", {"concept": field, "taxonomy": "us-gaap"},
+                        result = self._gdelt_rows(client, f"filings/{company}/facts", {"concept": concept, "taxonomy": "us-gaap"},
                                                   limit=500, identity=("cik", company))
-                        rows = _gdelt_fundamentals(result[0], field, cik, as_of, period_end=period_end) if result and result[1] else None
+                        rows = _gdelt_fundamentals(result[0], concept, cik, as_of, period_end=period_end) if result and result[1] else None
                     else:
                         continue
                     if rows:

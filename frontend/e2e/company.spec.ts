@@ -144,7 +144,7 @@ test('opens an automatic review, traces evidence and separates demo from live se
   await expect(main.getByRole('heading', { name: '离线样例 · 模拟研判' })).toBeVisible();
   await main.getByRole('button', { name: '自动研究', exact: true }).click();
   await expect(main.getByRole('region', { name: '自动研究状态' })).toContainText('未调用模型');
-  await expect(main.getByRole('region', { name: '自动研究状态' })).toContainText('--company-agent');
+  await expect(main.getByRole('region', { name: '自动研究状态' })).toContainText('系统设置');
   await main.locator('summary').filter({ hasText: '依据 · E1' }).first().click();
   await expect(main.locator('.co-cite').first()).toContainText('百万美元');
   await main.getByRole('link', { name: '逻辑与承诺' }).click();

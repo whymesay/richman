@@ -201,7 +201,7 @@ class NewsVendors:
 def equity_and_news_from_env(
     *, alpaca_key_id: str = "", alpaca_secret_key: str = "", massive_key: str = "", alpha_key: str = "",
     finnhub_key: str = "", equity_order: tuple[str, ...] = (), news_order: tuple[str, ...] = (),
-    catalog: EquityCatalog | None = None, config: Mapping[str, str] = environ,
+    catalog: EquityCatalog | None = None, config: Mapping[str, str],
 ) -> tuple[MarketDataProvider | None, NewsVendors | None]:
     catalog = catalog or EquityCatalog()
     equity_order = equity_order or vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)

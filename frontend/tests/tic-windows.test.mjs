@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { flowWindows } = await server.ssrLoadModule('/src/research/claude/flowComparison.ts');
+const { flowWindows } = await loadModule('/src/research/claude/flowComparison.ts');
 const category = '美国股票';
 const row = value => [{ name: category, netPurchases: value, valuationChange: 100, holdings: 5000 }];
 const history = () => Array.from({ length: 12 }, (_, i) => ({

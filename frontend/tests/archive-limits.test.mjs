@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { asInput, asLimit, draftRoom, effective, keys } = await server.ssrLoadModule('/src/research/claude/limitValues.ts');
+const { asInput, asLimit, draftRoom, effective, keys } = await loadModule('/src/research/claude/limitValues.ts');
 
 test('distinguishes blank limits from zero and never rounds monetary caps upward', () => {
   for (const key of keys) {

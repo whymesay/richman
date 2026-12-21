@@ -125,7 +125,7 @@ function Scenario({ groups, portfolio }: { groups: Groups; portfolio?: LocalShar
 
 export function RiskScenario({ data }: { data: Dashboard }) {
   const groups = connections(data.events);
-  const impact = useLocalImpact(data.events, data.demo);
+  const impact = useLocalImpact(data.events, data.localImpactAvailable);
   const portfolio = impact.data?.snapshot;
   const repeated = groups.filter(g => g.related.length > 1);
   return <article className="theme-panel">

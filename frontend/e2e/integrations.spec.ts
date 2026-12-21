@@ -7,7 +7,7 @@ test('lists every editable environment option and persists model edits with the 
   const response = await page.request.get('/api/v1/research/settings/integrations');
   const { fields }: Integrations = await response.json();
   await page.goto('/settings?section=deployment');
-  for (const { env } of Object.values(fields)) {
+  for (const { env } of Object.values(fields).filter(field => field.env)) {
     await expect(page.getByText(env, { exact: true })).toHaveCount(1);
   }
   await page.getByRole('link', { name: /OpenAI 模型名/ }).click();
@@ -23,13 +23,17 @@ test('lists every editable environment option and persists model edits with the 
   await expect(input).toHaveValue('gpt-4.1-mini');
 });
 
-test('lists deployment-only variables, honors locks and keeps settings usable on mobile', async ({ page }) => {
+test('separates feature switches from deployment variables on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 750 });
-  await page.goto('/settings?section=research');
+  await page.goto('/settings?section=features');
   const nav = page.getByRole('navigation', { name: '设置分类' });
-  await expect(page.getByLabel('后台自动研究', { exact: true })).toBeDisabled();
-  await expect(page.getByText('RICHMAN_RESEARCH_AUTO', { exact: true })).toBeVisible();
+  for (const name of ['后台自动研究', '主动预警', 'Claude 研究', '公司自动研究', '扩展美股目录', '加密衍生品']) {
+    await expect(page.getByRole('combobox', { name, exact: true })).toBeEnabled();
+  }
   await nav.getByRole('link', { name: '部署环境' }).click();
+  await expect(page.getByText('RICHMAN_API_TARGET', { exact: true })).toBeVisible();
+  await expect(page.getByText('RICHMAN_CRYPTO_VENDORS', { exact: true })).toBeVisible();
+  await expect(page.getByText(/^RICHMAN_(RESEARCH_AUTO|EQUITY_DIRECTORY|RESEARCH_DERIVATIVES|CRYPTO_SOURCES|STOCKS_API_TARGET)$/)).toHaveCount(0);
   const search = page.getByRole('searchbox', { name: '查找环境变量' });
   await search.fill('mcp_local');
   await expect(page.getByText('RICHMAN_MCP_LOCAL_DATA')).toBeVisible();

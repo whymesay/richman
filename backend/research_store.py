@@ -1,4 +1,5 @@
 import sqlite3
+import time
 from collections.abc import Collection, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -30,12 +31,15 @@ from .research_positions import POSITIONS_SCHEMA
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
     AnswerPage, AnswerSummary, EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
-    ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis, StoredFinancialEvent,
-    StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
+    AgentTaskRequest, AgentTaskResult, ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis,
+    StoredFinancialEvent, StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
 from .research_sources import CalendarRelease, CalendarSubscription, SourceBatch
 from .research_cashflow import CASHFLOW_SCHEMA
 from .research_wealth import WEALTH_SCHEMA
+
+
+TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "needs_review", "cancelled"})
 
 
 SCHEMA = """
@@ -56,6 +60,22 @@ CREATE TABLE IF NOT EXISTS research_quality (
 );
 CREATE TABLE IF NOT EXISTS workspace_answer (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workspace_favorite (answer_id TEXT PRIMARY KEY REFERENCES workspace_answer(id));
+CREATE TABLE IF NOT EXISTS autopilot_preferences (
+    id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS autopilot_push_subscription (
+    id TEXT PRIMARY KEY, endpoint TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created TEXT NOT NULL,
+    updated TEXT NOT NULL, last_error TEXT, last_sent TEXT
+);
+CREATE TABLE IF NOT EXISTS autopilot_push_event (
+    fingerprint TEXT PRIMARY KEY, created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS research_agent_task (
+    id TEXT PRIMARY KEY, created TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL, request TEXT,
+    priority INTEGER NOT NULL DEFAULT 50, attempts INTEGER NOT NULL DEFAULT 0,
+    available_at TEXT, lease_until TEXT, worker_id TEXT
+);
+CREATE INDEX IF NOT EXISTS research_agent_task_created ON research_agent_task(created DESC);
 CREATE TABLE IF NOT EXISTS research_delivery (
     signal_id TEXT NOT NULL, channel_id TEXT NOT NULL, report_id TEXT NOT NULL REFERENCES research_report(id),
     channel TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
@@ -365,6 +385,7 @@ class ResearchStore:
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.target, uri=self.path is None or self.read_only, timeout=10, check_same_thread=False)
         db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA busy_timeout = 10000")
         return db
 
     def _initialize(self) -> None:
@@ -395,6 +416,24 @@ class ResearchStore:
                     if "vendor" not in macro_columns:
                         db.execute("ALTER TABLE macro_vintage ADD COLUMN vendor TEXT NOT NULL DEFAULT 'fred'")
                         db.execute("ALTER TABLE macro_vintage ADD COLUMN vintage TEXT")
+                    task_columns = {row[1] for row in db.execute("PRAGMA table_info(research_agent_task)")}
+                    if "request" not in task_columns:
+                        db.execute("ALTER TABLE research_agent_task ADD COLUMN request TEXT")
+                    if "priority" not in task_columns:
+                        db.execute("ALTER TABLE research_agent_task ADD COLUMN priority INTEGER NOT NULL DEFAULT 50")
+                    if "attempts" not in task_columns:
+                        db.execute("ALTER TABLE research_agent_task ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+                    if "available_at" not in task_columns:
+                        db.execute("ALTER TABLE research_agent_task ADD COLUMN available_at TEXT")
+                    if "lease_until" not in task_columns:
+                        db.execute("ALTER TABLE research_agent_task ADD COLUMN lease_until TEXT")
+                    if "worker_id" not in task_columns:
+                        db.execute("ALTER TABLE research_agent_task ADD COLUMN worker_id TEXT")
+                    # Create this index only after legacy archives have received
+                    # the priority column. SQLite evaluates CREATE INDEX before
+                    # the migration block when it is part of the schema script.
+                    db.execute("""CREATE INDEX IF NOT EXISTS research_agent_task_queue
+                                 ON research_agent_task(status, priority DESC, available_at, created, id)""")
                     version, = db.execute("PRAGMA user_version").fetchone()
                     if version == 0:
                         reports = db.execute("""
@@ -515,6 +554,88 @@ class ResearchStore:
     def feed_preferences(self) -> dict[str, list[str]]:
         with self.connect() as db:
             return {feed: loads(vendors) for feed, vendors in db.execute("SELECT feed, vendors FROM research_feed_preference")}
+
+    def autopilot_preferences(self) -> tuple[int, dict | None]:
+        with self.connect() as db:
+            row = db.execute("SELECT revision, data FROM autopilot_preferences WHERE id = 1").fetchone()
+        return (int(row[0]), loads(row[1])) if row else (0, None)
+
+    def save_autopilot_preferences(self, data: dict, revision: int) -> int:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT revision FROM autopilot_preferences WHERE id = 1").fetchone()
+            current = int(row[0]) if row else 0
+            if revision != current:
+                raise ResearchConflict("autopilot_preferences_changed")
+            next_revision = current + 1
+            db.execute("""INSERT INTO autopilot_preferences(id, revision, data) VALUES (1, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, data=excluded.data""",
+                       (next_revision, dumps(data)))
+        return next_revision
+
+    def save_push_subscription(self, data: dict) -> str:
+        endpoint = str(data["endpoint"])
+        subscription_id = sha256(endpoint.encode()).hexdigest()
+        now = _iso(datetime.now(UTC))
+        with self.connect() as db:
+            db.execute("""INSERT INTO autopilot_push_subscription
+                (id, endpoint, data, created, updated, last_error, last_sent)
+                VALUES (?, ?, ?, ?, ?, NULL, NULL)
+                ON CONFLICT(endpoint) DO UPDATE SET data=excluded.data, updated=excluded.updated, last_error=NULL
+            """, (subscription_id, endpoint, dumps(data), now, now))
+        return subscription_id
+
+    def push_subscriptions(self) -> list[dict]:
+        with self.connect() as db:
+            return [loads(row[0]) for row in db.execute("SELECT data FROM autopilot_push_subscription ORDER BY created")]
+
+    def push_subscription_count(self) -> int:
+        with self.connect() as db:
+            return int(db.execute("SELECT count(*) FROM autopilot_push_subscription").fetchone()[0])
+
+    def push_subscription_status(self) -> dict[str, object]:
+        with self.connect() as db:
+            count, failed_count, last_sent, last_error, updated = db.execute(
+                """SELECT count(*), sum(last_error IS NOT NULL), max(last_sent), max(last_error), max(updated)
+                   FROM autopilot_push_subscription"""
+            ).fetchone()
+        return {
+            "subscriptionCount": int(count or 0),
+            "failedCount": int(failed_count or 0),
+            "lastSentAt": last_sent,
+            "lastError": last_error,
+            "updatedAt": updated,
+        }
+
+    def purge_failed_push_subscriptions(self) -> int:
+        """Remove endpoints previously rejected as permanently gone by a push provider."""
+        with self.connect() as db:
+            return db.execute(
+                """DELETE FROM autopilot_push_subscription
+                   WHERE last_error LIKE '%404%' OR last_error LIKE '%410%'"""
+            ).rowcount
+
+    def delete_push_subscription(self, endpoint: str) -> bool:
+        with self.connect() as db:
+            return db.execute("DELETE FROM autopilot_push_subscription WHERE endpoint = ?", (endpoint,)).rowcount == 1
+
+    def mark_push_subscription(self, subscription_id: str, error: str | None) -> None:
+        with self.connect() as db:
+            if error is None:
+                db.execute("UPDATE autopilot_push_subscription SET last_error=NULL, last_sent=?, updated=? WHERE id=?",
+                           (_iso(datetime.now(UTC)), _iso(datetime.now(UTC)), subscription_id))
+            else:
+                db.execute("UPDATE autopilot_push_subscription SET last_error=?, updated=? WHERE id=?",
+                           (error, _iso(datetime.now(UTC)), subscription_id))
+
+    def push_event_seen(self, fingerprint: str) -> bool:
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM autopilot_push_event WHERE fingerprint=?", (fingerprint,)).fetchone() is not None
+
+    def record_push_event(self, fingerprint: str) -> None:
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO autopilot_push_event(fingerprint, created) VALUES (?, ?)",
+                       (fingerprint, _iso(datetime.now(UTC))))
 
     def save_feed_preference(self, feed: str, vendors: list[str] | None, previous: list[str] | None) -> None:
         with self.connect() as db:
@@ -665,6 +786,204 @@ class ResearchStore:
     def save_workspace_answer(self, answer: WorkspaceResult) -> None:
         with self.connect() as db:
             db.execute("INSERT INTO workspace_answer VALUES (?, ?)", (answer.id, answer.model_dump_json()))
+
+    def save_agent_task(
+        self,
+        task: AgentTaskResult,
+        request: AgentTaskRequest | None = None,
+        *,
+        available_at: datetime | None = None,
+        lease_until: datetime | None = None,
+        worker_id: str | None = None,
+        attempts: int | None = None,
+    ) -> None:
+        """Persist a task snapshot and its durable queue metadata."""
+        with self.connect() as db:
+            existing = db.execute(
+                "SELECT available_at, lease_until, worker_id, attempts FROM research_agent_task WHERE id = ?",
+                (task.id,),
+            ).fetchone()
+            if existing:
+                if available_at is None:
+                    available_at = datetime.fromisoformat(existing[0]) if existing[0] else None
+                if lease_until is None and task.status == "running":
+                    lease_until = datetime.fromisoformat(existing[1]) if existing[1] else None
+                if worker_id is None and task.status == "running":
+                    worker_id = existing[2]
+                if attempts is None:
+                    attempts = existing[3]
+            attempts = task.attempts if attempts is None else attempts
+            if task.status in {"queued", *TERMINAL_TASK_STATUSES}:
+                lease_until = None
+                worker_id = None
+            db.execute("""
+                INSERT INTO research_agent_task
+                    (id, created, status, data, request, priority, attempts, available_at, lease_until, worker_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET created = excluded.created,
+                    status = excluded.status, data = excluded.data,
+                    request = coalesce(excluded.request, research_agent_task.request),
+                    priority = excluded.priority, attempts = excluded.attempts,
+                    available_at = excluded.available_at, lease_until = excluded.lease_until,
+                    worker_id = excluded.worker_id
+            """, (
+                task.id, _iso(task.createdAt), task.status, task.model_dump_json(),
+                request.model_dump_json() if request is not None else None, task.priority, attempts,
+                _iso(available_at) if available_at else None, _iso(lease_until) if lease_until else None, worker_id,
+            ))
+
+    def claim_next_agent_task(
+        self, worker_id: str, now: datetime, lease_until: datetime,
+    ) -> tuple[AgentTaskResult, AgentTaskRequest] | None:
+        """Atomically recover expired leases and claim the highest-priority due task."""
+        now_value = _iso(now)
+        # Avoid taking a write lock during the idle polling interval. This matters for
+        # the shared in-memory store used by local tests and keeps regular reads smooth.
+        with self.connect() as db:
+            candidate = db.execute("""
+                SELECT 1 FROM research_agent_task
+                WHERE (status = 'queued' AND (available_at IS NULL OR available_at <= ?))
+                   OR (status = 'running' AND (lease_until IS NULL OR lease_until <= ?))
+                LIMIT 1
+            """, (now_value, now_value)).fetchone()
+        if candidate is None:
+            return None
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                UPDATE research_agent_task
+                SET status = 'queued', lease_until = NULL, worker_id = NULL,
+                    available_at = coalesce(available_at, ?)
+                WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?
+            """, (now_value, now_value))
+            row = db.execute("""
+                SELECT id, data, request, attempts FROM research_agent_task
+                WHERE status = 'queued' AND (available_at IS NULL OR available_at <= ?)
+                ORDER BY priority DESC, created, id
+                LIMIT 1
+            """, (now_value,)).fetchone()
+            if row is None:
+                return None
+            task_id, data, request_data, attempts = row
+            state = AgentTaskResult.model_validate_json(data).model_copy(update={
+                "status": "running", "attempts": attempts + 1, "nextRetryAt": None,
+            })
+            db.execute("""
+                UPDATE research_agent_task
+                SET status = 'running', data = ?, attempts = ?, available_at = NULL,
+                    lease_until = ?, worker_id = ?
+                WHERE id = ? AND status = 'queued'
+            """, (state.model_dump_json(), state.attempts, _iso(lease_until), worker_id, task_id))
+            if request_data is None:
+                request = AgentTaskRequest(question=state.question, priority=state.priority)
+            else:
+                request = AgentTaskRequest.model_validate_json(request_data)
+            return state, request
+
+    def release_agent_leases(self, worker_id: str, now: datetime) -> None:
+        with self.connect() as db:
+            db.execute("""
+                UPDATE research_agent_task
+                SET status = 'queued', lease_until = NULL, worker_id = NULL,
+                    available_at = coalesce(available_at, ?)
+                WHERE status = 'running' AND worker_id = ?
+            """, (_iso(now), worker_id))
+
+    def recover_unleased_agent_tasks(self, now: datetime) -> list[AgentTaskResult]:
+        """Recover legacy running rows that predate durable worker leases."""
+        recovered: list[AgentTaskResult] = []
+        try:
+            with self.connect() as db:
+                rows = db.execute("""
+                    SELECT id, data FROM research_agent_task
+                    WHERE status = 'running' AND lease_until IS NULL
+                    ORDER BY priority DESC, created, id
+                """).fetchall()
+            if not rows:
+                return recovered
+            with self.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                for task_id, data in rows:
+                    old_state = AgentTaskResult.model_validate_json(data)
+                    state = old_state.model_copy(update={
+                        "status": "queued",
+                        "limitations": [*old_state.limitations, "进程重启后已恢复任务，任务将从最新请求重新执行。"],
+                        "nextRetryAt": None,
+                    })
+                    cursor = db.execute("""
+                        UPDATE research_agent_task
+                        SET status = 'queued', data = ?, available_at = ?, lease_until = NULL, worker_id = NULL
+                        WHERE id = ? AND status = 'running' AND lease_until IS NULL
+                    """, (state.model_dump_json(), _iso(now), task_id))
+                    if cursor.rowcount:
+                        recovered.append(state)
+        except sqlite3.DatabaseError:
+            return []
+        return recovered
+
+    def agent_task(self, task_id: str) -> AgentTaskResult | None:
+        for attempt in range(3):
+            try:
+                with self.connect() as db:
+                    return _row(db.execute("SELECT data FROM research_agent_task WHERE id = ?", (task_id,)).fetchone(), AgentTaskResult)
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() or attempt == 2:
+                    return None
+                time.sleep(0.01)
+            except sqlite3.DatabaseError:
+                return None
+
+    def agent_task_request(self, task_id: str) -> AgentTaskRequest | None:
+        try:
+            with self.connect() as db:
+                row = db.execute("SELECT request FROM research_agent_task WHERE id = ?", (task_id,)).fetchone()
+                return None if row is None or row[0] is None else AgentTaskRequest.model_validate_json(row[0])
+        except sqlite3.DatabaseError:
+            return None
+
+    def agent_tasks(self, status: str | None = None, limit: int = 40) -> list[AgentTaskResult]:
+        limit = min(max(limit, 1), 100)
+        with self.connect() as db:
+            if status is None:
+                rows = db.execute(
+                    "SELECT data FROM research_agent_task ORDER BY created DESC, id DESC LIMIT ?", (limit,),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT data FROM research_agent_task WHERE status = ? ORDER BY created DESC, id DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+        return [AgentTaskResult.model_validate_json(data) for data, in rows]
+
+    def agent_task_metrics(self, now: datetime, concurrency: int) -> dict:
+        now_value = _iso(now)
+        with self.connect() as db:
+            counts = {status: count for status, count in db.execute(
+                "SELECT status, count(*) FROM research_agent_task GROUP BY status"
+            )}
+            oldest = db.execute(
+                "SELECT min(created) FROM research_agent_task WHERE status = 'queued'"
+            ).fetchone()[0]
+            next_retry = db.execute(
+                "SELECT min(available_at) FROM research_agent_task "
+                "WHERE status = 'queued' AND available_at IS NOT NULL AND available_at > ?", (now_value,)
+            ).fetchone()[0]
+            workers = db.execute(
+                "SELECT count(DISTINCT worker_id) FROM research_agent_task "
+                "WHERE status = 'running' AND worker_id IS NOT NULL"
+            ).fetchone()[0]
+        metrics = {status: counts.get(status, 0) for status in (
+            "queued", "running", "completed", "failed", "needs_review", "cancelled",
+        )}
+        metrics.update({
+            "total": sum(counts.values()),
+            "activeWorkers": workers or 0,
+            "concurrency": concurrency,
+            "oldestQueuedAt": datetime.fromisoformat(oldest) if oldest else None,
+            "nextRetryAt": datetime.fromisoformat(next_retry) if next_retry else None,
+            "updatedAt": now,
+        })
+        return metrics
 
     def workspace_answer(self, answer_id: str) -> WorkspaceResult | None:
         with self.connect() as db:

@@ -8,7 +8,6 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, PrivateAttr
 
-from .market import NEW_YORK
 from .models import UtcDatetime
 from .research_api import Engine
 from .research_cftc import FuturesSeries, PositionWindow, position_windows
@@ -551,12 +550,12 @@ def _render_preview(engine, choice: ClaudeSelection, config: ClaudeConfig, batch
 @router.get("/preview")
 def preview(engine: Engine, focus: Focus = "curve", instrument: InstrumentId | None = None) -> ResearchPreview:
     choice = ClaudeSelection(focus=focus, instrument=instrument)
-    return _preview(engine, choice, ClaudeConfig.from_env(), related=True)
+    return _preview(engine, choice, ClaudeConfig.from_settings(engine.integrations.values), related=True)
 
 
 @router.post("/refresh", dependencies=[Depends(_local_action)])
 def refresh(engine: Engine, choice: FeedRefresh) -> ResearchPreview:
-    config = ClaudeConfig.from_env()
+    config = ClaudeConfig.from_settings(engine.integrations.values)
     view = _preview(engine, choice, config)
     if choice.refreshId is not None and choice.refreshId != view.refreshId:
         raise HTTPException(409, "claude_source_changed")
@@ -607,7 +606,7 @@ def fill_quarter(engine: Engine, request: QuarterRequest) -> QuarterSeries:
 
 @router.post("/decision", dependencies=[Depends(_local_action)])
 def sync_decision(engine: Engine, request: DecisionRequest) -> ResearchPreview:
-    config = ClaudeConfig.from_env()
+    config = ClaudeConfig.from_settings(engine.integrations.values)
     choice = ClaudeSelection(focus="policy")
     view = _preview(engine, choice, config)
     day = request.statementDate
@@ -621,7 +620,7 @@ def sync_decision(engine: Engine, request: DecisionRequest) -> ResearchPreview:
 
 @router.post("/analyze", dependencies=[Depends(_local_action)])
 def run_analysis(engine: Engine, choice: ClaudeSubmission) -> ClaudeResult:
-    config = ClaudeConfig.from_env()
+    config = ClaudeConfig.from_settings(engine.integrations.values)
     view = _preview(engine, choice, config)
     if view.packetId != choice.packetId:
         raise HTTPException(409, "claude_packet_changed")
@@ -642,7 +641,7 @@ def _limits(engine, change: LimitChange | None = None) -> LimitView:
     editable = not engine.store.read_only and not engine.public_store.read_only
     if change and not editable:
         raise HTTPException(403, "claude_limits_disabled")
-    config = ClaudeConfig.from_env()
+    config = ClaudeConfig.from_settings(engine.integrations.values)
     server = ArchiveLimits(dailyRequests=_request_limit(), monthlyRequests=_month_request_limit(),
                            callMicros=config.per_call, dailyMicros=config.daily, monthlyMicros=config.monthly)
     try:
@@ -831,7 +830,7 @@ def board(engine: Engine) -> ResearchBoard:
     result = ResearchBoard(asOf=now, demo=demo_data_enabled(), consistent=True, topics=[], plan=None)
     if result.demo:
         return result
-    config = ClaudeConfig.from_env()
+    config = ClaudeConfig.from_settings(engine.integrations.values)
     choices = _board_choices(engine)
     # Each preview uses the exact same selection, evidence and reuse rules as the desk.
     # A concurrent update may change several cards. Retry the local read once, never mix versions.
@@ -870,7 +869,7 @@ def review(engine: Engine, record_id: str | None = Query(None, alias="recordId",
         if record_id is not None:
             raise HTTPException(404, "claude_record_not_found")
         return []
-    config = ClaudeConfig.from_env()
+    config = ClaudeConfig.from_settings(engine.integrations.values)
     with engine.public_store.connect() as db:
         db.execute("BEGIN")
         if record_id is None:

@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import unittest
 
-from backend.research_claude import Assessment, ClaudeError, ClaudeReading, Packet, _validate_citations
+from backend.research_agent_models import Assessment, ClaudeReading
+from backend.research_claude import ClaudeError, Packet, _validate_citations
 from backend.research_grid import HOUR, SUBJECT, grid_facts, interval_signals, load_signal, parse_grid
 
 NOW = datetime(2026, 12, 18, 21, tzinfo=UTC)

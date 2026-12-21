@@ -30,7 +30,7 @@ class ResearchReplayTest(TestCase):
         directory = self.enterContext(TemporaryDirectory())
         self.database = Path(directory) / "research.sqlite3"
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": QQQ,
+            "RICHMAN_DATA_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": QQQ,
             "RICHMAN_RESEARCH_DB": str(self.database),
         }, clear=True))
         self.now = datetime(2026, 12, 2, 16, tzinfo=UTC)
@@ -330,8 +330,7 @@ class ResearchReplayTest(TestCase):
             {"name": "inferred", "url": "https://research.example/inferred", "nature": "report"},
             {"name": "mapped", "url": "https://research.example/mapped", "nature": "report", "instruments": [QQQ]},
         ]
-        with patch.dict("os.environ", {"RICHMAN_RESEARCH_RSS": json.dumps(feeds)}):
-            self.app.state.research.sources = ResearchSources.from_env()
+        self.app.state.research.sources = ResearchSources.from_settings(config={"RICHMAN_RESEARCH_RSS": json.dumps(feeds)})
 
         def rss(request):
             title = inferred if request.url.path == "/inferred" else mapped

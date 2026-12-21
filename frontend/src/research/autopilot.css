@@ -1,0 +1,82 @@
+.autopilot-page { display: grid; gap: 18px; padding-bottom: 48px; }
+.autopilot-status-line { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; color: var(--ink-muted); font-size: 13px; }
+.autopilot-status-line > span { display: inline-flex; align-items: center; gap: 7px; }
+.autopilot-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-muted); }
+.autopilot-dot-fresh { background: #2f9e6d; box-shadow: 0 0 0 4px color-mix(in srgb, #2f9e6d 14%, transparent); }
+.autopilot-dot-mixed { background: #c28a34; }
+.autopilot-dot-stale, .autopilot-dot-missing { background: #bd5a56; }
+.autopilot-notify-button, .autopilot-notify-ready, .autopilot-notify-muted { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--accent); font: inherit; }
+.autopilot-notify-button { cursor: pointer; padding: 0; }
+.autopilot-notify-ready { color: var(--positive, #2f9e6d); }
+.autopilot-notify-muted { color: var(--ink-muted); }
+.autopilot-limitations details { margin-top: 6px; font-size: 12px; }
+.autopilot-limitations summary { cursor: pointer; color: var(--accent); }
+.autopilot-limitations ul { margin: 6px 0 0; padding-left: 17px; line-height: 1.55; }
+.autopilot-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.autopilot-metrics > div { background: var(--paper-raised); padding: 15px 17px; display: grid; gap: 5px; min-height: 82px; }
+.autopilot-metrics span, .autopilot-metrics small { color: var(--ink-muted); font-size: 12px; }
+.autopilot-metrics strong { font-size: 23px; letter-spacing: -.02em; }
+.autopilot-positive { color: var(--positive, #2f9e6d); }
+.autopilot-negative { color: var(--negative, #bd5a56); }
+.autopilot-settings { display: grid; gap: 15px; }
+.autopilot-risk-profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.autopilot-risk-chip { display: grid; gap: 4px; text-align: left; border: 1px solid var(--line); background: var(--paper); color: var(--ink); border-radius: 9px; padding: 11px 12px; cursor: pointer; font: inherit; }
+.autopilot-risk-chip small { color: var(--ink-muted); font-size: 11px; line-height: 1.45; }
+.autopilot-risk-chip.is-active { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent); }
+.autopilot-settings-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; }
+.autopilot-settings-fields label { display: grid; gap: 6px; color: var(--ink-muted); font-size: 12px; }
+.autopilot-settings-fields input, .autopilot-settings-fields select { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--ink); padding: 9px 10px; font: inherit; }
+.autopilot-settings-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.autopilot-checkbox { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-muted); font-size: 12px; }
+.autopilot-checkbox input { accent-color: var(--accent); }
+.autopilot-settings-message { margin: 0; color: var(--ink-muted); font-size: 12px; }
+.autopilot-position-cap { color: var(--ink) !important; font-size: 12px !important; }
+.autopilot-long-term { color: var(--ink) !important; font-size: 12px !important; }
+.autopilot-long-term strong { color: var(--accent); }
+.autopilot-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(320px, .85fr); gap: 18px; align-items: start; }
+.autopilot-panel-count { color: var(--ink-muted); font-size: 12px; font-weight: 500; }
+.autopilot-inbox { display: grid; gap: 1px; }
+.autopilot-inbox-row { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 9px; padding: 11px 0; border-bottom: 1px solid var(--line-subtle, var(--line)); }
+.autopilot-inbox-row:last-child { border-bottom: 0; }
+.autopilot-inbox-mark { width: 28px; height: 28px; display: grid; place-items: center; color: var(--negative, #bd5a56); background: color-mix(in srgb, var(--negative, #bd5a56) 12%, transparent); border-radius: 8px; }
+.autopilot-inbox-row strong { font-size: 14px; }
+.autopilot-inbox-row p { margin: 3px 0 5px; color: var(--ink-muted); font-size: 13px; line-height: 1.5; }
+.autopilot-inbox-row small { color: var(--accent); font-size: 12px; }
+.autopilot-checkpoints { display: grid; gap: 16px; }
+.autopilot-checkpoint { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 12px; }
+.autopilot-checkpoint > span { align-self: start; padding: 5px 6px; border: 1px solid var(--line); border-radius: 7px; color: var(--accent); font-size: 12px; text-align: center; }
+.autopilot-checkpoint strong { display: block; font-size: 14px; }
+.autopilot-checkpoint small { display: block; color: var(--ink-muted); margin-top: 3px; font-size: 12px; }
+.autopilot-checkpoint ul { margin: 8px 0 0; padding-left: 17px; color: var(--ink-muted); font-size: 12px; line-height: 1.6; }
+.autopilot-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.autopilot-action-card { border: 1px solid var(--line); border-radius: 10px; padding: 15px; background: var(--paper-raised); display: grid; gap: 9px; min-width: 0; }
+.autopilot-action-card[data-action="consider_buy"] { border-color: color-mix(in srgb, var(--positive, #2f9e6d) 46%, var(--line)); }
+.autopilot-action-card[data-action="consider_reduce"] { border-color: color-mix(in srgb, var(--negative, #bd5a56) 46%, var(--line)); }
+.autopilot-action-top { display: grid; grid-template-columns: 31px minmax(0, 1fr) auto; gap: 9px; align-items: start; }
+.autopilot-action-icon { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 8px; background: var(--paper); color: var(--accent); }
+.autopilot-action-card[data-action="consider_buy"] .autopilot-action-icon { color: var(--positive, #2f9e6d); }
+.autopilot-action-card[data-action="consider_reduce"] .autopilot-action-icon { color: var(--negative, #bd5a56); }
+.autopilot-kicker { margin: 0; color: var(--ink-muted); font-size: 11px; }
+.autopilot-action-top h3 { margin: 2px 0 0; font-size: 17px; }
+.autopilot-action-top h3 small { color: var(--ink-muted); font-size: 11px; font-weight: 500; margin-left: 4px; }
+.autopilot-confidence { color: var(--ink-muted); font-size: 11px; white-space: nowrap; }
+.autopilot-action-headline { margin: 0; font-weight: 650; }
+.autopilot-action-card > p:not(.autopilot-kicker) { margin: 0; color: var(--ink-muted); font-size: 13px; line-height: 1.52; }
+.autopilot-invalidation { padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px !important; }
+.autopilot-invalidation strong { color: var(--ink); }
+.autopilot-action-card footer, .autopilot-theses footer { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; color: var(--ink-muted); font-size: 11px; }
+.autopilot-action-card footer .text-link { margin-left: auto; }
+.autopilot-report-ref { padding-left: 8px; border-left: 1px solid var(--line); }
+.autopilot-theses { display: grid; gap: 1px; }
+.autopilot-theses article { padding: 12px 0; border-bottom: 1px solid var(--line-subtle, var(--line)); }
+.autopilot-theses article:last-child { border-bottom: 0; }
+.autopilot-theses article > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.autopilot-theses article p { color: var(--ink-muted); font-size: 13px; line-height: 1.5; margin: 5px 0 9px; }
+.autopilot-thesis-status { font-size: 11px; border-radius: 999px; padding: 2px 7px; background: var(--paper); color: var(--ink-muted); }
+.autopilot-thesis-supported { color: var(--positive, #2f9e6d); }
+.autopilot-thesis-challenged, .autopilot-thesis-invalidated { color: var(--negative, #bd5a56); }
+.autopilot-principles { margin: 0; padding-left: 18px; color: var(--ink-muted); font-size: 13px; line-height: 1.8; }
+.autopilot-caption { color: var(--ink-muted); font-size: 12px; margin: 0; }
+@media (max-width: 900px) { .autopilot-grid { grid-template-columns: 1fr; } .autopilot-actions { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .autopilot-settings-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 620px) { .autopilot-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .autopilot-action-top { grid-template-columns: 31px minmax(0, 1fr); } .autopilot-confidence { grid-column: 2; } .autopilot-risk-profiles, .autopilot-settings-fields { grid-template-columns: 1fr; } }

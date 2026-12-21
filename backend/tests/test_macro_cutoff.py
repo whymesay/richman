@@ -10,7 +10,7 @@ from backend.research_sources import _series
 
 class MacroCutoffTest(TestCase):
     def test_page_and_api_agree_before_and_after_chicago_midnight(self):
-        with patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True):
+        with patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True):
             app = create_app()
             engine = app.state.research
             with TestClient(app) as client, patch.object(type(engine.sources), "macro_at", return_value=_series("DGS2", [])):

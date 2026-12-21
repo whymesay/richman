@@ -85,7 +85,7 @@ class ProfitBridgeTest(TestCase):
         folder = Path(self.enterContext(TemporaryDirectory()))
         store = ResearchStore(folder / "archive.db")
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "live",
             "RICHMAN_PUBLIC_REQUESTS_PER_DAY": "0",
         }, clear=True))
         app = create_app(provider=DemoUsEquityProvider(), research_store=store)

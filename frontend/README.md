@@ -6,7 +6,7 @@
 
 首页标题菜单切换市场、持仓、财务视图，用「自定义看板」保存偏好。净资产、月度收支和持仓分别在 `/wealth`、`/cashflow`、`/portfolio`。收支表格与持仓表格都支持先预览再导入。使用临时演示库时请只用模拟数据。
 
-分开启动时，先按[本地联调](../README.md#本地联调)启动 FastAPI。另开终端，在仓库根目录使用 Node.js 22.12 或更新版本启动前端。
+分开启动时，先按[本地联调](../README.md#本地联调)启动 FastAPI。另开终端，在仓库根目录使用 Node.js 22.22 或更新版本启动前端。
 
 ```sh
 npm --prefix frontend ci
@@ -36,7 +36,7 @@ npm --prefix frontend run preview
 
 ## 接口联调
 
-开发模式和构建预览都将浏览器的同源 `/api` 请求代理至 `http://127.0.0.1:8000`。启动 Vite 时可用 `RICHMAN_API_TARGET` 指定统一后端地址，原有的 `RICHMAN_STOCKS_API_TARGET` 继续作为备用配置。自行托管 `dist/` 时，将页面路由回退到 `index.html`，并将 `/api` 交给同源 FastAPI。
+开发模式和构建预览都将浏览器的同源 `/api` 请求代理至 `http://127.0.0.1:8000`。启动 Vite 时可用 `RICHMAN_API_TARGET` 指定统一后端地址。自行托管 `dist/` 时，将页面路由回退到 `index.html`，并将 `/api` 交给同源 FastAPI。
 
 | 请求 | 页面使用的字段 |
 | --- | --- |

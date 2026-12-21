@@ -229,10 +229,10 @@
 /* Keep the five section headers in reach on shorter laptop displays. */
 @media (min-width: 1041px) and (max-height: 1000px) {
   .terminal-index-scroll { padding-block: clamp(8px, 5dvh - 30px, 18px); }
-  .terminal-index .terminal-index-nav { gap: clamp(4px, 6dvh - 43px, 17px); }
-  .terminal-index .terminal-nav-group { gap: 1px; }
+  .terminal-index .terminal-index-nav { gap: clamp(2px, 5dvh - 37px, 13px); }
+  .terminal-index .terminal-nav-group { gap: 0; }
   .terminal-index .terminal-nav-group h2 button { min-height: clamp(24px, 2.9dvh, 28px); padding-bottom: 2px; }
-  .terminal-index .terminal-nav-group a { min-block-size: clamp(24px, 3.65dvh - 3px, 36px); line-height: 1.35; padding-block: 2px; }
+  .terminal-index .terminal-nav-group a { min-block-size: clamp(24px, 3.5dvh - 3px, 36px); line-height: 1.35; padding-block: 2px; }
   .terminal-index .terminal-profile { padding-block: clamp(9px, 3dvh - 14px, 16px); }
 }
 .terminal-brand .terminal-drawer-trigger { display: none; }
@@ -369,13 +369,3 @@
 @media (forced-colors: active) {
   .terminal-nav-group a.active, .terminal-jump-group button[data-current='true'] { border-color: Highlight; }
 }
-
-.terminal-workspace-note {
-  margin-block-end: 14px; padding: 10px 14px; border: 1px solid var(--border);
-  border-inline-start: 3px solid var(--accent); background: var(--surface-soft);
-  border-radius: 8px; font-size: .84rem; line-height: 1.6; overflow-wrap: anywhere;
-}
-.terminal-workspace-note summary { cursor: pointer; font-weight: 550; }
-.terminal-workspace-note p { margin-block: 8px 0; color: var(--secondary); }
-.terminal-workspace-note a { color: var(--accent-ink); }
-.terminal-workspace-note code { display: block; margin-block-start: 6px; user-select: all; white-space: pre-wrap; }

@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping, Sequence
 from itertools import chain, islice
 from math import isfinite
-from os import environ, getenv
+from os import getenv
 from typing import Annotated, Self
 from unicodedata import normalize
 
@@ -96,7 +96,7 @@ class LocalResearchModel:
         self.max_tokens = max_tokens
 
     @classmethod
-    def from_env(cls, *, api_key: str = "", config: Mapping[str, str] = environ) -> tuple[Self | None, str | None]:
+    def from_settings(cls, *, api_key: str = "", config: Mapping[str, str]) -> tuple[Self | None, str | None]:
         url = config.get("RICHMAN_LOCAL_MODEL_URL", "").strip()
         name = config.get("RICHMAN_LOCAL_MODEL", "").strip()
         api_key = api_key.strip()

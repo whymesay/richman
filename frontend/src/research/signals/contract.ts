@@ -363,7 +363,7 @@ export interface Usage {
   calls: number;
   requests: number;
   remainingRequests: number;
-  plan: { gridReserved: number; weeklyFor: string | null; flexibleLeft: number; released: number; nextRelease: string | null };
+  plan: { weeklyFor: string | null; flexibleLeft: number; released: number; nextRelease: string | null };
   sharedRequests: number;
   sharedLimit: number;
   sharedReservedUsd: number;
@@ -666,6 +666,7 @@ export interface ReleaseCheck {
   filingUrl: string | null;
 }
 export interface Dashboard {
+  localImpactAvailable: boolean;
   releases?: ReleaseCheck[];
   paths: ResearchPath[];
   gridQuality?: GridQuality | null;

@@ -54,9 +54,10 @@ test('generates a demo report and reopens its archived evidence', async ({ page 
   await expect(main.getByRole('link', { name: 'QQQ 收盘价', exact: true })).toBeVisible();
 
   await page.goto('/workspace');
-  await main.getByRole('button', { name: '跨资产相关性' }).click();
+  await main.getByRole('button', { name: '财报后表现' }).click();
   const question = main.getByLabel('研究问题');
   await expect(question).toBeFocused();
+  await question.fill('MU 和 BTC/USD 最近 30 天的日收益相关性如何？');
   await question.press('Control+Enter');
   await expect(page).toHaveURL(/\/workspace\/[a-f0-9]+$/);
   const correlationCitation = main.getByRole('link', { name: /证据.*日收益相关性/ }).first();

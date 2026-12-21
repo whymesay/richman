@@ -1,11 +1,10 @@
 import json
 from collections.abc import Mapping
 from itertools import chain
-from os import environ
 from secrets import token_hex
 from typing import ClassVar, Self
 
-from openai import APIConnectionError, APIResponseValidationError, APIStatusError, DefaultHttpxClient, OpenAI
+from openai import APIConnectionError, APIResponseValidationError, APIStatusError, DefaultHttpx2Client, OpenAI
 
 from .demo import DEMO_NEWS_PUBLISHER, DEMO_SOURCE
 from .models import BarEvidence, BriefContent, IndicatorEvidence, NewsEvidence, Overview
@@ -76,7 +75,7 @@ class OpenAIBrief:
         self._permissions = permissions or PermissionGate()
 
     @classmethod
-    def from_env(cls, api_key: str = "", *, config: Mapping[str, str] = environ) -> Self | None:
+    def from_settings(cls, api_key: str = "", *, config: Mapping[str, str]) -> Self | None:
         api_key = api_key.strip()
         if not api_key:
             return None
@@ -97,7 +96,7 @@ class OpenAIBrief:
             self._permissions.ensure(capability)
             with OpenAI(
                 api_key=self._api_key, base_url="https://api.openai.com/v1", timeout=30.0, max_retries=0,
-                http_client=DefaultHttpxClient(follow_redirects=False),
+                http_client=DefaultHttpx2Client(follow_redirects=False),
             ) as client:
                 response = client.responses.parse(
                     model=self._model,

@@ -24,7 +24,7 @@ DRAFT = dict(day="2026-12-02", kind="expense", category="food", note="午饭", a
 class CashflowTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(environ, {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
         }, clear=True))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
         app = create_app(DemoUsEquityProvider(), crypto_provider=CryptoMarketProvider(), research_store=ResearchStore(self.path))

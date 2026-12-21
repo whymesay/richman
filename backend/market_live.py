@@ -163,8 +163,7 @@ class CryptoQuotes:
         supported = CRYPTO_FEEDS.get(instrument.currency)
         if not supported or not instrument.base:
             raise FeedInactive
-        order = (order or vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS) or
-                 vendor_order("RICHMAN_CRYPTO_SOURCES", CRYPTO_VENDORS))
+        order = order or vendor_order("RICHMAN_CRYPTO_VENDORS", CRYPTO_VENDORS)
         sources = tuple(source for source in order if source in supported) or supported
         key = (instrument.base, instrument.currency, sources)
         feed = self._feeds.get(key)

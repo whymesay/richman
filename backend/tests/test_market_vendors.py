@@ -45,7 +45,7 @@ class MarketVendorTest(TestCase):
     def setUp(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(environ, {
-            "RICHMAN_RESEARCH_AUTO": "0", "RICHMAN_RESEARCH_DB": str(folder / "research.sqlite3"),
+            "RICHMAN_RESEARCH_DB": str(folder / "research.sqlite3"),
             "RICHMAN_MASSIVE_CACHE": str(folder / "stocks.sqlite3"), "RICHMAN_RESEARCH_INSTRUMENTS": AAPL,
             "RICHMAN_EQUITY_VENDORS": "yfinance,alpha_vantage", "RICHMAN_NEWS_VENDORS": "yfinance,alpha_vantage",
         }, clear=True))
@@ -115,7 +115,7 @@ class MarketVendorTest(TestCase):
 
     def test_live_profile_keeps_unavailable_markets_empty(self):
         environ.update(RICHMAN_DATA_MODE="live", RICHMAN_EQUITY_VENDORS="", RICHMAN_NEWS_VENDORS="",
-                       RICHMAN_CRYPTO_SOURCES="massive")
+                       RICHMAN_CRYPTO_VENDORS="massive")
         self.yahoo_history = None
         self.yahoo_items = []
         with TestClient(create_app_from_env(credentials=self.credentials)) as client:
@@ -358,7 +358,7 @@ class MarketVendorTest(TestCase):
         self.assertEqual(value["newsMeta"]["source"], "yfinance")
 
     def test_crypto_uses_completed_utc_history_and_explicit_order(self):
-        environ.update(RICHMAN_CRYPTO_VENDORS="alpha_vantage,yfinance", RICHMAN_CRYPTO_SOURCES="massive", RICHMAN_NEWS_VENDORS="")
+        environ.update(RICHMAN_CRYPTO_VENDORS="alpha_vantage,yfinance", RICHMAN_NEWS_VENDORS="")
         with TestClient(create_app_from_env(credentials=self.credentials)) as client:
             value = self.overview(client, BTC)
             unavailable = self.overview(client, "CRYPTO:BTC-USDT")

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from backend.demo import DemoUsEquityProvider
 from backend.research_claude import ClaudeConfig, ClaudeError, Packet, _invoke, analyze, budget
-from backend.research_public import PublicBatch, PublicFact, refresh_feed
+from backend.research_public import PublicBatch, PublicFact
 from backend.research_store import ResearchStore
 
 
@@ -84,8 +84,7 @@ class ClaudeTest(TestCase):
             return budget(db, CONFIG, clock)
 
     def test_gateway_accepts_only_loopback_and_allowed_settings(self):
-        with patch.dict("os.environ", {"RICHMAN_CLAUDE_ENABLED": "1", "RICHMAN_CLAUDE_PROFILE": "local_gateway",
-                                       "RICHMAN_CLAUDE_CALL_USD": "NaN"}, clear=True):
+        with patch.dict("os.environ", {"RICHMAN_CLAUDE_CALL_USD": "NaN"}, clear=True):
             for host, allowed in (("127.0.0.1:1337", True), ("[::1]:1234", True), ("localhost:8080", False),
                                   ("127.0.0.1:123@other.org", False), ("example.com:8888", False),
                                   ("127.0.0.1:80?other", False), ("127.0.0.1:80/v1", True),
@@ -93,11 +92,29 @@ class ClaudeTest(TestCase):
                 env = {"ANTHROPIC_BASE_URL": "http://" + host, "ANTHROPIC_AUTH_TOKEN": "test-secret",
                        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "gateway/test", "PRIVATE": "must-not-forward"}
                 with patch.object(Path, "read_text", return_value=json.dumps({"env": env})):
-                    config = ClaudeConfig.from_env()
+                    config = ClaudeConfig.from_settings({
+                        "RICHMAN_CLAUDE_ENABLED": "1", "RICHMAN_CLAUDE_PROFILE": "local_gateway",
+                    })
                 self.assertEqual(config.configured, allowed, host)
                 self.assertEqual(config.per_call, 0)
                 self.assertNotIn("PRIVATE", config.provider_env)
                 self.assertNotIn("test-secret", repr(config))
+
+    def test_settings_mapping_ignores_feature_environment_overrides(self):
+        with patch.dict("os.environ", {
+            "RICHMAN_CLAUDE_ENABLED": "1", "RICHMAN_CLAUDE_PROFILE": "local_gateway",
+            "RICHMAN_CLAUDE_MODEL": "env-model", "RICHMAN_CLAUDE_ACP_COMMAND": "env-acp",
+            "RICHMAN_CLAUDE_ACP_ARGS": "--from-env",
+        }, clear=True), patch.object(Path, "read_text", return_value=json.dumps({"env": {
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:1337", "ANTHROPIC_AUTH_TOKEN": "token",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "gateway/default",
+        }})), patch("backend.research_claude.shutil.which", return_value=None):
+            config = ClaudeConfig.from_settings({})
+        self.assertFalse(config.enabled)
+        self.assertEqual(config.profile, "direct")
+        self.assertEqual(config.model, "haiku")
+        self.assertIsNone(config.acp_executable)
+        self.assertEqual(config.acp_args, ())
 
     def test_cli_uses_isolated_stdin_and_only_terminal_result(self):
         with patch.dict("os.environ", {"OPENAI_API_KEY": "secret", "RICHMAN_SEC_USER_AGENT": "email",
@@ -214,10 +231,10 @@ class ClaudeTest(TestCase):
 
     def test_monthly_limit_is_optional_and_invalid_limits_block_new_calls(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertIsNone(ClaudeConfig.from_env().monthly)
+            self.assertIsNone(ClaudeConfig.from_settings({}).monthly)
         for limit in ("0", "", "NaN", "311"):
             with patch.dict("os.environ", {"RICHMAN_CLAUDE_MONTH_USD": limit}, clear=True):
-                config = replace(CONFIG, monthly=ClaudeConfig.from_env().monthly)
+                config = replace(CONFIG, monthly=ClaudeConfig.from_settings({}).monthly)
                 with self.assertRaisesRegex(ClaudeError, "monthly_limit"):
                     analyze(self.store, config, PACKET, NOW)
         self.assertFalse(self.limits().callsToday)
@@ -254,14 +271,14 @@ class ClaudeTest(TestCase):
 class ClaudeApiTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         self.store = ResearchStore(Path(self.enterContext(TemporaryDirectory())) / "archive.sqlite3")
         app = create_app(provider=DemoUsEquityProvider(), research_store=self.store)
         self.now = NOW
         app.state.research.now = lambda: self.now
         self.client = self.enterContext(TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234)))
-        self.enterContext(patch.object(ClaudeConfig, "from_env", return_value=CONFIG))
+        self.enterContext(patch.object(ClaudeConfig, "from_settings", return_value=CONFIG))
         self.fetch = self.enterContext(patch("backend.research_public.fetch_public",
                                              return_value=PublicBatch(facts=[FACT], fingerprint="v1")))
         self.invoke = self.enterContext(patch("backend.research_claude._invoke", return_value=result()))
@@ -344,7 +361,7 @@ class ClaudeApiTest(TestCase):
         self.invoke.assert_not_called()
 
     def test_board_plan_deduplicates_actual_dependencies_and_honours_both_limits(self):
-        with patch.object(ClaudeConfig, "from_env", return_value=replace(CONFIG, monthly=199999)), patch.dict(
+        with patch.object(ClaudeConfig, "from_settings", return_value=replace(CONFIG, monthly=199999)), patch.dict(
                 "os.environ", {"RICHMAN_PUBLIC_REQUESTS_PER_MONTH": "1"}):
             reply = self.client.get(ROOT + "/board").raise_for_status()
         data = reply.json()
@@ -361,7 +378,7 @@ class ClaudeApiTest(TestCase):
         self.assertEqual(set(sources["cftc"]["topicIds"]), {"positions", "positionRates"})
         self.assertEqual(set().union(*(row["topicIds"] for row in plan["sources"])), topics)
         self.assertNotIn("secret-token", reply.text)
-        with patch.object(ClaudeConfig, "from_env", return_value=replace(CONFIG, enabled=False)):
+        with patch.object(ClaudeConfig, "from_settings", return_value=replace(CONFIG, enabled=False)):
             plan = self.client.get(ROOT + "/board").raise_for_status().json()["plan"]
             self.assertIsNone(plan["remainingCalls"])
             self.assertIsNone(plan["callLimitUsd"])
@@ -395,7 +412,7 @@ class ClaudeApiTest(TestCase):
         self.assertEqual(card["reference"]["id"], item["id"])
         self.assertEqual(card["packet"], view["packet"])
         self.assertEqual(card["promptBytes"], view["promptBytes"])
-        with patch.object(ClaudeConfig, "from_env", return_value=replace(CONFIG, model="changed")):
+        with patch.object(ClaudeConfig, "from_settings", return_value=replace(CONFIG, model="changed")):
             self.assertEqual(board()["state"], "same_data")
             self.assertEqual(board()["evidenceVersion"], version)
         self.now += timedelta(hours=7)
@@ -523,7 +540,7 @@ class ClaudeApiTest(TestCase):
         original = self.post("refresh").raise_for_status().json()
         for change in (dict(per_call=150000), dict(daily=500000), dict(monthly=2000000),
                        dict(provider_env={"ANTHROPIC_BASE_URL": "http://127.0.0.1:9231"})):
-            with self.subTest(change=change), patch.object(ClaudeConfig, "from_env", return_value=replace(CONFIG, **change)):
+            with self.subTest(change=change), patch.object(ClaudeConfig, "from_settings", return_value=replace(CONFIG, **change)):
                 updated = self.preview()
                 self.assertNotEqual(original["packetId"], updated["packetId"])
                 self.assertEqual(original["prompt"], updated["prompt"])
@@ -531,7 +548,7 @@ class ClaudeApiTest(TestCase):
                 self.assertEqual((rejected.status_code, rejected.json()["detail"]), (409, "claude_packet_changed"))
         self.invoke.assert_not_called()
         first = self.post("analyze", packetId=original["packetId"]).raise_for_status().json()
-        with patch.object(ClaudeConfig, "from_env", return_value=replace(CONFIG, monthly=0)):
+        with patch.object(ClaudeConfig, "from_settings", return_value=replace(CONFIG, monthly=0)):
             changed = self.preview()
             self.assertEqual(changed["cached"]["id"], first["id"])
             self.assertTrue(self.post("analyze", packetId=changed["packetId"]).json()["cached"])
@@ -603,7 +620,7 @@ class ClaudeApiTest(TestCase):
         self.assertIsNone(receipt["durationMs"])
         with patch("backend.research_claude.SYSTEM", "new instructions"):
             self.assertIsNone(self.client.get(url).raise_for_status().json()["receipt"])
-        with patch.object(ClaudeConfig, "from_env", return_value=replace(CONFIG, model="new")):
+        with patch.object(ClaudeConfig, "from_settings", return_value=replace(CONFIG, model="new")):
             self.assertIsNone(self.client.get(url).raise_for_status().json()["receipt"])
         self.invoke.assert_called_once()
 

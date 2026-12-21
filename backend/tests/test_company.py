@@ -38,7 +38,7 @@ def statement(end=date(2026, 3, 31), revenue=140):
 
 class Notebook(TestCase):
     def setUp(self):
-        self.env = self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.env = self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True))
         self.directory = Path(self.enterContext(TemporaryDirectory()))
         self.store = ResearchStore(self.directory / "personal.sqlite3")
         self.public = ResearchStore(self.directory / "public.sqlite3")
@@ -52,7 +52,7 @@ class Notebook(TestCase):
         self.engine.now = lambda: self.now
         self.client = self.enterContext(TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8000"))
         if live:
-            self.env["RICHMAN_COMPANY_AGENT"] = "1"
+            self.engine.integrations.values["RICHMAN_COMPANY_AGENT"] = "1"
             with self.store.connect() as db:
                 db.execute("INSERT INTO research_watchlist VALUES(?)", (SYMBOL,))
 
@@ -181,7 +181,7 @@ class Notebook(TestCase):
         self.prepare()
         config = cli.ClaudeConfig("fixture", True, 900000, 400000, profile="local_gateway", provider_env={"a": "b"})
         raw = {"total_cost_usd": .02, "structured_output": AI, "modelUsage": {"fixture": {}}}
-        with (patch.object(cli.ClaudeConfig, "from_env", return_value=config),
+        with (patch.object(cli.ClaudeConfig, "from_settings", return_value=config),
               patch.object(cli, "gateway_reachable", return_value=True),
               patch.object(cli, "_invoke", return_value=raw) as invoke):
             state = self.tick()
@@ -197,10 +197,11 @@ class Notebook(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM company_study").fetchone()[0], 0)
 
     def test_live_worker_discovers_watchlist_without_opening_ui(self):
-        self.env.update(RICHMAN_DATA_MODE="live", RICHMAN_COMPANY_AGENT="1")
+        self.env.update(RICHMAN_DATA_MODE="live")
         with self.store.connect() as db:
             db.execute("INSERT INTO research_watchlist VALUES (?)", ("XNAS:AMD",))
         app = create_app(provider=_demo_provider(), research_store=self.store, public_research_store=self.public)
+        app.state.research.integrations.values["RICHMAN_COMPANY_AGENT"] = "1"
         app.state.research.now = lambda: NOW
         with (patch.object(feeds, "_financials", return_value=[statement()]) as fetch,
               patch.object(feeds, "_news", return_value=[]),
@@ -256,7 +257,7 @@ class Notebook(TestCase):
     def test_archive_budget_limits_reduce_gateway_cap_and_errors_are_charged(self):
         self.prepare()
         config = cli.ClaudeConfig("fixture", True, None, 50000, profile="local_gateway", provider_env={"a": "b"})
-        with (patch.object(cli.ClaudeConfig, "from_env", return_value=config),
+        with (patch.object(cli.ClaudeConfig, "from_settings", return_value=config),
               patch.object(cli, "gateway_reachable", return_value=True),
               patch.object(cli, "_invoke", side_effect=cli.ClaudeError("claude_timeout")) as invoke):
             self.assertEqual(self.tick()["issue"], "claude_timeout")

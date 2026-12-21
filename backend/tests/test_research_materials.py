@@ -112,7 +112,7 @@ class ResearchMaterialsTest(TestCase):
         self.remarks_available = True
         self.real_client = httpx.Client
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_SEC_USER_AGENT": "Richman fixture contact@example.com",
+            "RICHMAN_DATA_MODE": "demo", "RICHMAN_SEC_USER_AGENT": "Richman fixture contact@example.com",
             "RICHMAN_SEC_CIKS": json.dumps({MU: CIK}), "RICHMAN_RESEARCH_RSS": json.dumps([
                 {"name": "Micron IR", "url": f"{IR}/rss/pressrelease.aspx", "instruments": [MU], "nature": "official"},
                 {"name": "行业周讯", "url": "https://trade.example/atom", "instruments": [MU], "nature": "report"},

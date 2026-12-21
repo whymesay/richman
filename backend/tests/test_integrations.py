@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app, create_app_from_env
 from backend.demo import demo_brief
+from backend.research_agent_queue import enabled as agent_enabled
+from backend.research_claude import ClaudeConfig
 from backend.research_store import ResearchStore
 
 
@@ -27,8 +29,8 @@ class IntegrationsTest(TestCase):
     def setUp(self):
         self.database = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
         self.enterContext(patch.dict(environ, {
-            "RICHMAN_RESEARCH_DB": str(self.database), "RICHMAN_RESEARCH_AUTO": "0",
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_RESEARCH_DB": str(self.database),
+            "RICHMAN_DATA_MODE": "demo",
         }, clear=True))
         self.enterContext(patch.object(logging.getLogger("apprise"), "disabled"))
 
@@ -109,7 +111,7 @@ class IntegrationsTest(TestCase):
                 }})), ("researchNotificationUrls", "jsons://example.org/ok invalid://private-fixture"),
                 ("briefNotificationUrls", "file:///private-fixture"), ("polymarketWebhookUrl", "ftp://private-fixture"),
                 ("researchInstruments", "UNREGISTERED"), ("researchDerivatives", "invalid"),
-                ("equityDirectory", "false"), ("secUserAgent", "User\nAgent"), ("secCiks", "[]"),
+                ("claudeAcpArgs", '--name "unclosed'), ("equityDirectory", "false"), ("secUserAgent", "User\nAgent"), ("secCiks", "[]"),
                 ("researchRss", '[{"name":"news","url":"https://example.org/feed?token=private-fixture","nature":"report"}]'),
             ):
                 with self.subTest(field=key):
@@ -124,26 +126,56 @@ class IntegrationsTest(TestCase):
             self.assertIsNone(client.app.state.research.local_model)
 
     def test_explicit_environment_locks_only_the_corresponding_fields(self):
-        environ.update(RICHMAN_PORT="5180", RICHMAN_EQUITY_DIRECTORY="", RICHMAN_RESEARCH_APP_URL=" ")
+        environ.update(RICHMAN_PORT="5180", RICHMAN_RESEARCH_APP_URL=" ")
         with TestClient(create_app_from_env()) as client:
             defaults = self.view(client)["fields"]
             self.assertEqual(defaults["researchAppUrl"]["value"], "http://localhost:5180")
             self.assertEqual(defaults["equityDirectory"]["value"], "1")
             self.save(client, {"openaiModel": "saved-model", "equityDirectory": "0"})
-        with patch.dict(environ, {"OPENAI_MODEL": "deployed-model", "RICHMAN_RESEARCH_DERIVATIVES": "BINANCE",
+        with patch.dict(environ, {"OPENAI_MODEL": "deployed-model",
                                   "RICHMAN_RESEARCH_NOTIFICATION_URLS": "jsons://example.org/private-fixture"}), \
                 TestClient(create_app_from_env()) as client:
             view = self.view(client)
-            self.assertEqual(view["fields"]["researchDerivatives"]["value"], "binance")
             self.assertEqual(view["fields"]["openaiModel"]["value"], "deployed-model")
-            for key in ("openaiModel", "researchNotificationUrls", "researchAuto"):
+            for key in ("openaiModel", "researchNotificationUrls"):
                 self.assertEqual(view["fields"][key]["source"], "environment")
                 result = client.put(PATH, json={"revision": view["revision"], "changes": {key: None}})
                 self.assertEqual((result.status_code, result.json()), (409, {"detail": "integration_locked"}))
+            self.assertEqual(view["fields"]["researchAuto"]["source"], "default")
+            self.assertEqual(view["fields"]["researchAuto"]["value"], "0")
+            self.save(client, {"researchAuto": "1"})
             self.save(client, {"equityDirectory": None})
         with TestClient(create_app_from_env()) as client:
             self.assertEqual(self.view(client)["fields"]["openaiModel"]["value"], "saved-model")
             self.assertFalse(client.get(SETTINGS).json()["notify"])
+
+    def test_feature_environment_variables_are_ignored_and_settings_remain_editable(self):
+        environ.update(
+            RICHMAN_RESEARCH_AUTO="1", RICHMAN_EQUITY_DIRECTORY="0", RICHMAN_RESEARCH_DERIVATIVES="binance",
+            RICHMAN_COMPANY_AGENT="1", RICHMAN_RADAR_ENABLED="1",
+            RICHMAN_CLAUDE_ENABLED="1", RICHMAN_CLAUDE_PROFILE="local_gateway",
+            RICHMAN_CLAUDE_MODEL="env-model", RICHMAN_CLAUDE_ACP_COMMAND="env-acp",
+            RICHMAN_CLAUDE_ACP_ARGS="--from-env", RICHMAN_AGENT_ENABLED="1",
+        )
+        with TestClient(create_app_from_env()) as client:
+            fields = self.view(client)["fields"]
+            for key, value in (("researchAuto", "0"), ("equityDirectory", "1"), ("researchDerivatives", None),
+                               ("companyAgent", "0"), ("radarEnabled", "0"),
+                               ("claudeEnabled", "0"), ("claudeProfile", "direct"),
+                               ("claudeModel", None), ("claudeAcpCommand", None), ("claudeAcpArgs", None)):
+                self.assertEqual(fields[key]["source"], "default")
+                self.assertEqual(fields[key]["value"], value)
+                self.assertEqual(fields[key]["env"], "")
+            self.save(client, {"claudeEnabled": "1", "claudeProfile": "local_gateway", "claudeModel": "saved-model"})
+            fields = self.view(client)["fields"]
+            self.assertEqual(fields["claudeEnabled"]["value"], "1")
+            self.assertEqual(fields["claudeProfile"]["value"], "local_gateway")
+            self.assertEqual(fields["claudeModel"]["value"], "saved-model")
+            config = client.app.state.research.integrations.values
+            self.assertEqual(config.get("RICHMAN_CLAUDE_MODEL"), "saved-model")
+            self.assertEqual(config.get("RICHMAN_CLAUDE_PROFILE"), "local_gateway")
+            self.assertIsNone(client.app.state.acp_agent_model)
+            self.assertFalse(agent_enabled(ClaudeConfig.from_settings(config)))
 
     def test_two_writers_storage_failure_and_read_only_archive(self):
         with TestClient(create_app_from_env()) as first, TestClient(create_app_from_env()) as second:
@@ -197,12 +229,15 @@ class IntegrationsTest(TestCase):
             self.assertIn("AIHOT", client.get(SETTINGS).json()["configured"])
 
     def test_scheduler_and_directory_values_apply_on_restart(self):
-        environ.update(RICHMAN_RESEARCH_AUTO="", RICHMAN_DATA_MODE="live", RICHMAN_EQUITY_DIRECTORY="")
+        environ.update(RICHMAN_DATA_MODE="live")
         with patch("backend.research.ResearchEngine._loop"), patch("backend.research.ResearchEngine._earnings_loop"), \
                 patch("backend.research.ResearchEngine._cpi_loop"), TestClient(create_app_from_env()) as client:
+            self.assertFalse(client.app.state.research.automatic)
+            self.save(client, {"researchAuto": "1", "equityDirectory": "0"})
+            self.assertFalse(client.app.state.research.automatic)
+        with TestClient(create_app_from_env()) as client:
             self.assertTrue(client.app.state.research.automatic)
-            self.save(client, {"researchAuto": "0", "equityDirectory": "0"})
-            self.assertTrue(client.app.state.research.automatic)
+            self.save(client, {"researchAuto": "0"})
         with TestClient(create_app_from_env()) as client:
             self.assertFalse(client.app.state.research.automatic)
             result = client.get("/api/v1/instruments/directory", params={"q": "TEST"}).raise_for_status().json()

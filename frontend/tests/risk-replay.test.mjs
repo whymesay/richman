@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { cashReplay, summarizeReturns, attributeWindow, attributionWindows, rateWindow } = await server.ssrLoadModule('/src/research/riskReplay.ts');
+const { cashReplay, summarizeReturns, attributeWindow, attributionWindows, rateWindow } = await loadModule('/src/research/riskReplay.ts');
 
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, actual + ' vs ' + expected);
 

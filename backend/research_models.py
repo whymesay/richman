@@ -1,5 +1,5 @@
 from datetime import date as Date
-from typing import Annotated, Literal
+from typing import Any, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints
 
@@ -8,7 +8,7 @@ from .models import SourceMeta, UtcDatetime
 from .research_materials import ResearchMaterial
 from .polymarket import CONDITION_ID
 from .research_macro_events import CpiSourceStatus
-from .research_sources import CalendarRelease, CalendarSubscription, FilingReference, MacroSeries
+from .research_sources import CalendarRelease, CalendarSubscription, FilingReference
 
 
 ResearchPeriod = Literal["premarket", "intraday", "close", "weekly"]
@@ -445,6 +445,73 @@ class WatchlistEntry(Input):
 
 class ResearchQuery(Input):
     question: Text
+
+
+class AgentTaskRequest(Input):
+    question: Text
+    maxRounds: int = Field(default=4, ge=1, le=8)
+    maxToolCalls: int = Field(default=12, ge=1, le=24)
+    priority: int = Field(default=50, ge=0, le=100)
+    maxRetries: int = Field(default=2, ge=0, le=5)
+    scopes: list[Literal["public", "portfolio"]] = Field(default_factory=lambda: ["public"], max_length=2)
+    template: Literal["cross_asset"] | None = None
+
+
+class AgentToolDefinition(BaseModel):
+    name: str
+    description: str
+    inputSchema: dict[str, Any]
+    readOnly: bool = True
+    scopes: list[str] = Field(default_factory=lambda: ["public"])
+
+
+class AgentTaskStep(BaseModel):
+    round: int = Field(ge=1)
+    tool: str
+    arguments: dict[str, Any]
+    status: Literal["ok", "error"]
+    output: Any | None = None
+    error: str | None = None
+    evidenceIds: list[str] = Field(default_factory=list)
+    durationMs: int = Field(ge=0)
+
+
+class AgentTaskResult(BaseModel):
+    id: str
+    createdAt: UtcDatetime
+    question: str
+    status: Literal["queued", "running", "completed", "failed", "needs_review", "cancelled"]
+    model: str | None = None
+    template: Literal["cross_asset"] | None = None
+    priority: int = Field(default=50, ge=0, le=100)
+    attempts: int = Field(default=0, ge=0)
+    nextRetryAt: UtcDatetime | None = None
+    rounds: int = Field(ge=0)
+    toolCalls: int = Field(ge=0)
+    reading: Reading | None = None
+    evidence: list[EvidenceItem] = Field(default_factory=list)
+    steps: list[AgentTaskStep] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class AgentQueueMetrics(BaseModel):
+    queued: int = Field(ge=0)
+    running: int = Field(ge=0)
+    completed: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    needsReview: int = Field(ge=0)
+    cancelled: int = Field(ge=0)
+    total: int = Field(ge=0)
+    activeWorkers: int = Field(ge=0)
+    concurrency: int = Field(ge=1)
+    oldestQueuedAt: UtcDatetime | None = None
+    nextRetryAt: UtcDatetime | None = None
+    updatedAt: UtcDatetime
+
+
+class AgentTaskMonitor(BaseModel):
+    metrics: AgentQueueMetrics
+    tasks: list[AgentTaskResult] = Field(default_factory=list, max_length=100)
 
 
 WorkspaceTool = Literal["earnings_event_study", "price_replay", "macro_event_study", "correlation"]

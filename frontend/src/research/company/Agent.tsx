@@ -51,12 +51,12 @@ export function AutomationStatus({ expanded }: { expanded: boolean }) {
     </div>
     {expanded && <div className="co-setup">
       <p>跟踪范围包含持仓、自选、基础关注列表中的指定公司和固定跟踪的公司。每 12 小时检查公开资料，有变化或到复盘日时生成新研判。关闭页面后，运行中的后端仍会继续。</p>
-      {!a.enabled ? <p>要启用自动研究，请使用 <code>.venv/bin/python scripts/start_local.py --company-agent</code> 启动正式服务。可追加 <code>--claude-gateway</code> 使用已配置的本机网关，可能产生费用。</p> :
+      {!a.enabled ? <p>要启用自动研究，请打开<Link className="text-link" to="/settings?section=features">系统设置 → 功能开关</Link>。如使用 Claude 网关，可能产生费用。</p> :
         <>
           <p>当前范围 · {page.choices.filter(c => c.tracked).map(c => c.instrument.symbol).join('、') || '暂无公司，可固定跟踪当前公司'}</p>
           <p>模型仅接收股票代码、公开资料与历史自动研判。仓位、成本和个人笔记保留在本地。{a.provider ?
             '调用可能计费，所有公司共用每日上限，按 UTC 重置。' : '未配置可用模型，将仅按规则计算指标。'}
-            {a.provider === 'claude' && <> 网关每次预算上限为 0.30 美元，同时受全局额度约束。 {a.model?.toLowerCase().includes('claude') ? '当前为 Claude 路由。' : '当前路由不是 Claude，请在启动时指定 --claude-model。'}</>}</p>
+            {a.provider === 'claude' && <> 网关每次预算上限为 0.30 美元，同时受全局额度约束。 {a.model?.toLowerCase().includes('claude') ? '当前为 Claude 路由。' : '当前路由由系统设置决定。'}</>}</p>
           {a.globalPause && <p className="co-warn">全局暂停中，恢复全局任务后才会继续。</p>}
           <div className="co-flex">
             <label>每日研判次数 <input className="field-control" type="number" min={0} max={24} value={limit}

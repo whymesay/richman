@@ -56,7 +56,7 @@ def timing_snapshot(instrument, source, through, closes, *, opens=None):
 class ResearchTerminalTest(TestCase):
     def setUp(self):
         self.directory = self.enterContext(TemporaryDirectory())
-        self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True))
         self.database = Path(self.directory) / "research.sqlite3"
 
     def make_app(self):
@@ -368,9 +368,10 @@ class ResearchTerminalTest(TestCase):
         question = {"question": "MU 的财报净利润和净利率是多少？"}
         with TestClient(app) as client:
             self.assertEqual(client.post(f"{ROOT}/run", json={"period": "close"}).status_code, 201)
-            with patch.dict("os.environ", {"RICHMAN_SEC_USER_AGENT": "Richman test contact@example.com",
-                                          "RICHMAN_SEC_CIKS": '{"XNAS:MU":"723125"}'}):
-                engine.sources = ResearchSources.from_env()
+            engine.sources = ResearchSources.from_settings(config={
+                "RICHMAN_SEC_USER_AGENT": "Richman test contact@example.com",
+                "RICHMAN_SEC_CIKS": '{"XNAS:MU":"723125"}',
+            })
             engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
             factory = httpx.AsyncClient
             with (
@@ -461,9 +462,10 @@ class ResearchTerminalTest(TestCase):
 
         with TestClient(app) as client:
             client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
-            with patch.dict("os.environ", {"RICHMAN_SEC_USER_AGENT": "Richman test contact@example.com",
-                                          "RICHMAN_SEC_CIKS": '{"XNAS:MU":"723125"}'}):
-                engine.sources = ResearchSources.from_env()
+            engine.sources = ResearchSources.from_settings(config={
+                "RICHMAN_SEC_USER_AGENT": "Richman test contact@example.com",
+                "RICHMAN_SEC_CIKS": '{"XNAS:MU":"723125"}',
+            })
             engine.local_model = LocalResearchModel("http://127.0.0.1:8007/v1/chat/completions", "local-example")
             factory = httpx.AsyncClient
             with (
@@ -1393,8 +1395,8 @@ class ResearchTerminalTest(TestCase):
             self.assertIsNone(rows[1]["before"])
             self.assertEqual(rows[1]["currency"], "USDT")
             after = client.get(path).json()
-            for key in ("revision", "positions", "operations"):
-                self.assertEqual(before.json()[key], after[key])
+            for field in ("revision", "positions", "operations"):
+                self.assertEqual(before.json()[field], after[field])
             actual = client.post(path + f"/import?revision={revision}", json=request).raise_for_status().json()
             self.assertEqual(actual, [row["after"] for row in rows])
             self.assertEqual(client.get(path).json()["revision"], revision + 2)

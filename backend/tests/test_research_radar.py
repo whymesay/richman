@@ -48,14 +48,14 @@ def response_body(end=START, readings=None):
 class RadarTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.store = ResearchStore(self.root / "public.sqlite3")
         self.addCleanup(self.store.close)
         self.clock = START
         self.invoke = self.enterContext(patch("backend.research_claude._invoke", return_value=answer()))
-        self.enterContext(patch.object(ClaudeConfig, "from_env", return_value=CONFIG))
+        self.enterContext(patch.object(ClaudeConfig, "from_settings", return_value=CONFIG))
         self.limits(dailyRequests=0)
 
     def only_grid(self):
@@ -236,13 +236,12 @@ class RadarTest(TestCase):
             called.set()
             return answer()
         self.invoke.side_effect = invoke
-        with patch.dict(os.environ, {"RICHMAN_RADAR_ENABLED": "1"}):
-            app = create_app(provider=DemoUsEquityProvider(), public_research_store=self.store,
-                             research_store=ResearchStore(self.root / "personal.sqlite3"))
-            app.state.research.now = lambda: self.clock
-            self.assertTrue(app.state.research.radar_enabled)
-            with TestClient(app):
-                self.assertTrue(called.wait(4))
+        app = create_app(provider=DemoUsEquityProvider(), public_research_store=self.store,
+                         research_store=ResearchStore(self.root / "personal.sqlite3"))
+        app.state.research.radar_enabled = True
+        app.state.research.now = lambda: self.clock
+        with TestClient(app):
+            self.assertTrue(called.wait(4))
         self.assertEqual(self.invoke.call_count, 1)
 
     def test_atomic_worker_claim_restart_and_coalescing(self):

@@ -2,22 +2,17 @@
 
 以数月持有期为尺度。启动后自动处理已有持仓和自选中的美元股票，也可以用 `RICHMAN_RESEARCH_INSTRUMENTS` 显式指定或在「公司研究 → 自动研究」固定一家公司。跟踪清单取并集，跳过加密资产与内置 ETF。未明确设置的终端默认列表不会触发公司模型调用。无需填写档案、买入理由或复盘表单。系统不下单。
 
-## 启动
+## 启用方式
 
-先按[根目录说明](../README.md)安装 Python 3.13、Node.js 22.12+ 与项目依赖。公司研究沿用本地 SQLite WAL，无需新增数据库服务。
+先按[根目录说明](../README.md)安装 Python 3.13、Node.js 22.22+ 与项目依赖。启动 Richman 后，打开「系统设置 → 功能开关」启用公司自动研究，并按需启用 Claude 研究或本机网关。设置保存在本地 SQLite 研究库，重启后端后生效。
 
-| 用途 | 在仓库根目录执行 |
-| --- | --- |
-| [离线查看](http://127.0.0.1:5173/companies?instrument=XNAS%3AAAPL) | `.venv/bin/python scripts/start_local.py --sample` |
-| [正式使用](http://127.0.0.1:5174/companies)，使用已配置的研究模型 | `.venv/bin/python scripts/start_local.py --company-agent` |
-| 正式使用，使用本机 Claude Code 网关 | `.venv/bin/python scripts/start_local.py --company-agent --claude-gateway --claude-model claude-sonnet-4-5` |
+[离线查看](http://127.0.0.1:5173/companies?instrument=XNAS%3AAAPL)仍可用 `.venv/bin/python scripts/start_local.py --sample` 启动。正式服务只需运行 `.venv/bin/python scripts/start_local.py`。
 
-**两个正式命令启动后即可调用已配置的模型，可能计费。** 没有可用模型时，系统只采集并按规则整理，不会显示成 AI 研判。选择网关时不会自动改用其他模型。离线样例均为虚构，退出后清除。启动器使用回环地址，正式版默认端口为 5174 和 8001，演示版为 5173 和 8000。
+公司研究可能产生模型费用。没有可用模型时，系统只采集并按规则整理。启动器使用回环地址，正式版默认端口为 5174 和 8001，演示版为 5173 和 8000。
 
-- 本地研究模型通过「系统设置」配置，也可提供 `RICHMAN_LOCAL_MODEL_URL` 和 `RICHMAN_LOCAL_MODEL`。需要支持 OpenAI 兼容的 Chat Completions 和 JSON 对象输出。该地址可以指向外部服务，先确认数据去向与计费。
-- 网关模式需要[已有本机网关配置](../README.md#claude-code-公开数据研判)。启动器使用独立的个人研究库与公开用量库。默认读取网关配置的模型路由，也可用 `--claude-model claude-sonnet-4-5` 显式选择 Claude。页面会显示真实回执中的模型名和路由。公司研判与证据快照留在个人库，公开库仅保存公开数据和用量回执。
-- 普通正式模式下，启用原有研究调度后，也可在公司页启用或暂停此功能。独立启动器的 `--company-agent` 关闭原有通用研究调度，仅开启公司任务。自行部署可设 `RICHMAN_COMPANY_AGENT=1`。已保存的暂停状态优先，重启不会绕过暂停。演示和只读模式不运行任务。
-- 关闭网页无需停止后端。电脑休眠或服务停止时不会运行，恢复后按到期顺序继续。任务领取使用十分钟租约。异常退出后过期可恢复，调用前先登记次数。
+- 本地研究模型通过「系统设置」配置，也可提供部署级别的模型环境变量。需要支持 OpenAI 兼容的 Chat Completions 和 JSON 对象输出。
+- 本机网关的命令、参数和模型路由均在「系统设置 → 功能开关」配置。公司研判与证据快照留在当前研究库。
+- 公司自动研究可在公司页暂停，也可以在系统设置中关闭功能。已保存的暂停状态优先，重启不会绕过暂停。演示和只读模式不运行任务。
 
 ## 日常使用
 

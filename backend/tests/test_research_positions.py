@@ -20,7 +20,7 @@ class PortfolioTest(TestCase):
     def setUp(self):
         self.database = Path(self.enterContext(TemporaryDirectory())) / "positions.sqlite3"
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
         }, clear=True))
         self.client = self.enterContext(self.open_client())
 

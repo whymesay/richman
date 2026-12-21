@@ -56,7 +56,7 @@ class ResearchSourcesTest(TestCase):
 
     def sources(self, *, fred_key="", gdelt_key="", **config):
         with patch.dict(environ, config, clear=True):
-            return ResearchSources.from_env(fred_key=fred_key, gdelt_key=gdelt_key)
+            return ResearchSources.from_settings(config=config, fred_key=fred_key, gdelt_key=gdelt_key)
 
     def test_disabled_and_invalid_configuration_stay_offline(self):
         sources = self.sources()
@@ -207,8 +207,8 @@ class ResearchSourcesTest(TestCase):
                     {"release_id": 12, "release_name": "Outside window", "date": "2024-03-31"},
                     {"release_id": "invalid", "release_name": "Invalid ID", "date": "2024-03-01"},
                 ]})
-            for key in ("realtime_start", "realtime_end", "observation_end"):
-                self.assertEqual(query[key], "2024-02-28")
+            for param in ("realtime_start", "realtime_end", "observation_end"):
+                self.assertEqual(query[param], "2024-02-28")
             match query["series_id"]:
                 case "UNRATE":
                     raise httpx.ReadTimeout(f"Timeout for {request.url}", request=request)
@@ -608,7 +608,7 @@ class ResearchSourcesTest(TestCase):
         report_time = NOW + timedelta(days=4)
         official = evidence.model_copy(update={
             "id": "official", "title": "Apple Inc. 2024-02-28 8-K", "source": "sec:0000320193",
-            "url": f"https://www.sec.gov/Archives/edgar/data/320193/000032019324000001/primary.htm",
+            "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000001/primary.htm",
             "publishedAt": bound - timedelta(hours=7), "eventDate": None, "observedAt": report_time,
         })
         other = evidence.model_copy(update={

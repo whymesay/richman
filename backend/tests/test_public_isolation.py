@@ -1,6 +1,4 @@
-from contextlib import redirect_stderr
 from datetime import UTC, date, datetime
-from io import StringIO
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,48 +28,26 @@ class PublicIsolationTest(TestCase):
         self.public = self.folder / "public.sqlite3"
         self.enterContext(patch.dict(os.environ, {
             "RICHMAN_RESEARCH_DB": str(self.personal), "RICHMAN_PUBLIC_RESEARCH_DB": str(self.public),
-            "RICHMAN_DATA_MODE": "live", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_AUTO": "0",
+            "RICHMAN_DATA_MODE": "live",
         }, clear=True))
 
-    def test_launch_flags_and_explicit_personal_separation(self):
-        with patch.object(start_local, "serve") as serve, patch("sys.argv", ["start_local.py", "--claude-gateway",
-                                                                         "--with-personal"]):
+    def test_feature_startup_flags_are_removed(self):
+        for flag in ("--company-agent", "--claude-gateway", "--claude-model", "--claude-acp-command",
+                     "--claude-acp-args", "--autopilot", "--with-personal"):
+            with self.subTest(flag=flag), patch.object(start_local, "serve") as serve, \
+                    patch("sys.argv", ["start_local.py", flag, "value"] if flag.endswith(("model", "command", "args"))
+                         else ["start_local.py", flag]), self.assertRaises(SystemExit):
+                start_local.main()
+                serve.assert_not_called()
+
+    def test_plain_launcher_does_not_select_features(self):
+        with patch.object(start_local, "serve") as serve, patch("sys.argv", ["start_local.py"]):
             start_local.main()
             serve.assert_called_once()
-            self.assertEqual(serve.call_args.kwargs["workspace"], "paired")
-            self.assertEqual(os.environ["RICHMAN_RESEARCH_AUTO"], "0")
+            self.assertEqual(serve.call_args.args[2:], ("真实行情",))
+            self.assertEqual(serve.call_args.kwargs, {})
             self.assertEqual(os.environ["RICHMAN_RESEARCH_DB"], str(self.personal))
             self.assertEqual(os.environ["RICHMAN_PUBLIC_RESEARCH_DB"], str(self.public))
-            self.assertFalse(self.personal.exists())
-            self.assertFalse(self.public.exists())
-            os.environ["RICHMAN_RESEARCH_DB"] = str(self.public)
-            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-                start_local.main()
-        with patch("sys.argv", ["start_local.py", "--with-personal"]), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-            start_local.main()
-
-    def test_public_only_launcher_never_uses_an_inherited_personal_path(self):
-        with patch.object(start_local, "serve") as serve, patch("sys.argv", ["start_local.py", "--claude-gateway"]):
-            start_local.main()
-            self.assertEqual(serve.call_args.kwargs["workspace"], "public")
-            self.assertEqual(os.environ["RICHMAN_RESEARCH_DB"], str(self.public))
-            self.assertEqual(os.environ["RICHMAN_PUBLIC_RESEARCH_DB"], str(self.public))
-            os.environ.pop("RICHMAN_PUBLIC_RESEARCH_DB")
-            os.environ["RICHMAN_RESEARCH_DB"] = str(self.personal)
-            start_local.main()
-            default = str(Path.home() / ".cache/richman/research-public.sqlite3")
-            self.assertEqual(os.environ["RICHMAN_RESEARCH_DB"], default)
-            self.assertEqual(os.environ["RICHMAN_PUBLIC_RESEARCH_DB"], default)
-            self.assertFalse(self.personal.exists())
-
-    def test_two_modes_do_not_share_a_hard_link_to_a_single_ledger(self):
-        self.personal.touch()
-        self.public.hardlink_to(self.personal)
-        with patch.object(start_local, "serve") as serve, redirect_stderr(StringIO()), patch(
-                "sys.argv", ["start_local.py", "--claude-gateway", "--with-personal"]):
-            with self.assertRaises(SystemExit):
-                start_local.main()
-            serve.assert_not_called()
 
     def test_explicit_public_store_is_ignored_in_demo(self):
         with patch.dict(os.environ, {"RICHMAN_DATA_MODE": "demo"}):
@@ -149,7 +125,7 @@ class PublicIsolationTest(TestCase):
         app = create_app(provider=DemoUsEquityProvider(), research_store=personal, public_research_store=public)
         app.state.research.now = lambda: NOW
         config = ClaudeConfig("/mock/claude", True, 100000, 100000)
-        self.enterContext(patch.object(ClaudeConfig, "from_env", return_value=config))
+        self.enterContext(patch.object(ClaudeConfig, "from_settings", return_value=config))
         text = {"text": "查阅公开观测。", "refs": ["E1"]}
         invoke = self.enterContext(patch("backend.research_claude._invoke", return_value={
             "total_cost_usd": .03, "modelUsage": {"mock/actual": {}},

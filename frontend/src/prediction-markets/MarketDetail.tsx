@@ -163,7 +163,6 @@ function RulesPanel({ market, headingRef }: { market: MarketDetail; headingRef: 
 
 export function MarketDetailPage() {
   const market = useLoaderData<typeof loadMarketDetail>();
-  useAutoRefresh(60_000, market.source === 'polymarket');
   return <MarketDetailView key={market.conditionId} snapshot={market} />;
 }
 
@@ -209,7 +208,7 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
   const { conditionId } = snapshot;
   const [updated, setUpdated] = useState<MarketDetail | null>(null);
   const [recovering, setRecovering] = useState(false);
-  const market = updated ?? snapshot;
+  const market = updated ? mergeClosedMarket(snapshot, updated) : snapshot;
   const canStream = market.source === 'polymarket' && market.tradingStatus === 'open' && market.resolutionStatus !== 'settled';
   const { data, status } = useLiveFeed<MarketLiveMessage>(canStream ? marketLivePath(conditionId) : null, mergeMarketFeed);
   const resolved = data?.type === 'resolved' ? data : null;
@@ -220,6 +219,9 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
   });
   const needsRefresh = (canStream && (status === 'reconnecting' || status === 'unavailable')) ||
     (market.source === 'polymarket' && resolutionStatus === 'settled' && !settlement?.payouts);
+
+  // The bounded recovery loop owns detail reads until it finishes.
+  useAutoRefresh(60_000, market.source === 'polymarket' && !recovering && resolutionStatus !== 'settled');
 
   useEffect(() => {
     if (resolved) {

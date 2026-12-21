@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { curveTest, discountedCash } = await server.ssrLoadModule('/src/research/claude/discountMath.ts');
+const { curveTest, discountedCash } = await loadModule('/src/research/claude/discountMath.ts');
 
 test('long-end increase and steepening both have to be strict and anchored to the entire window', () => {
   const start = { twoYearPct: 4.81, tenYearPct: 4.99 };

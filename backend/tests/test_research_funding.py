@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import httpx
 
-from backend.research_claude import MAX_PACKET_BYTES, Assessment, ClaudeReading, ClaudeError, _validate_citations
+from backend.research_agent_models import Assessment, ClaudeReading
+from backend.research_claude import MAX_PACKET_BYTES, ClaudeError, _validate_citations
 from backend.research_funding import (IORB_URL, SOFR_URL, iorb_observations, parse_funding, rows_for,
                                       sofr_observations, valid_funding)
 from backend.research_public import PublicFact

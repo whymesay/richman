@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Mapping
 from hashlib import sha256
-from os import environ, getenv
+from os import getenv
 from urllib.parse import urlsplit
 
 from apprise import Apprise, AppriseResultStatus
@@ -31,7 +31,7 @@ def validate_notification_urls(value: str) -> None:
             raise ValueError("Invalid notification URL")
 
 
-def brief_notifier_from_env(config: Mapping[str, str] = environ) -> Apprise | None:
+def configured_brief_notifier(config: Mapping[str, str]) -> Apprise | None:
     urls = config.get("RICHMAN_BRIEF_NOTIFICATION_URLS", "").split()
     if not urls:
         return None
@@ -45,7 +45,7 @@ def brief_notifier_from_env(config: Mapping[str, str] = environ) -> Apprise | No
     return notifier if notifier else None
 
 
-def research_notifiers_from_env(config: Mapping[str, str] = environ) -> dict[str, Apprise]:
+def research_notifiers(config: Mapping[str, str]) -> dict[str, Apprise]:
     urls = config.get("RICHMAN_RESEARCH_NOTIFICATION_URLS", "").split()
     if urls:
         logging.getLogger("apprise").disabled = True
@@ -59,7 +59,7 @@ def research_notifiers_from_env(config: Mapping[str, str] = environ) -> dict[str
     return channels
 
 
-def research_report_base_url(config: Mapping[str, str] = environ) -> str:
+def research_report_base_url(config: Mapping[str, str]) -> str:
     port = getenv("RICHMAN_PORT", "")
     if not port.isascii() or not port.isdigit() or len(port) > 5 or not 1 <= int(port) <= 65535:
         port = "5173"

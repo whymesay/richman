@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { positionShift, breakdown } = await server.ssrLoadModule('/src/research/signals/capitalBreakdown.ts');
+const { positionShift, breakdown } = await loadModule('/src/research/signals/capitalBreakdown.ts');
 
 test('net short contraction stays short even when the change is positive', () => {
   assert.equal(positionShift(-8, -6), '净空收窄');

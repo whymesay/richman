@@ -11,7 +11,7 @@ import { Feedback, modelDiagnosticLabel, Panel, useResearchAction } from './ui';
 interface Field {
   key: string;
   label: string;
-  type?: 'url' | 'json' | 'seconds' | 'tokens' | 'switch' | 'derivatives';
+  type?: 'url' | 'json' | 'seconds' | 'tokens' | 'switch' | 'derivatives' | 'claude-profile';
   placeholder?: string;
   hint?: string;
   restart?: boolean;
@@ -25,6 +25,31 @@ interface Group {
 }
 
 const groups: Record<string, Group> = {
+  features: {
+    title: '功能开关',
+    description: '选择要启用的功能。标有「重启后端后生效」的选项会在下次启动时应用。',
+    fields: [
+      { key: 'researchAuto', label: '后台自动研究', type: 'switch', restart: true,
+        hint: '定时采集行情、新闻并生成研究报告。关闭后仍可手动运行。' },
+      { key: 'researchDerivatives', label: '加密衍生品', type: 'derivatives', wide: true,
+        hint: '启用后读取 BTC 和 ETH 永续标记价格、资金费率与未平仓量。' },
+      { key: 'equityDirectory', label: '扩展美股目录', type: 'switch', restart: true,
+        hint: '仅在真实数据模式下搜索并添加目录外的美股。' },
+      { key: 'claudeEnabled', label: 'Claude 研究', type: 'switch', restart: true,
+        hint: '允许 Claude 研究模型参与公开研判和公司研究。' },
+      { key: 'claudeProfile', label: 'Claude 连接方式', type: 'claude-profile', restart: true,
+        hint: 'direct 使用已安装的 Claude，local_gateway 使用本机 Claude 网关。' },
+      { key: 'claudeModel', label: 'Claude 模型路由', placeholder: '例如 claude-sonnet-4-5', restart: true,
+        hint: '留空使用本机 Claude 配置中的默认模型。' },
+      { key: 'claudeAcpCommand', label: 'Claude ACP 适配器', placeholder: 'claude-agent-acp', restart: true,
+        hint: '留空自动查找 claude-agent-acp。' },
+      { key: 'claudeAcpArgs', label: 'ACP 参数', placeholder: '按 shell 语法填写', restart: true, wide: true },
+      { key: 'companyAgent', label: '公司自动研究', type: 'switch', restart: true,
+        hint: '自动跟踪持仓、自选和固定公司的长期研究。' },
+      { key: 'radarEnabled', label: '主动预警', type: 'switch', restart: true,
+        hint: '定时采集公开信号并生成预警队列。' },
+    ],
+  },
   models: {
     title: '研究模型',
     description: '自部署服务需兼容 OpenAI Chat Completions。填写地址和模型名后，研究报告与工作台会向该服务发送研究证据。',
@@ -81,15 +106,10 @@ const groups: Record<string, Group> = {
   },
   research: {
     title: '研究与调度',
-    description: '设置日常研究使用的标的和数据。关闭后台调度后，仍可手动运行研究。',
+    description: '设置日常研究使用的基础关注列表。',
     fields: [
       { key: 'researchInstruments', label: '基础关注列表', placeholder: 'XNAS:MU,CRYPTO:BTC-USD', wide: true,
         hint: '用英文逗号分隔已注册的标的 ID，不可重复。留空恢复默认列表，单独添加的关注项会保留。' },
-      { key: 'researchDerivatives', label: '加密衍生品', type: 'derivatives', wide: true,
-        hint: '启用后读取 BTC 和 ETH 永续标记价格、资金费率与未平仓量。' },
-      { key: 'researchAuto', label: '后台自动研究', type: 'switch', restart: true },
-      { key: 'equityDirectory', label: '扩展美股目录', type: 'switch', restart: true,
-        hint: '仅在真实数据模式下搜索并添加目录外的美股。' },
     ],
   },
 };
@@ -120,8 +140,9 @@ function FieldEditor({ spec, field, draft, busy, invalid, onChange }: {
           {clearing ? '撤销清除' : field.secret ? '清除地址' : '恢复默认'}
         </button> : field.value && <span>默认</span>}
     </div>
-    {type === 'switch' || type === 'derivatives' ? <select {...input}>
+    {type === 'switch' || type === 'derivatives' || type === 'claude-profile' ? <select {...input}>
       {type === 'derivatives' ? <><option value="">停用</option><option value="binance">Binance USDⓈ-M</option></> :
+        type === 'claude-profile' ? <><option value="direct">Claude CLI</option><option value="local_gateway">本机网关</option></> :
         <>{clearing && <option value="">恢复默认</option>}<option value="1">开启</option><option value="0">关闭</option></>}
     </select> : type === 'json' && !field.secret ?
       <textarea {...input} rows={3} spellCheck={false} placeholder={locked ? '已在部署环境中配置' : placeholder} /> :
@@ -251,7 +272,6 @@ export function IntegrationEditor({ section, integrations, settings }: {
 
 const deployment = [
   ['RICHMAN_DATA_MODE', '行情数据模式（demo / live）'],
-  ['RICHMAN_POLYMARKET_MODE', '未指定预测来源时的 Polymarket 模式'],
   ['RICHMAN_LOCAL_MODEL_TRUSTED_HOSTS', '额外受信任的模型主机名或 IP，用英文逗号分隔'],
   ['RICHMAN_RESEARCH_DB', '研究归档文件及关联凭据的存储位置'],
   ['RICHMAN_MASSIVE_CACHE', 'Massive 行情缓存文件'],
@@ -262,14 +282,12 @@ const deployment = [
   ['RICHMAN_MCP_LOCAL_DATA', '允许只读 MCP 客户端访问真实归档'],
   ['RICHMAN_PORT', '本地访问端口及报告链接的默认端口'],
   ['RICHMAN_API_TARGET', 'Vite 的后端代理地址'],
-  ['RICHMAN_STOCKS_API_TARGET', '旧版 Vite 后端代理地址'],
 ];
 
 const feedVariables = [
   ['RICHMAN_EQUITY_VENDORS', '美股日线'],
   ['RICHMAN_NEWS_VENDORS', '标的新闻'],
   ['RICHMAN_CRYPTO_VENDORS', '加密日线'],
-  ['RICHMAN_CRYPTO_SOURCES', '旧版加密来源'],
   ['RICHMAN_FX_VENDORS', '美元汇率'],
   ['RICHMAN_MACRO_VENDORS', '宏观指标'],
   ['RICHMAN_FILINGS_VENDORS', '公司披露'],
@@ -283,10 +301,10 @@ export function DeploymentReference({ integrations }: { integrations: Integratio
     ...deployment.map(([env, label]) => ({ env, label, section: '' })),
     ...feedVariables.map(([env, label]) => ({ env, label, section: 'sources' })),
     ...Object.entries(groups).flatMap(([section, group]) => group.fields.map(({ key, label }) =>
-      ({ env: integrations.fields[key].env, label, section }))),
+      ({ env: integrations.fields[key].env, label, section }))).filter(item => item.env),
   ].filter(({ env, label }) => `${env} ${label}`.toLowerCase().includes(query));
   return <Panel title="部署环境">
-    <p className="research-note">非空环境变量优先于页面设置，移除后重启后端即可使用本机保存值。文件路径、运行模式和授权等项目仅在部署时设置，此处不显示其值。</p>
+    <p className="research-note">数据源、凭据、路径和额度等部署变量优先于页面设置。功能开关始终读取系统设置，不接受环境变量覆盖。</p>
     <SearchField aria-label="查找环境变量" value={search} onValueChange={setSearch} placeholder="搜索变量名或用途" />
     <dl className="settings-reference">
       {variables.map(({ env, label, section }) => <div key={env}>

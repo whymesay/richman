@@ -33,7 +33,7 @@ def _revision(record, at, **fields):
 class EarningsArchiveTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": AAPL,
+            "RICHMAN_DATA_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": AAPL,
         }, clear=True))
         self.database = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
         CredentialStore(self.database).set("massive", ApiCredential("fixture-massive-key"))

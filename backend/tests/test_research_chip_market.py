@@ -13,7 +13,7 @@ from backend.research_agent import Investigation, snapshot
 from backend.research_grid import HOUR, load_signal
 from backend.research_public import FeedBatch
 from backend.research_radar import _merge
-from backend.research_radar_feeds import _refresh_document, candidate, read_document, sources, _store, Digest
+from backend.research_radar_feeds import _refresh_document, read_document
 from backend.research_radar_followup import record_followups, followups
 from backend.research_radar_signals import electricity
 from backend.research_radar_store import acquire, count, release

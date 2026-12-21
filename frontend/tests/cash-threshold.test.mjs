@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { test } from 'node:test';
+import { loadModule } from './load-module.mjs';
 
-const server = await createServer({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false },
-  optimizeDeps: { noDiscovery: true },
-});
-after(() => server.close());
-const { nextComparator, cashThreshold } = await server.ssrLoadModule('/src/research/claude/thresholdMath.ts');
+const { nextComparator, cashThreshold } = await loadModule('/src/research/claude/thresholdMath.ts');
 
 const series = () => ({
   instrument: 'XNAS:MU', anchor: '2026-11-30', continuous: true, annualConflict: false,

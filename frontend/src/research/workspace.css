@@ -1,5 +1,9 @@
 .workspace-tools { align-items: stretch; }
 .workspace-tools .research-panel-heading > svg { color: var(--accent); }
+.workspace-mode-switch { display: flex; gap: 8px; margin-block-end: 12px; }
+.workspace-mode-switch .button-quiet { border-color: var(--border); }
+.workspace-mode-switch .button-quiet.is-active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-ink); }
+.workspace-task-actions { display: inline-flex; align-items: center; gap: 8px; }
 .workspace-input {
   border: 1px solid var(--control-border);
   border-radius: var(--radius);
@@ -76,3 +80,5 @@
   .workspace-templates { grid-template-columns: minmax(0, 1fr); }
   .workspace-composer-actions kbd { display: none; }
 }
+.agent-queue-metrics { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; }
+.agent-admin-token { max-width: 28rem; margin-top: 0.9rem; }

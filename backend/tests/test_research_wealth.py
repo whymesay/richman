@@ -29,7 +29,7 @@ BALANCE = dict(name="可用现金", category="cash", currency="CNY", amount=1000
 class WealthTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(environ, {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": QQQ,
+            "RICHMAN_DATA_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": QQQ,
         }, clear=True))
         path = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
         app = create_app(DemoUsEquityProvider(), crypto_provider=CryptoMarketProvider(), research_store=ResearchStore(path))

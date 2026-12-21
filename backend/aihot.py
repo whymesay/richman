@@ -1,7 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from os import environ
 from typing import Annotated, Self
 
 import httpx
@@ -35,12 +34,12 @@ class AIHotNews:
     def available(cls, config: Mapping[str, str]) -> Self | None:
         # A partial deployment override must not disable unrelated market data or the settings UI.
         try:
-            return cls.from_env(config)
+            return cls.from_settings(config)
         except ValueError:
             return None
 
     @classmethod
-    def from_env(cls, config: Mapping[str, str] = environ) -> Self | None:
+    def from_settings(cls, config: Mapping[str, str]) -> Self | None:
         url = config.get("RICHMAN_AIHOT_URL", "").strip()
         raw_queries = config.get("RICHMAN_AIHOT_QUERIES", "").strip()
         if not url and not raw_queries:

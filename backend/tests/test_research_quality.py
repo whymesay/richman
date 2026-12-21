@@ -24,7 +24,7 @@ class QualityTest(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "quality.sqlite3"
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_DATA_MODE": "demo", "RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": "XNAS:MU",
+            "RICHMAN_DATA_MODE": "demo", "RICHMAN_RESEARCH_INSTRUMENTS": "XNAS:MU",
         }, clear=True))
         app = create_app(research_store=ResearchStore(self.path))
         self.engine = app.state.research

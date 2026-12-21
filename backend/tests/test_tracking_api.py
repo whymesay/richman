@@ -20,7 +20,7 @@ END = NOW + timedelta(days=1)
 class TrackingApiTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
-            "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
             "RICHMAN_RESEARCH_POLYMARKET_ASSOCIATIONS": json.dumps({DEMO_OPEN: {
                 "instruments": [BTC_ID], "reason": "Deployment association", "status": "confirmed",
             }}),

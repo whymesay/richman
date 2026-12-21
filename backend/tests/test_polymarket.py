@@ -530,7 +530,7 @@ class PredictionMarketTest(TestCase):
         self.assertEqual(upstream.calls["/last-trade-price"], 1)
 
     def test_offline_entry_points_and_openapi(self):
-        with patch.dict(environ, {"RICHMAN_POLYMARKET_MODE": "demo", "RICHMAN_PREDICTION_VENDORS": ""}), TestClient(create_app()) as client:
+        with patch.dict(environ, {"RICHMAN_DATA_MODE": "demo", "RICHMAN_PREDICTION_VENDORS": ""}), TestClient(create_app()) as client:
             rows = client.get(ROOT).json()
             self.assertEqual([row["source"] for row in rows], ["demo", "demo"])
             details = [client.get(f"{ROOT}/{row['conditionId']}").json() for row in rows]
@@ -800,21 +800,21 @@ class PredictionVendorTest(TestCase):
         self.assertEqual(client.get(detail_url).raise_for_status().json()["question"], official_question)
         self.assertEqual(upstream.skew_requests, [])
 
-    def test_legacy_live_ignores_skewtape_key_without_chain(self):
+    def test_explicit_official_source_ignores_skewtape_key(self):
         upstream = VendorUpstream()
-        client = self.client(upstream, RICHMAN_POLYMARKET_MODE="live")
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="polymarket")
         self.assertEqual(client.get(ROOT).json()[0]["conditionId"], upstream.condition)
         self.assertEqual([path for path, _ in upstream.calls], ["/markets/keyset"])
 
-    def test_live_profile_uses_official_markets_even_if_demo_is_configured(self):
+    def test_live_profile_uses_official_markets_by_default(self):
         upstream = VendorUpstream()
-        client = self.client(upstream, RICHMAN_DATA_MODE="live", RICHMAN_POLYMARKET_MODE="demo")
+        client = self.client(upstream, RICHMAN_DATA_MODE="live")
         listed = client.get(ROOT).raise_for_status().json()
         self.assertEqual(listed[0]["conditionId"], upstream.condition)
         self.assertTrue(all(row["source"] == "polymarket" for row in listed))
 
-    def test_default_offline_ignores_skewtape_key_without_chain(self):
+    def test_retired_mode_cannot_activate_official_markets_in_demo(self):
         upstream = VendorUpstream()
-        client = self.client(upstream)
+        client = self.client(upstream, RICHMAN_POLYMARKET_MODE="live")
         self.assertEqual([row["source"] for row in client.get(ROOT).json()], ["demo", "demo"])
         self.assertEqual(upstream.calls, [])

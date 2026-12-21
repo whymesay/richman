@@ -32,7 +32,7 @@ def snapshot(event, value, known, *, captured=NOW, provider="manual_verified", k
 
 class CpiReplayTest(TestCase):
     def setUp(self):
-        self.enterContext(patch.dict("os.environ", {"RICHMAN_POLYMARKET_MODE": "demo"}, clear=True))
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
         self.store = ResearchStore(self.path)
         self.app = create_app(research_store=self.store)

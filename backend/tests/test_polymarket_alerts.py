@@ -196,14 +196,14 @@ class OpportunityMonitorTest(IsolatedAsyncioTestCase):
         env = {
             "RICHMAN_POLYMARKET_WEBHOOK_URL": str(WEBHOOK),
             "RICHMAN_POLYMARKET_ALERTS_DB": str(self.path),
-            "RICHMAN_POLYMARKET_MODE": "demo",
+            "RICHMAN_DATA_MODE": "demo",
         }
-        app = create_app()
-        with patch.dict(environ, env):
+        with patch.dict(environ, env, clear=True):
+            app = create_app()
             async with app.router.lifespan_context(app):
                 self.assertFalse(self.path.exists())
             self.assertEqual(self.exchange.cursors, [])
-            environ["RICHMAN_POLYMARKET_MODE"] = "live"
+            environ["RICHMAN_PREDICTION_VENDORS"] = "polymarket"
             async with app.router.lifespan_context(app):
                 await asyncio.wait_for(self.exchange.posted.wait(), timeout=3)
         self.assertEqual([body["eventId"] for _, body in self.exchange.posts], ["401"])

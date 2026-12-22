@@ -12,11 +12,15 @@ from pydantic import BaseModel, Field, FiniteFloat, HttpUrl
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from .models import ArticleReference
+
 
 class MaterialExcerpt(BaseModel):
     label: str
     text: str
     url: HttpUrl | None = None
+    # Preserve fingerprints of previously saved, non-archive research material.
+    archive: ArticleReference | None = Field(default=None, exclude_if=lambda ref: ref is None)
 
 
 class FinancialMetric(BaseModel):

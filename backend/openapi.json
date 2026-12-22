@@ -31,6 +31,52 @@
         }
       }
     },
+    "/api/v1/instruments/board": {
+      "get": {
+        "tags": [
+          "Research"
+        ],
+        "summary": "Browse local instruments and completed daily prices",
+        "operationId": "market_board_api_v1_instruments_board_get",
+        "parameters": [
+          {
+            "name": "assetClass",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "equity",
+                "crypto"
+              ],
+              "type": "string",
+              "title": "Assetclass"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketBoard"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/instruments/directory": {
       "get": {
         "tags": [
@@ -206,13 +252,13 @@
         }
       }
     },
-    "/api/v1/instruments/{id}/quote": {
+    "/api/v1/instruments/{id}/daily": {
       "get": {
         "tags": [
           "Research"
         ],
-        "summary": "Get the latest instrument quote",
-        "operationId": "get_quote_api_v1_instruments__id__quote_get",
+        "summary": "Look up completed daily closes without news",
+        "operationId": "get_daily_prices_api_v1_instruments__id__daily_get",
         "parameters": [
           {
             "name": "id",
@@ -231,6 +277,141 @@
               "application/json": {
                 "schema": {
                   "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ScreenerRow"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Daily Prices Api V1 Instruments  Id  Daily Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown instrument (instrument_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/instruments/{id}/intraday": {
+      "get": {
+        "tags": [
+          "Research"
+        ],
+        "summary": "Get completed intraday prices for one session",
+        "operationId": "get_intraday_api_v1_instruments__id__intraday_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/IntradaySeries"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Intraday Api V1 Instruments  Id  Intraday Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown instrument (instrument_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/instruments/{id}/quote": {
+      "get": {
+        "tags": [
+          "Research"
+        ],
+        "summary": "Get the latest instrument quote",
+        "operationId": "get_quote_api_v1_instruments__id__quote_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "name": "extended",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Prefer a current US premarket or after-hours snapshot or completed minute when available.",
+              "default": false,
+              "title": "Extended"
+            },
+            "description": "Prefer a current US premarket or after-hours snapshot or completed minute when available."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ExtendedQuote"
+                    },
                     {
                       "$ref": "#/components/schemas/LatestQuote"
                     },
@@ -631,6 +812,320 @@
         }
       }
     },
+    "/api/v1/research/news": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Archived News",
+        "operationId": "archived_news_api_v1_research_news_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 150,
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "instrument",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 80,
+              "default": "",
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "default": "",
+              "title": "Source"
+            }
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Topic"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/State"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArticlePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/news/check-addresses": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Recheck failed article hosts using local DNS without fetching content",
+        "operationId": "check_news_addresses_api_v1_research_news_check_addresses_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryPage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressReview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/news/retry": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Queue failed metadata-only articles from one page, in display order",
+        "operationId": "retry_news_page_api_v1_research_news_retry_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryPage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrySummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/news/{article_id}": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Archived Article",
+        "operationId": "archived_article_api_v1_research_news__article_id__get",
+        "parameters": [
+          {
+            "name": "article_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Article Id"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,18}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArticleDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/news/{article_id}/retry": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Retry Article",
+        "operationId": "retry_article_api_v1_research_news__article_id__retry_post",
+        "parameters": [
+          {
+            "name": "article_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Article Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/status": {
       "get": {
         "tags": [
@@ -652,6 +1147,10 @@
                     "close",
                     "weekly"
                   ],
+                  "type": "string"
+                },
+                {
+                  "const": "auto",
                   "type": "string"
                 },
                 {
@@ -707,6 +1206,10 @@
                     "close",
                     "weekly"
                   ],
+                  "type": "string"
+                },
+                {
+                  "const": "auto",
                   "type": "string"
                 },
                 {
@@ -1935,6 +2438,68 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MonitorDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/monitors/schedule": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Preview three scheduled checks without creating a task",
+        "operationId": "monitor_schedule_api_v1_research_monitors_schedule_get",
+        "parameters": [
+          {
+            "name": "trigger",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "interval",
+                "premarket",
+                "intraday",
+                "close",
+                "weekly",
+                "signal"
+              ],
+              "type": "string",
+              "title": "Trigger"
+            }
+          },
+          {
+            "name": "intervalMinutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10080,
+              "minimum": 15,
+              "default": 240,
+              "title": "Intervalminutes"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorSchedule"
                 }
               }
             }
@@ -4146,6 +4711,48 @@
         }
       }
     },
+    "/api/v1/research/autopilot/push/subscription/status": {
+      "post": {
+        "tags": [
+          "AI autopilot"
+        ],
+        "summary": "Push Subscription Status",
+        "description": "Read-only check. Keep subscription endpoints and keys out of URLs.",
+        "operationId": "push_subscription_status_api_v1_research_autopilot_push_subscription_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushRegistration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/autopilot/push/subscription": {
       "put": {
         "tags": [
@@ -4351,6 +4958,56 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/alerts/latest": {
+      "get": {
+        "tags": [
+          "Research alerts"
+        ],
+        "summary": "Get the newest local alert hit ID for the terminal badge",
+        "operationId": "latest_alert_api_v1_research_alerts_latest_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Latest Alert Api V1 Research Alerts Latest Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/alerts/check-quotes": {
+      "post": {
+        "tags": [
+          "Research alerts"
+        ],
+        "summary": "Check Quotes",
+        "operationId": "check_quotes_api_v1_research_alerts_check_quotes_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuoteCheck"
                 }
               }
             }
@@ -6751,6 +7408,61 @@
         ],
         "title": "Activity"
       },
+      "AddressCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "title": "Version"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "public",
+              "virtual_dns",
+              "blocked_host",
+              "unavailable",
+              "skipped"
+            ],
+            "title": "Result"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "result"
+        ],
+        "title": "AddressCheck"
+      },
+      "AddressReview": {
+        "properties": {
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checkedat"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AddressCheck"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "checkedAt",
+          "items"
+        ],
+        "title": "AddressReview"
+      },
       "AgentEvidence": {
         "properties": {
           "ref": {
@@ -7739,6 +8451,10 @@
             "type": "boolean",
             "title": "Automatic"
           },
+          "quoteAlertsEnabled": {
+            "type": "boolean",
+            "title": "Quotealertsenabled"
+          },
           "macroSeries": {
             "additionalProperties": {
               "type": "string"
@@ -7753,6 +8469,7 @@
           "history",
           "nextCursor",
           "automatic",
+          "quoteAlertsEnabled",
           "macroSeries"
         ],
         "title": "AlertCenter"
@@ -7768,6 +8485,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "quote",
               "price",
               "volume",
               "earnings",
@@ -7891,6 +8609,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "quote",
               "price",
               "volume",
               "earnings",
@@ -7990,6 +8709,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "quote",
               "price",
               "volume",
               "earnings",
@@ -8132,6 +8852,7 @@
           "lastStatus": {
             "type": "string",
             "enum": [
+              "closed",
               "pending",
               "waiting",
               "matched",
@@ -8162,6 +8883,18 @@
               }
             ],
             "title": "Lastobservation"
+          },
+          "lastQuoteAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastquoteat"
           }
         },
         "additionalProperties": false,
@@ -8465,6 +9198,29 @@
         ],
         "title": "ArchivedChart"
       },
+      "ArchivedNews": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "hasBody": {
+            "type": "boolean",
+            "title": "Hasbody"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "hasBody"
+        ],
+        "title": "ArchivedNews"
+      },
       "ArchivedReading": {
         "properties": {
           "radarEventId": {
@@ -8502,6 +9258,371 @@
           "result"
         ],
         "title": "ArchivedReading"
+      },
+      "ArticleDetail": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Capturedat"
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Publishedat"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "publisher": {
+            "type": "string",
+            "title": "Publisher"
+          },
+          "author": {
+            "type": "string",
+            "title": "Author"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "feed",
+              "page",
+              "metadata"
+            ],
+            "title": "Origin"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "instruments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Instruments"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issue"
+          },
+          "nextAttemptAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextattemptat"
+          },
+          "current": {
+            "type": "boolean",
+            "title": "Current"
+          },
+          "prioritized": {
+            "type": "boolean",
+            "title": "Prioritized"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Versions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "capturedAt",
+          "publishedAt",
+          "url",
+          "title",
+          "publisher",
+          "author",
+          "summary",
+          "origin",
+          "sources",
+          "instruments",
+          "state",
+          "attempts",
+          "issue",
+          "nextAttemptAt",
+          "current",
+          "prioritized",
+          "body",
+          "versions"
+        ],
+        "title": "ArticleDetail"
+      },
+      "ArticlePage": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "aihotEnabled": {
+            "type": "boolean",
+            "title": "Aihotenabled"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ArticleVersion"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "hasMore": {
+            "type": "boolean",
+            "title": "Hasmore"
+          },
+          "dailyLimit": {
+            "type": "integer",
+            "title": "Dailylimit"
+          },
+          "requests": {
+            "type": "integer",
+            "title": "Requests"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/ArticleStats"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "aihotEnabled",
+          "items",
+          "hasMore",
+          "dailyLimit",
+          "requests",
+          "stats"
+        ],
+        "title": "ArticlePage"
+      },
+      "ArticleReference": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "ArticleReference"
+      },
+      "ArticleStats": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/State"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "withBody": {
+            "type": "integer",
+            "title": "Withbody"
+          },
+          "versions": {
+            "type": "integer",
+            "title": "Versions"
+          },
+          "blockedHosts": {
+            "type": "integer",
+            "title": "Blockedhosts"
+          },
+          "virtualDns": {
+            "type": "integer",
+            "title": "Virtualdns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "counts",
+          "withBody",
+          "versions",
+          "blockedHosts",
+          "virtualDns"
+        ],
+        "title": "ArticleStats"
+      },
+      "ArticleVersion": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Capturedat"
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Publishedat"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "publisher": {
+            "type": "string",
+            "title": "Publisher"
+          },
+          "author": {
+            "type": "string",
+            "title": "Author"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "feed",
+              "page",
+              "metadata"
+            ],
+            "title": "Origin"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "instruments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Instruments"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issue"
+          },
+          "nextAttemptAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextattemptat"
+          },
+          "current": {
+            "type": "boolean",
+            "title": "Current"
+          },
+          "prioritized": {
+            "type": "boolean",
+            "title": "Prioritized"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "capturedAt",
+          "publishedAt",
+          "url",
+          "title",
+          "publisher",
+          "author",
+          "summary",
+          "origin",
+          "sources",
+          "instruments",
+          "state",
+          "attempts",
+          "issue",
+          "nextAttemptAt",
+          "current",
+          "prioritized"
+        ],
+        "title": "ArticleVersion"
       },
       "Assessment": {
         "properties": {
@@ -8656,6 +9777,14 @@
             "maxItems": 12,
             "title": "Evidenceids"
           },
+          "reportEvidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Reportevidenceids"
+          },
           "asOf": {
             "anyOf": [
               {
@@ -8744,6 +9873,7 @@
           "headline",
           "rationale",
           "invalidation",
+          "reportEvidenceIds",
           "asOf",
           "dataStatus",
           "positionCapPct"
@@ -8807,6 +9937,10 @@
               "live"
             ],
             "title": "Datamode"
+          },
+          "automatic": {
+            "type": "boolean",
+            "title": "Automatic"
           },
           "reportId": {
             "anyOf": [
@@ -8901,6 +10035,7 @@
           "generatedAt",
           "asOf",
           "dataMode",
+          "automatic",
           "reportId",
           "reportPeriod",
           "method",
@@ -9059,11 +10194,49 @@
             "title": "Basecurrency"
           },
           "marketValue": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Marketvalue"
           },
+          "dayStartAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daystartat"
+          },
+          "dayEndAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dayendat"
+          },
           "dayPnl": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Daypnl"
           },
           "dayReturnRatio": {
@@ -9078,7 +10251,14 @@
             "title": "Dayreturnratio"
           },
           "unrealizedPnl": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Unrealizedpnl"
           },
           "unrealizedReturnRatio": {
@@ -9201,6 +10381,8 @@
         "required": [
           "baseCurrency",
           "marketValue",
+          "dayStartAt",
+          "dayEndAt",
           "dayPnl",
           "dayReturnRatio",
           "unrealizedPnl",
@@ -15143,9 +16325,9 @@
               }
             ]
           },
-          "aihotReady": {
+          "aihotEnabled": {
             "type": "boolean",
-            "title": "Aihotready"
+            "title": "Aihotenabled"
           },
           "grid": {
             "anyOf": [
@@ -15263,7 +16445,7 @@
           "issue",
           "policy",
           "usage",
-          "aihotReady",
+          "aihotEnabled",
           "grid",
           "outlook",
           "replay",
@@ -17727,6 +18909,89 @@
         ],
         "title": "EvidenceItem"
       },
+      "ExtendedQuote": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "price": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Price"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "dayChangePct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daychangepct",
+            "description": "Percent change from the previous close."
+          },
+          "session": {
+            "type": "string",
+            "enum": [
+              "premarket",
+              "afterhours"
+            ],
+            "title": "Session",
+            "description": "Active US equity extended session."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "minute",
+              "trade",
+              "snapshot"
+            ],
+            "title": "Kind",
+            "description": "Completed minute, individual streaming trade, or timestamped provider snapshot.",
+            "default": "minute"
+          },
+          "previousClose": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousclose",
+            "description": "Same-source comparison price for the daily change, if known."
+          },
+          "regularClose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LatestQuote"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Same-source regular closing print for this after-hours session, if confirmed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "price",
+          "asOf",
+          "dayChangePct",
+          "session"
+        ],
+        "title": "ExtendedQuote"
+      },
       "FactorSlope": {
         "properties": {
           "per10Bp": {
@@ -19798,7 +21063,7 @@
               ]
             },
             "type": "object",
-            "maxProperties": 27,
+            "maxProperties": 31,
             "minProperties": 1,
             "title": "Changes",
             "description": "Only submit changed fields. Null restores the default. Omit unchanged secrets."
@@ -19872,6 +21137,95 @@
           "fields"
         ],
         "title": "IntegrationView"
+      },
+      "IntradayPoint": {
+        "properties": {
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof",
+            "description": "End of a completed interval, in UTC."
+          },
+          "price": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Price"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "premarket",
+              "regular",
+              "afterhours",
+              "utc"
+            ],
+            "title": "Phase"
+          }
+        },
+        "type": "object",
+        "required": [
+          "asOf",
+          "price",
+          "phase"
+        ],
+        "title": "IntradayPoint"
+      },
+      "IntradaySeries": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "sessionDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Sessiondate"
+          },
+          "intervalMinutes": {
+            "type": "integer",
+            "enum": [
+              1,
+              5
+            ],
+            "title": "Intervalminutes"
+          },
+          "previousClose": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousclose",
+            "description": "Previous close from the same source, when available."
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/IntradayPoint"
+            },
+            "type": "array",
+            "maxItems": 1440,
+            "minItems": 1,
+            "title": "Points"
+          }
+        },
+        "type": "object",
+        "required": [
+          "instrumentId",
+          "source",
+          "sessionDate",
+          "intervalMinutes",
+          "previousClose",
+          "points"
+        ],
+        "title": "IntradaySeries"
       },
       "Lab": {
         "properties": {
@@ -20698,6 +22052,54 @@
         ],
         "title": "MacroView"
       },
+      "MarketBoard": {
+        "properties": {
+          "assetClass": {
+            "type": "string",
+            "enum": [
+              "equity",
+              "crypto"
+            ],
+            "title": "Assetclass"
+          },
+          "dataMode": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "live"
+            ],
+            "title": "Datamode"
+          },
+          "watched": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Watched"
+          },
+          "freshnessCheckedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Freshnesscheckedat"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ScreenerRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "assetClass",
+          "dataMode",
+          "watched",
+          "freshnessCheckedAt",
+          "rows"
+        ],
+        "title": "MarketBoard"
+      },
       "MarketHistory": {
         "properties": {
           "conditionId": {
@@ -21033,10 +22435,42 @@
       },
       "MarketSession": {
         "properties": {
+          "dataMode": {
+            "type": "string",
+            "enum": [
+              "live",
+              "demo"
+            ],
+            "title": "Datamode"
+          },
           "asOf": {
             "type": "string",
             "format": "date-time",
             "title": "Asof"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "premarket",
+              "intraday",
+              "close"
+            ],
+            "title": "Phase"
+          },
+          "extended": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "premarket",
+                  "afterhours"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extended"
           },
           "isOpen": {
             "type": "boolean",
@@ -21056,15 +22490,36 @@
             "type": "string",
             "format": "date-time",
             "title": "Nextopen"
+          },
+          "nextChangeAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Nextchangeat"
+          },
+          "lastClose": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Lastclose"
+          },
+          "previousSessionClose": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Previoussessionclose"
           }
         },
         "type": "object",
         "required": [
+          "dataMode",
           "asOf",
+          "phase",
+          "extended",
           "isOpen",
           "opensAt",
           "closesAt",
-          "nextOpen"
+          "nextOpen",
+          "nextChangeAt",
+          "lastClose",
+          "previousSessionClose"
         ],
         "title": "MarketSession"
       },
@@ -21091,6 +22546,16 @@
               }
             ],
             "title": "Url"
+          },
+          "archive": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArticleReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -22072,6 +23537,7 @@
             "enum": [
               "interval",
               "premarket",
+              "intraday",
               "close",
               "weekly",
               "probability",
@@ -22277,6 +23743,7 @@
             "enum": [
               "interval",
               "premarket",
+              "intraday",
               "close",
               "weekly",
               "probability",
@@ -22414,6 +23881,7 @@
             "enum": [
               "interval",
               "premarket",
+              "intraday",
               "close",
               "weekly",
               "probability",
@@ -22530,6 +23998,34 @@
           "revision"
         ],
         "title": "MonitorEdit"
+      },
+      "MonitorSchedule": {
+        "properties": {
+          "automatic": {
+            "type": "boolean",
+            "title": "Automatic"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "upcoming": {
+            "items": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": "array",
+            "title": "Upcoming"
+          }
+        },
+        "type": "object",
+        "required": [
+          "automatic",
+          "asOf",
+          "upcoming"
+        ],
+        "title": "MonitorSchedule"
       },
       "MonthSummary": {
         "properties": {
@@ -23725,6 +25221,14 @@
             "type": "array",
             "title": "Evidence",
             "description": "Resolve brief evidenceIds to bars, latest indicators, or news within this snapshot."
+          },
+          "archivedNews": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ArchivedNews"
+            },
+            "type": "object",
+            "title": "Archivednews",
+            "description": "Local reader links keyed by news ID, independent of snapshot and brief evidence."
           }
         },
         "type": "object",
@@ -24621,6 +26125,11 @@
               }
             ],
             "title": "Thesisid"
+          },
+          "verifiedClose": {
+            "type": "boolean",
+            "title": "Verifiedclose",
+            "default": false
           },
           "status": {
             "type": "string",
@@ -26901,6 +28410,24 @@
         ],
         "title": "PushConfig"
       },
+      "PushRegistration": {
+        "properties": {
+          "registered": {
+            "type": "boolean",
+            "title": "Registered"
+          },
+          "failed": {
+            "type": "boolean",
+            "title": "Failed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "registered",
+          "failed"
+        ],
+        "title": "PushRegistration"
+      },
       "PushSendResult": {
         "properties": {
           "sent": {
@@ -27254,6 +28781,37 @@
           "remaining"
         ],
         "title": "QuarterSeries"
+      },
+      "QuoteCheck": {
+        "properties": {
+          "checked": {
+            "type": "integer",
+            "title": "Checked",
+            "default": 0
+          },
+          "triggered": {
+            "type": "integer",
+            "title": "Triggered",
+            "default": 0
+          },
+          "closed": {
+            "type": "integer",
+            "title": "Closed",
+            "default": 0
+          },
+          "unavailable": {
+            "type": "integer",
+            "title": "Unavailable",
+            "default": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "title": "Unchanged",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "QuoteCheck"
       },
       "RadarPolicy": {
         "properties": {
@@ -28684,6 +30242,27 @@
               }
             ],
             "title": "Taskid"
+          },
+          "modelDiagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelDiagnostic"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdPhase": {
+            "type": "string",
+            "enum": [
+              "premarket",
+              "intraday",
+              "close"
+            ],
+            "title": "Createdphase",
+            "description": "A manual report's requested scope can differ from its actual exchange session.",
+            "readOnly": true
           }
         },
         "type": "object",
@@ -28693,7 +30272,9 @@
           "createdAt",
           "headline",
           "method",
-          "taskId"
+          "taskId",
+          "modelDiagnostic",
+          "createdPhase"
         ],
         "title": "ReportSummary"
       },
@@ -29650,6 +31231,17 @@
               }
             ],
             "title": "Freshnesscheckedat"
+          },
+          "createdPhase": {
+            "type": "string",
+            "enum": [
+              "premarket",
+              "intraday",
+              "close"
+            ],
+            "title": "Createdphase",
+            "description": "A manual report's requested scope can differ from its actual exchange session.",
+            "readOnly": true
           }
         },
         "type": "object",
@@ -29674,7 +31266,8 @@
           "theses",
           "calendar",
           "limitations",
-          "reading"
+          "reading",
+          "createdPhase"
         ],
         "title": "ResearchReport"
       },
@@ -30058,6 +31651,64 @@
           "notes"
         ],
         "title": "ReserveWeek"
+      },
+      "RetryPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RetryTarget"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "RetryPage"
+      },
+      "RetrySummary": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "title": "Queued"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queued",
+          "skipped"
+        ],
+        "title": "RetrySummary"
+      },
+      "RetryTarget": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "RetryTarget"
       },
       "ReturnCorrelation": {
         "properties": {
@@ -32390,6 +34041,16 @@
           "ref"
         ],
         "title": "StageRef"
+      },
+      "State": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "ready",
+          "retry",
+          "failed",
+          "fetching"
+        ]
       },
       "Statement": {
         "properties": {

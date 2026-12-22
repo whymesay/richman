@@ -4,7 +4,7 @@
 
 ## 启用方式
 
-先按[根目录说明](../README.md)安装 Python 3.13、Node.js 22.22+ 与项目依赖。启动 Richman 后，打开「系统设置 → 功能开关」启用公司自动研究，并按需启用 Claude 研究或本机网关。设置保存在本地 SQLite 研究库，重启后端后生效。
+先按[根目录说明](../README.md)安装 Python 3.13、Node.js 22.22+ 与项目依赖。启动 Richman 后，打开「系统设置 → 功能开关」启用公司自动研究，并按需启用 Claude 研究或本机网关。保存后，后端根据当前配置和额度安排后续研究。关闭后，已开始的研究会完成，后续任务暂停。
 
 [离线查看](http://127.0.0.1:5173/companies?instrument=XNAS%3AAAPL)仍可用 `.venv/bin/python scripts/start_local.py --sample` 启动。正式服务只需运行 `.venv/bin/python scripts/start_local.py`。
 

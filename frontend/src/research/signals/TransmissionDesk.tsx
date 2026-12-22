@@ -191,7 +191,7 @@ export function TransmissionDesk({ data }: { data: Dashboard }) {
     <ResearchDigest data={data} />
     <div className="signal-work transmission-desk">
       <section className="signal-queue" aria-label="按传导问题分组">
-        <div className="signal-split"><h3><GitBranch size={16} aria-hidden />研究路径</h3><span>{groups.length} 组</span></div>
+        <div className="signal-split"><h2><GitBranch size={16} aria-hidden />研究路径</h2><span>{groups.length} 组</span></div>
         {groups.map(({ path, items, ideas, contrary, changed }) => <button type="button" key={path.key}
           className="signal-row" aria-pressed={path.key === selected.path.key}
           onClick={() => setQuery({ view: 'paths', path: path.key }, { preventScrollReset: true })}>

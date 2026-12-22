@@ -1,5 +1,6 @@
-import { Link, useLoaderData, useRevalidator, useSearchParams } from 'react-router';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChartLine, RefreshCw } from 'lucide-react';
+import { formatPrice } from '../shared/price';
+import { Link, useLoaderData, useSearchParams } from 'react-router';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChartLine } from 'lucide-react';
 import { AssetIcon, instrumentNames } from '../shared/AssetIcon';
 import { BrandIcon } from '../shared/brand-icon';
 import { FixtureBadge, UtcTime } from '../shared/display';
@@ -9,9 +10,17 @@ import { StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
 import { instrumentMatch } from '../stocks/instrumentSearch';
+import type { Refresh } from '../shared/pageRefresh';
+import { MarketRefresh } from './MarketRefresh';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
+import { useQuoteMode } from './useQuoteMode';
+import { readScreener } from './api';
 import type { loadScreener } from './api';
 import { Breadth } from './boards/Breadth';
-import { comparisonIds, comparisonLimit, comparisonPath, comparisonProblem } from './comparison';
+import { WatchStamp, withPrice } from './boards/WatchPrice';
+import { useQuoteDisplay } from '../shared/QuoteDisplay';
+import { DashboardQuotes, useInstrumentPrices } from './DashboardQuote';
+import { comparisonIds, comparisonLimit, comparisonPath, comparisonProblem, sessionComparisonPath } from './comparison';
 import type { ScreenerRow } from './contract';
 import { reportPath } from './researchActions';
 import { EvidenceLinks, Panel, formatNumber, labelSymbol, sourceLabel } from './ui';
@@ -30,7 +39,6 @@ const columns = [
 ] as const;
 type SortMetric = typeof columns[number]['key'];
 const defaultSort: SortMetric = 'relative20Pp';
-const tableTitle = '归档日线指标';
 const filters = [
   { key: 'asset', label: '资产类别', options: { '': '全部资产', equity: '美股', crypto: '加密货币' },
     read: (row: ScreenerRow) => row.assetClass },
@@ -53,12 +61,33 @@ function compareRows(left: ScreenerRow, right: ScreenerRow, metric: SortMetric, 
 }
 
 export function ScreenerPage() {
-  const { rows, reportId, reportCreatedAt, freshnessCheckedAt } = useLoaderData<typeof loadScreener>();
-  const revalidator = useRevalidator();
+  const initial = useLoaderData<typeof loadScreener>();
+  const [query] = useSearchParams();
+  const archived = query.has('reportId');
+  const mode = useQuoteMode(initial.mode, !archived);
+  const display = useQuoteDisplay();
+  const canStream = mode.live && display;
+  const refresh = usePageRefresh(initial.data, async (current, signal) => {
+    const next = await readScreener(null, { signal, cache: 'no-store' });
+    if (current.reportCreatedAt && (!next.reportCreatedAt ||
+        Date.parse(next.reportCreatedAt) < Date.parse(current.reportCreatedAt))) throw new Error('old_screener');
+    return next;
+  }, archived ? 0 : 60_000);
+  return <DashboardQuotes enabled={mode.live && query.get('prices') !== 'close'}>
+    <RefreshNotice subject="标的筛选" refresh={refresh} />
+    {mode.notice}
+    <Screener canStream={canStream} data={refresh.data} refresh={refresh} />
+  </DashboardQuotes>;
+}
+
+function Screener({ canStream, data, refresh }: {
+  canStream: boolean; data: Awaited<ReturnType<typeof readScreener>>; refresh: Refresh;
+}) {
+  const { rows, reportId, reportCreatedAt, freshnessCheckedAt } = data;
   const [query, setQuery] = useSearchParams();
   const archived = query.has('reportId');
   const catalog = new Map(rows.map((row) => [row.instrumentId, row]));
-  const selected = comparisonIds(query).filter((id) => catalog.has(id)).slice(0, comparisonLimit);
+  const selected = comparisonIds(query.get('compare')).filter((id) => catalog.has(id)).slice(0, comparisonLimit);
   const chosen = selected.map((id) => catalog.get(id)!);
   const problem = comparisonProblem(chosen);
   const text = query.get('q') ?? '';
@@ -69,8 +98,14 @@ export function ScreenerPage() {
   const metric = columns.find(({ key }) => key === query.get('sort'))?.key ?? defaultSort;
   const ascending = query.get('direction') === 'asc';
   const SortArrow = ascending ? ArrowUp : ArrowDown;
-  const filtered = rows.filter((row) => fields.every(({ value, read }) => !value || read(row) === value)
-    && instrumentMatch(row, text)).sort((left, right) => compareRows(left, right, metric, ascending));
+  const visible = rows.filter(row => fields.every(({ value, read }) => !value || read(row) === value) && instrumentMatch(row, text));
+  const book = useInstrumentPrices(visible.filter(row => row.source !== 'demo').map(row => row.instrumentId));
+  const { enabled } = book;
+  const liveSelection = enabled && chosen.every(row => row.source !== 'demo');
+  const dailySelection = !!reportId && !problem && selected.length >= 2;
+  const filtered = visible.map(row => withPrice(row, book))
+    .sort((left, right) => compareRows(left, right, metric, ascending));
+  const tableTitle = enabled ? '最新行情与日线指标' : '归档日线指标';
   const hasFilters = Boolean(text || fields.some(({ value }) => value));
   const demoOnly = filtered.length > 0 && filtered.every((row) => row.source === 'demo');
 
@@ -91,26 +126,31 @@ export function ScreenerPage() {
   }
 
   return <>
-    <PageHeading title="标的筛选" description={`${archived ? '已固定报告' : '使用最近归档的完整日线'}，勾选 2–4 个标的对比走势。`}>
+    <PageHeading title="标的筛选" description={enabled ? '价格和日涨跌随报价更新。多日指标与走势对比使用完整日线。'
+      : `${archived ? '已固定报告' : '使用最近归档的完整日线'}，勾选 2–4 个标的对比走势。`}>
       {archived ? <button className="research-primary" type="button" onClick={() => changeQuery({ reportId: '' })}>
         查看最新筛选
-      </button> : <button className="research-primary" type="button" aria-busy={revalidator.state !== 'idle'}
-        disabled={revalidator.state !== 'idle'} onClick={() => void revalidator.revalidate()}>
-        {revalidator.state === 'idle' ? <><RefreshCw size={15} aria-hidden="true" />刷新筛选</> : '正在刷新…'}
-      </button>}
+      </button> : <MarketRefresh key={enabled ? 'live' : 'archive'} refresh={refresh}
+        className="research-primary" action="刷新筛选" subject="筛选结果" />}
       {reportId ? <Link className="research-ghost-link" to={reportPath(reportId)}>查看原报告</Link> :
         <Link className="research-ghost-link" to="/">前往市场总览</Link>}
     </PageHeading>
     <div className="research-stack">
-      <Panel title={tableTitle} action={reportCreatedAt && <div className="research-meta">
-        {demoOnly && <FixtureBadge />}<span>报告 <UtcTime value={reportCreatedAt} /></span>
+      <Panel title={tableTitle} action={<div className="research-meta screener-source">
+        {demoOnly && <FixtureBadge />}{reportCreatedAt && <span>报告 <UtcTime value={reportCreatedAt} /></span>}
+        {canStream && <div className="segmented-control" role="group" aria-label="价格口径">
+          <button className="segmented-option" type="button" aria-pressed={enabled}
+            onClick={() => changeQuery({ prices: '' })}>最新报价</button>
+          <button className="segmented-option" type="button" aria-pressed={!enabled}
+            onClick={() => changeQuery({ prices: 'close' })}>收盘价</button>
+        </div>}
       </div>}>
         <div className="screener-filters" role="group" aria-label="筛选条件">
           <div className="research-field screener-search"><label htmlFor="screener-search">搜索标的</label>
             <SearchField id="screener-search" placeholder="代码、中文名或交易对" value={text} spellCheck={false}
               onValueChange={(value) => changeQuery({ q: value }, true)} clearLabel="清除标的搜索" />
           </div>
-          {fields.map(({ key, label, options, value }) => <label key={key} className="research-field"><span>{label}</span>
+          {fields.map(({ key, label, options, value }) => <label key={key} className="research-field"><span>{enabled && key === 'status' ? '日线时效' : label}</span>
             <select value={value} onChange={(event) => changeQuery({ [key]: event.currentTarget.value })}>
               {Object.entries(options).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
             </select>
@@ -127,12 +167,13 @@ export function ScreenerPage() {
             <caption className="sr-only">{tableTitle}</caption>
             <thead><tr>
               <th scope="col">对比 · 标的</th>
+              <th scope="col" className="table-number">{enabled ? '报价 / 收盘价' : '收盘价'}</th>
               {columns.map(({ key, label }) => <th key={key} scope="col" className="table-number"
                 aria-sort={key === metric ? (ascending ? 'ascending' : 'descending') : undefined}>
-                <button type="button" className="screener-sort" aria-label={`按${label}排序`}
+                <button type="button" className="screener-sort" aria-label={`按${enabled && key === 'return1Pct' ? '日涨跌' : label}排序`}
                   onClick={() => changeQuery({ sort: key === defaultSort ? '' : key,
                     direction: key === metric && !ascending ? 'asc' : '' })}>
-                  {label}{key === metric ? <SortArrow size={14} aria-hidden="true" /> : <ArrowUpDown size={13} aria-hidden="true" />}
+                  {enabled && key === 'return1Pct' ? '日涨跌' : label}{key === metric ? <SortArrow size={14} aria-hidden="true" /> : <ArrowUpDown size={13} aria-hidden="true" />}
                 </button>
               </th>)}
               <th scope="col">SMA50 趋势</th>
@@ -141,7 +182,7 @@ export function ScreenerPage() {
             </tr></thead>
             <tbody>{filtered.map((row) => {
               const checked = selected.includes(row.instrumentId);
-              const reason = row.closeHistory.length < 2 ? '至少需要两条连续收盘记录' :
+              const reason = row.closeHistory.length < 2 && (!enabled || row.source === 'demo') ? '至少需要两条连续收盘记录' :
                 selected.length >= comparisonLimit ? '最多可选 4 个标的' : '';
               const benchmark = row.benchmarkId && catalog.get(row.benchmarkId);
               return <tr key={row.instrumentId} data-selected={checked}>
@@ -153,12 +194,17 @@ export function ScreenerPage() {
                   <AssetIcon symbol={row.symbol} size={27} />
                   <div><Link className="text-link" to={stockPath(row.instrumentId)}>{row.symbol}</Link>
                     {!demoOnly && row.source === 'demo' && <> <FixtureBadge /></>}
-                    {row.status !== 'fresh' && <span className="research-tag" data-state={row.status}>{sourceLabel[row.status]}</span>}
+                    {!enabled && row.status !== 'fresh' && <span className="research-tag" data-state={row.status}>{sourceLabel[row.status]}</span>}
                     <small className="research-muted screener-cell-note screener-name" title={row.name}>
                       {instrumentNames[row.symbol] ?? (row.name === row.symbol ? (row.assetClass === 'crypto' ? '加密货币' : '美股') : row.name)}
                     </small>
                   </div>
                 </div></th>
+                <td className="table-number screener-price">
+                  <strong>{formatPrice(row.quote?.price ?? row.closeHistory.at(-1)?.close)}</strong> <small>{row.currency}</small>
+                  {row.quote ? <WatchStamp quote={row.quote} afterHours={row.afterHours} /> : enabled && row.sessionDate &&
+                    <small className="research-muted screener-cell-note">{row.sessionDate} 收盘</small>}
+                </td>
                 <td className="table-number"><Movement value={row.return1Pct} /></td>
                 <td className="table-number"><Movement value={row.return5Pct} /></td>
                 <td className="table-number"><Movement value={row.return20Pct} /><CloseTrend row={row} /></td>
@@ -179,7 +225,7 @@ export function ScreenerPage() {
                 <td>{row.sessionDate ? <time dateTime={row.sessionDate}>{row.sessionDate}</time> : '—'}
                   <small className="research-muted screener-cell-note">
                     {row.source === 'demo' ? (demoOnly && <FixtureBadge />) : row.source && (sourceLabel[row.source] ?? row.source)}
-                    {row.status === 'fresh' && ' 可用'}
+                    {row.status === 'fresh' ? ' 可用' : enabled && ` ${sourceLabel[row.status]}`}
                   </small>
                 </td>
                 <td>{reportId && row.evidenceId ? <EvidenceLinks ids={[row.evidenceId]} reportId={reportId} /> : '—'}</td>
@@ -198,18 +244,26 @@ export function ScreenerPage() {
           {freshnessCheckedAt && <span className="research-muted">时效核对 <UtcTime value={freshnessCheckedAt} /></span>}
         </div>
         {selected.length > 0 && <div className="screener-selection" role="group" aria-label="已选对比标的">
-          <div className="screener-chips">
-            <span role="status">{problem ?? (selected.length === 1 ? '再选 1 个' : `已选 ${selected.length} / ${comparisonLimit}`)}</span>
-            {chosen.map((row) => <button type="button" className="button-quiet" key={row.instrumentId}
-              aria-label={`移除 ${row.symbol}`} onClick={() => toggle(row.instrumentId)}>
-              {row.symbol}<BrandIcon name="close" />
-            </button>)}
+          <div className="screener-picked">
+            <div className="screener-chips">
+              <span role="status">{selected.length === 1 ? '再选 1 个' : problem && liveSelection ? '仅有分时对比'
+                : problem ?? `已选 ${selected.length} / ${comparisonLimit}`}</span>
+              {chosen.map((row) => <button type="button" className="button-quiet" key={row.instrumentId}
+                aria-label={`移除 ${row.symbol}`} onClick={() => toggle(row.instrumentId)}>
+                {row.symbol}<BrandIcon name="close" />
+              </button>)}
+            </div>
+            <button type="button" className="button-quiet" aria-label="清空对比"
+              onClick={() => changeQuery({ compare: '' }, true)}>清空<span>对比</span></button>
           </div>
           <div className="screener-selection-actions">
-            <button type="button" className="button-quiet" onClick={() => changeQuery({ compare: '' }, true)}>清空对比</button>
-            {reportId && !problem && selected.length >= 2 ?
-              <Link className="research-primary" to={comparisonPath(reportId, selected, query)}><ChartLine size={16} aria-hidden="true" />对比走势</Link> :
-              <button type="button" className="research-primary" disabled>对比走势</button>}
+            {liveSelection && selected.length >= 2 && <Link className={dailySelection ? 'secondary-button' : 'research-primary'}
+              to={sessionComparisonPath(selected, 'intraday', query)}>分时对比</Link>}
+            {reportId && dailySelection ?
+              <Link className="research-primary" to={comparisonPath(reportId, selected, query)}>
+                <ChartLine size={16} aria-hidden="true" />{liveSelection ? '日线对比' : '对比走势'}
+              </Link> :
+              !(liveSelection && selected.length >= 2) && <button type="button" className="research-primary" disabled>对比走势</button>}
           </div>
         </div>}
       </Panel>

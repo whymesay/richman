@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -120,5 +121,36 @@ class ResearchTaskPhase5Test(TestCase):
                 await second.close()
                 first_store.close()
                 second_store.close()
+
+        asyncio.run(scenario())
+
+    def test_close_waits_for_inflight_sqlite_claim_before_releasing_lease(self):
+        async def scenario():
+            store = ResearchStore()
+            manager = ResearchTaskManager(lambda: _Engine(), lambda: None, store, max_concurrency=1)
+            entered = asyncio.Event()
+            finish = Event()
+            order = []
+            loop = asyncio.get_running_loop()
+
+            def claim(*args):
+                loop.call_soon_threadsafe(entered.set)
+                finish.wait(timeout=5)
+                order.append("claim")
+
+            with patch.object(store, "claim_next_agent_task", side_effect=claim), patch.object(
+                    store, "release_agent_leases", side_effect=lambda *_: order.append("release")):
+                await manager.start()
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                closing = asyncio.create_task(manager.close())
+                try:
+                    await asyncio.sleep(0)
+                    await asyncio.sleep(0)
+                    self.assertTrue(manager._store_lock.locked())
+                finally:
+                    finish.set()
+                    await closing
+                    store.close()
+                self.assertEqual(order, ["claim", "release"])
 
         asyncio.run(scenario())

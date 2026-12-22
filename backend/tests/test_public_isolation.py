@@ -49,6 +49,51 @@ class PublicIsolationTest(TestCase):
             self.assertEqual(os.environ["RICHMAN_RESEARCH_DB"], str(self.personal))
             self.assertEqual(os.environ["RICHMAN_PUBLIC_RESEARCH_DB"], str(self.public))
 
+    def test_launcher_keeps_a_private_build_until_both_servers_exit(self):
+        vite = self.folder / "frontend/node_modules/vite/bin/vite.js"
+        vite.parent.mkdir(parents=True)
+        vite.touch()
+        builds = []
+
+        def build(command, *, cwd):
+            self.assertEqual(cwd, self.folder / "frontend")
+            self.assertEqual(command[2], "build")
+            bundle = Path(command[command.index("--outDir") + 1])
+            builds.append(bundle)
+            self.assertNotEqual(bundle, cwd / "dist")
+            bundle.mkdir()
+            (bundle / "index.html").touch()
+            return start_local.subprocess.CompletedProcess(command, 0)
+
+        def ready(url, processes):
+            self.assertTrue((builds[0] / "index.html").is_file())
+            if len(processes) == 2:
+                raise KeyboardInterrupt
+
+        with patch.object(start_local, "ROOT", self.folder), patch.object(start_local.shutil, "which", return_value="node"), \
+                patch.object(start_local.socket, "socket"), patch.object(start_local.subprocess, "run", side_effect=build), \
+                patch.object(start_local.subprocess, "Popen") as launch, patch.object(start_local, "wait_for", side_effect=ready):
+            with self.assertRaises(KeyboardInterrupt):
+                start_local.serve(8001, 5174, "真实行情")
+            self.assertEqual(launch.call_count, 2)
+            command = launch.call_args.args[0]
+            self.assertEqual(command[2:5], ["preview", str(builds[0].parent), "--config"])
+            self.assertEqual(Path(command[5]), self.folder / "frontend/vite.config.ts")
+            self.assertEqual(launch.call_args.kwargs["env"]["RICHMAN_API_TARGET"], "http://127.0.0.1:8001")
+            self.assertFalse(builds[0].exists())
+
+    def test_launcher_does_not_start_backend_if_frontend_build_fails(self):
+        vite = self.folder / "frontend/node_modules/vite/bin/vite.js"
+        vite.parent.mkdir(parents=True)
+        vite.touch()
+        with patch.object(start_local, "ROOT", self.folder), patch.object(start_local.shutil, "which", return_value="node"), \
+                patch.object(start_local.socket, "socket"), patch.object(start_local.subprocess, "run") as build, \
+                patch.object(start_local.subprocess, "Popen") as launch:
+            build.return_value.returncode = 1
+            with self.assertRaisesRegex(SystemExit, "前端构建失败"):
+                start_local.serve(8001, 5174, "真实行情")
+            launch.assert_not_called()
+
     def test_explicit_public_store_is_ignored_in_demo(self):
         with patch.dict(os.environ, {"RICHMAN_DATA_MODE": "demo"}):
             app = create_app_from_env()

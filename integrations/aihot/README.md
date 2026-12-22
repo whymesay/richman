@@ -1,39 +1,32 @@
-# Richman 财经采集器
+# Richman 官方订阅
 
-基于 [AIHOT 固定版本](https://github.com/KKKKhazix/AIHOT/tree/b8563eb69dc64790a650887bb8294f4e9a8ee58d) 改造。上游代码使用 MIT 许可。保留 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)，上游名称、图标以及信源内容各有独立的使用条款。
+后端随项目提供[解析器](../../backend/aihot_feeds.py)、[采集调度](../../backend/research_radar_feeds.py)和[标的新闻匹配](../../backend/aihot.py)。无需额外安装、运行独立站点或配置模型。Python 后端和容器版使用同一份实现。
 
-## 在项目根目录安装
+## 使用
 
-使用 Python 3.13、Git 和符合上游要求的 Node.js 24.22.1 或更高版本。网关、数据源和用户持仓无需提供给安装器。
+1. 正式版打开「系统设置 → 功能开关」，开启「主动预警」和「AIHOT 官方订阅」。保存后自动启动调度。下一轮预警任务会读取订阅开关。
+2. 在「主动预警 → 信源动态」查看采集时间、状态和原文链接。订阅随雷达暂停、恢复并共享请求额度。关闭订阅保留历史记录，不影响其他数据源。
+3. 正式版可另行开启「新闻正文归档」。[新闻档案](../../README.md#新闻正文归档)在雷达截取 25 条标题前保存通过校验的条目。订阅中已有的正文直接保存，缺失的正文由独立队列补采。关闭 AIHOT 后，只有 AIHOT 提供的条目暂停补采。
+4. 可选。在「系统设置 → 新闻与披露」配置标的查询词，例如 `{"XNAS:NVDA":"NVIDIA"}`。标的新闻按来源顺序读取本地标题，忽略大小写，仅匹配有原始发布时间的条目。无需独立实例地址。
 
-```sh
-.venv/bin/python integrations/aihot/install.py --install
-.venv/bin/python integrations/aihot/install.py --check
-git -C .aihot-upstream rev-parse HEAD
-git -C .aihot-upstream status --short
-```
+[信源清单](../../backend/radar_feeds.json)固定美联储、美国能源信息署、英伟达、Google Cloud 和 Azure 的订阅地址、允许的域名与间隔。每个文档最多 1.5 MB，解析前 100 项，按链接去重并保存最新 25 个标题。云服务中断按较新的修订时间跟踪。解析器不访问条目链接，不把订阅正文作为模型指令。
 
-安装器会将固定提交取到独立的 `.aihot-upstream/` 工作树，写入适配文件，并以 `npm ci --ignore-scripts` 安装锁定的依赖。工作树和依赖已从主仓库忽略。已有同一提交的浅克隆也可使用。再次运行时若检测到不同版本或与预期不符的本地修改，安装器会停止。应先保存并核对工作树内的自行修改。
+英伟达季报只在公告链接、时间、标题、GUID 和表格勾稽通过时复用同一次响应中的结构化数据。符合条件的 EIA 核电增容公告由预警任务单独核验并计量，关闭订阅后不会启动这项核验。
 
-## 运行时
+## 更新和验证
 
-启动 [主动预警](../../docs/radar.md)。后端按[固定信源清单](../../backend/radar_feeds.json)请求美联储货币政策、美国能源信息署、英伟达新闻室、Google Cloud 和 Azure 公开订阅。沿用 AIHOT 的 RSS 和 Atom 解析器，新增从标准输入读取已下载内容的 [read.ts](read.ts)。Richman 负责 HTTP、额度、退避、来源校验、时间过滤与本地去重。解析子进程只收到固定源代号和订阅原文，环境仅设 UTC，输出标题、链接和时间。订阅解析器不抓取链接正文，也不会启动 AIHOT 的编辑模型或 PostgreSQL。
+新闻内容由后台定时刷新。解析规则随 Richman 发布。Python 实现移植自 [AIHOT main · d1b852b（2026-12-21）](https://github.com/KKKKhazix/AIHOT/tree/d1b852b85114c5ded6ddd472eeba29aeeb84ad56) 的 RSS 和日期处理逻辑，保留 [MIT 许可](../../backend/licenses/aihot/LICENSE) 与 [原始声明](../../backend/licenses/aihot/NOTICE)。
 
-英伟达官方订阅有时会附完整季报。后端只在订阅地址、公告链接、GUID、标题、发布日期、财季及报表勾稽同时通过时，从同一次响应中提取结构化数值。解析过程在本地完成，原文不会落入证据包。只接纳新季度，已归档的同季公告仍由独立下载路径负责更正。标题重复、日期不一致、订阅截断或缺表时仍保留有效标题，独立采集计划不变。美国能源信息署的在役核电增容公告可由终端做单独核验。只有与已完成 PJM 研究的观测相距不超过 36 小时，且标题、发布时间、EIA 官网固定路径和纯数字文章编号都匹配，才可发起一次计量请求。禁止跳转，不开放任意文章下载。核对页面自身地址、标题、日期、申报范围、区域与项目数据。解析失败保留原新闻，不重复请求。其他信源只使用标题、时间和原文链接。
-
-独立工作树还包括六类投研主题、实体词表、品牌文案、检索分类以及面向原始披露的筛选提示词。保留原来的技术主题标识，便于读取历史链接。终端只用其中的采集组件。单独启动上游发布站点、完整工作流或配置上游模型会产生额外的服务和费用，均不属于终端默认启动方式。
-
-## 从公告到复核
-
-Richman 在本机按来源和原文发布时间合并匹配的公告。同一批文件更新时保留首次发现时点。会议纪要、经济预测与英伟达经营公告可进入[公告复核](../../docs/radar.md#公告进入复核队列)。回看从原文发布后开始，实时任务从终端发现后开始。没有可核验的定量数据时，保留待核状态。RSS 正文和标题都不会作为模型指令。
-
-## 不联网核对
-
-依赖安装后，在项目根目录运行以下命令。样例由标准输入提供，网址仅用来验证来源。
+在仓库根目录可随时手动检查上游解析文件是否变化。
 
 ```sh
-printf '%s' '<rss version="2.0"><channel><item><title>Grid update</title><link>https://www.eia.gov/example</link><pubDate>Thu, 17 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>' | node .aihot-upstream/scripts/richman-feed.ts richman-eia
-npm --prefix .aihot-upstream run typecheck
+.venv/bin/python integrations/aihot/check_updates.py
 ```
 
-后端未找到对应脚本、Node.js 或 XML 解析依赖时，信源动态中显示「待安装」。安装后下一个可用采集时段会自动接入。仅运行容器版后端时不会自动安装 Node.js 或网关客户端。
+检查器只向 GitHub 发出 HEAD 请求，对比基线和当前分支的 RSS、日期、条件请求、HTTP、标题与链接处理文件的 ETag，不读取本机研究库、不下载源码、不修改项目。若提示变化，核对差异，移植与这五个订阅相关的规则并补充测试，验证通过后再更新检查器中的基线提交。新增信源时同步检查固定域名、间隔和配额。
+
+离线回归使用模拟订阅和临时数据库。
+
+```sh
+.venv/bin/python -m unittest backend.tests.test_aihot backend.tests.test_integrations backend.tests.test_research_radar_episode backend.tests.test_research_radar_issuer -v
+```

@@ -8,7 +8,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field, SecretStr, TypeAdapter
 
-from .aihot import AIHotNews, InvalidAIHotUrl
+from .aihot import parse_queries
 from .cloud import DEFAULT_MODEL
 from .credentials import CredentialStore
 from .notifications import research_report_base_url, validate_notification_urls
@@ -24,8 +24,6 @@ _DEPLOYMENT = {
     "localModelTimeoutSeconds": "RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS",
     "localModelMaxTokens": "RICHMAN_LOCAL_MODEL_MAX_TOKENS",
     "openaiModel": "OPENAI_MODEL",
-    "aihotUrl": "RICHMAN_AIHOT_URL",
-    "aihotQueries": "RICHMAN_AIHOT_QUERIES",
     "secUserAgent": "RICHMAN_SEC_USER_AGENT",
     "secCiks": "RICHMAN_SEC_CIKS",
     "researchRss": "RICHMAN_RESEARCH_RSS",
@@ -42,9 +40,15 @@ _SWITCHES = {
     "equityDirectory": "RICHMAN_EQUITY_DIRECTORY",
     "companyAgent": "RICHMAN_COMPANY_AGENT",
     "radarEnabled": "RICHMAN_RADAR_ENABLED",
+    "aihotEnabled": "aihotEnabled",
+    "newsArchiveEnabled": "newsArchiveEnabled",
+    "quoteAlertsEnabled": "quoteAlertsEnabled",
     "claudeEnabled": "RICHMAN_CLAUDE_ENABLED",
 }
 _VARIABLES = _DEPLOYMENT | _SWITCHES | {
+    "aihotQueries": "RICHMAN_AIHOT_QUERIES",
+    "newsDailyLimit": "newsDailyLimit",
+    "newsIntervalSeconds": "newsIntervalSeconds",
     "researchDerivatives": "RICHMAN_RESEARCH_DERIVATIVES",
     "claudeProfile": "RICHMAN_CLAUDE_PROFILE",
     "claudeModel": "RICHMAN_CLAUDE_MODEL",
@@ -53,7 +57,7 @@ _VARIABLES = _DEPLOYMENT | _SWITCHES | {
 }
 _SECRETS = {"researchNotificationUrls", "briefNotificationUrls", "polymarketWebhookUrl"}
 # Legacy deployment inputs can contain private links or contact details, even if malformed.
-_HIDE_ENV = {"localModelUrl", "aihotUrl", "researchRss", "secUserAgent", "researchAppUrl"}
+_HIDE_ENV = {"localModelUrl", "researchRss", "secUserAgent", "researchAppUrl"}
 _ASSOCIATIONS = TypeAdapter(dict[ConditionId, PolymarketAssociation])
 
 
@@ -110,6 +114,13 @@ def _validate(key: str, value: str, config: dict[str, str], instruments: Collect
             raise ValueError
     elif key in ("secUserAgent", "secCiks", "researchRss"):
         validate_source_setting(_VARIABLES[key], value)
+    elif key in ("newsDailyLimit", "newsIntervalSeconds"):
+        low, high = (1, 5000) if key == "newsDailyLimit" else (3, 3600)
+        if not value.isascii() or not value.isdecimal() or not low <= int(value) <= high:
+            raise ValueError
+    elif key == "aihotQueries":
+        if any(asset not in instruments for asset in parse_queries(value)):
+            raise ValueError
     elif key == "researchInstruments":
         assets = [item.strip() for item in value.split(",")]
         if any(item not in instruments for item in assets) or len(assets) != len(set(assets)):
@@ -133,16 +144,7 @@ def _validate(key: str, value: str, config: dict[str, str], instruments: Collect
             raise ValueError
 
 
-def _validate_pairs(changed: Collection[str], config: dict[str, str], instruments: Collection[str]) -> None:
-    if "aihotUrl" in changed or "aihotQueries" in changed:
-        try:
-            news = AIHotNews.from_settings(config)
-            if news and any(asset not in instruments for asset in news.queries):
-                raise ValueError
-        except InvalidAIHotUrl:
-            raise InvalidIntegration("invalid_aihotUrl") from None
-        except ValueError:
-            raise InvalidIntegration("invalid_aihotQueries") from None
+def _validate_pairs(changed: Collection[str], config: dict[str, str]) -> None:
     if any(key.startswith("localModel") for key in changed):
         _, error = LocalResearchModel.from_settings(config=config)
         if error:
@@ -158,7 +160,8 @@ class Integrations:
             "localModelTimeoutSeconds": f"{DEFAULT_TIMEOUT:g}", "localModelMaxTokens": str(DEFAULT_MAX_TOKENS),
             "openaiModel": DEFAULT_MODEL, "researchAppUrl": research_report_base_url({}),
             "researchAuto": "1" if automatic else "0", "equityDirectory": "1",
-            "companyAgent": "0", "radarEnabled": "0", "claudeEnabled": "0",
+            "companyAgent": "0", "radarEnabled": "0", "aihotEnabled": "0", "claudeEnabled": "0",
+            "quoteAlertsEnabled": "0", "newsArchiveEnabled": "0", "newsDailyLimit": "200", "newsIntervalSeconds": "15",
             "claudeProfile": "direct",
         }
         self._reload()
@@ -166,6 +169,10 @@ class Integrations:
     def _reload(self) -> None:
         self._revision, self._saved = self._store.integrations()
         self.values = self._saved | self._environment
+
+    @property
+    def directory_enabled(self) -> bool:
+        return self.values.get(_VARIABLES["equityDirectory"], self._defaults["equityDirectory"]) == "1"
 
     def view(self, default_assets: list[str]) -> IntegrationView:
         fields = {}
@@ -209,7 +216,7 @@ class Integrations:
                     _validate(key, values[_VARIABLES[key]], values, instruments)
                 except (ValueError, httpx.InvalidURL):
                     raise InvalidIntegration(f"invalid_{key}") from None
-        _validate_pairs(edit.changes.keys(), values, instruments)
+        _validate_pairs(edit.changes.keys(), values)
         revision = self._store.save_integrations(self._revision, saved)
         if revision is None:
             self._reload()

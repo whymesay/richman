@@ -24,6 +24,7 @@ import httpx
 from icalendar import Calendar, Event
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, HttpUrl, PrivateAttr, StringConstraints, field_validator
 
+from .news_content import Story, feed_content, pending_stories
 from .market import NEW_YORK
 from .models import SourceMeta, UtcDatetime
 from .provider_permissions import PermissionGate, response_retry_after
@@ -499,6 +500,9 @@ def _calendar_releases(
 
 
 def _newest_documents(documents: list[SourceDocument]) -> list[SourceDocument]:
+    if (pending := pending_stories.get()) is not None:
+        pending.extend(Story(str(doc.url), doc.title, doc.publisher, doc.source, doc.publishedAt, tuple(doc.instruments),
+                             nature=doc.kind) for doc in documents if doc.id.startswith("sec:"))
     unique: dict[str, SourceDocument] = {}
     for document in sorted(documents, key=lambda item: item.publishedAt, reverse=True):
         unique.setdefault(document.id, document)
@@ -691,6 +695,9 @@ def _feed_documents(body: bytes, feed: _Feed, source: str, now: datetime) -> lis
             url = _source_url(raw_link, original=True)
         except ValueError:
             continue
+        if (pending := pending_stories.get()) is not None:
+            pending.append(Story(str(url), title, feed.name, source, published, tuple(feed.instruments),
+                                 feed_content(entry, atom), feed.nature))
         digest = sha256(f"{feed.name}\0{feed.url}\0{url}".encode()).hexdigest()
         documents.append(SourceDocument(
             id=f"rss:{digest}", title=title, publisher=feed.name, url=url, publishedAt=published,

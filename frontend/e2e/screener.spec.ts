@@ -140,3 +140,128 @@ test('keeps fast keyboard input and supports Chinese instrument names across rel
   await expect(search).toHaveValue('美光');
   await expect(symbols).toHaveText(['MU']);
 });
+
+test('最新报价改变筛选排序与涨跌家数，切回收盘或指定历史报告后停止订阅', async ({ page }) => {
+  const data = await (await page.request.get('/api/v1/research/screener')).json();
+  data.rows = data.rows.filter((row: { symbol: string }) => ['QQQ', 'SPY'].includes(row.symbol));
+  for (const row of data.rows) {
+    row.source = 'yfinance';
+    row.sessionDate = '2026-11-30';
+    row.closeHistory.at(-1).close = row.symbol === 'QQQ' ? 100 : 90;
+    row.return1Pct = row.symbol === 'QQQ' ? -1 : 2;
+    row.return5Pct = 7.25;
+  }
+  await page.clock.install({ time: new Date('2026-12-01T15:00:00Z') });
+  const streams = new Map<string, import('@playwright/test').WebSocketRoute>();
+  const closed: string[] = [];
+  let reads = 0;
+  await page.route('**/api/v1/research/settings', route => route.fulfill({ json: { dataMode: 'live' } }));
+  await page.route('**/api/v1/research/screener*', route => { reads++; return route.fulfill({ json: data }); });
+  await page.route('**/api/v1/research/session', route => route.fulfill({ json: {
+    asOf: '2026-12-01T15:00:00Z', isOpen: true, lastClose: '2026-11-30T21:00:00Z', closesAt: '2026-12-01T21:00:00Z',
+  } }));
+  await page.route('**/api/v1/instruments/*/quote', route => route.fulfill({ contentType: 'application/json', body: 'null' }));
+  await page.routeWebSocket('**/api/v1/live/instruments/*', socket => {
+    const symbol = decodeURIComponent(socket.url()).split(':').at(-1)!;
+    streams.set(symbol, socket);
+    socket.onClose(() => closed.push(symbol));
+  });
+  await page.goto('/screener?asset=equity');
+  const main = page.getByRole('main');
+  const table = main.getByRole('table');
+  const order = table.getByRole('rowheader').getByRole('link');
+  await table.getByRole('button', { name: '按日涨跌排序' }).click();
+  // Yesterday's price may be displayed, but its return does not count toward today's breadth.
+  await expect(main.locator('.board-breadth')).toContainText('缺失 2');
+  await table.getByRole('checkbox', { name: '对比 QQQ' }).check();
+  await expect.poll(() => streams.size).toBe(2);
+  streams.get('QQQ')!.send(JSON.stringify({ source: 'yfinance', asOf: '2026-12-01T15:00:00Z', price: 104, dayChangePct: null }));
+  const qqq = table.getByRole('row').filter({ has: page.getByRole('rowheader').getByRole('link', { name: 'QQQ' }) });
+  await expect(qqq).toContainText('104.00 USD');
+  await expect(qqq).toContainText('+4.00%');
+  await expect(qqq).toContainText('+7.25%');
+  await expect(order).toHaveText(['QQQ', 'SPY']);
+  await expect(main.locator('.board-breadth')).toContainText('涨 1');
+  await expect(main.locator('.board-breadth')).toContainText('缺失 1');
+  streams.get('SPY')!.send(JSON.stringify({ source: 'yfinance', asOf: '2026-12-01T15:00:01Z', price: 91.8, dayChangePct: 2 }));
+  await expect(main.locator('.board-breadth')).toContainText('涨 2');
+  await expect(main.locator('.board-breadth')).not.toContainText('缺失');
+  const checked: string[] = [];
+  await page.route('**/api/v1/instruments/*/quote', route => {
+    const id = decodeURIComponent(route.request().url().split('/').at(-2)!);
+    checked.push(id);
+    return route.fulfill({ json: { source: 'yfinance', asOf: '2026-12-01T15:00:02Z',
+      price: id === 'XNAS:QQQ' ? 98.15 : 91.8, dayChangePct: null } });
+  });
+  await page.getByRole('button', { name: '刷新筛选' }).click();
+  await expect(qqq).toContainText('98.15 USD');
+  await expect(order).toHaveText(['SPY', 'QQQ']);
+  await expect(main.locator('.board-breadth')).toContainText('跌 1');
+  await expect(page.getByText('已核对筛选结果，已查询 2 项行情。')).toHaveCount(1);
+  expect(checked.sort()).toEqual(['ARCX:SPY', 'XNAS:QQQ']);
+  await main.getByRole('button', { name: '收盘价', exact: true }).click();
+  await expect(page).toHaveURL(/prices=close/);
+  await expect.poll(() => closed.length).toBe(2);
+  await expect(order).toHaveText(['SPY', 'QQQ']);
+  await expect(qqq).toContainText('100.00 USD');
+  await expect(qqq).not.toContainText('104.00');
+  await expect(table.getByRole('checkbox', { name: '对比 QQQ' })).toBeChecked();
+  await expect(main.locator('.board-breadth')).toContainText('涨 1');
+  await page.getByRole('button', { name: '刷新筛选' }).click();
+  await expect(page.getByText('已重新读取筛选结果。')).toHaveCount(1);
+  expect(reads).toBe(3);
+  expect(checked).toHaveLength(2);
+  streams.clear();
+  await page.goto('/screener?reportId=' + encodeURIComponent(data.reportId));
+  await expect(main.getByRole('button', { name: '查看最新筛选' })).toBeVisible();
+  await expect(main.getByRole('group', { name: '价格口径' })).toHaveCount(0);
+  await expect(qqq).toContainText('100.00 USD');
+  expect(streams.size).toBe(0);
+});
+
+test('筛选手动刷新、定时刷新均保留筛选和对比选择，忽略旧报告，固定报告不轮询', async ({ page }) => {
+  const original = await (await page.request.get('/api/v1/research/screener')).json();
+  const current = structuredClone(original);
+  current.reportCreatedAt = '2026-12-18T20:00:00Z';
+  const qqq = current.rows.find((row: { symbol: string }) => row.symbol === 'QQQ');
+  qqq.return5Pct = 6.36;
+  let reads = 0;
+  let failing = false;
+  await page.clock.install();
+  await page.route('**/api/v1/research/screener*', route => {
+    reads++;
+    const archived = new URL(route.request().url()).searchParams.has('reportId');
+    if (archived) return route.fulfill({ json: original });
+    return failing ? route.fulfill({ status: 503 }) : route.fulfill({ json: current });
+  });
+  await page.goto('/screener?q=QQQ');
+  const row = page.getByRole('table').getByRole('row').filter({ hasText: 'QQQ' });
+  const compare = row.getByRole('checkbox', { name: '对比 QQQ' });
+  await expect(row).toContainText('+6.36%');
+  await compare.check();
+  failing = true;
+  await page.getByRole('button', { name: '刷新筛选' }).click();
+  await expect(page.getByText(/标的筛选刷新失败/)).toBeVisible();
+  await expect(compare).toBeChecked();
+  await expect(row).toContainText('+6.36%');
+  failing = false;
+  current.reportCreatedAt = '2026-12-16T19:00:00Z';
+  qqq.return5Pct = -7.05;
+  await page.getByRole('button', { name: '重新读取', exact: true }).click();
+  await expect(page.getByRole('button', { name: '重新读取', exact: true })).toBeEnabled();
+  await expect(row).toContainText('+6.36%');
+  current.reportCreatedAt = '2026-12-21T15:05:00Z';
+  qqq.return5Pct = 9.16;
+  await page.clock.fastForward(61_000);
+  await expect(row).toContainText('+9.16%');
+  await expect(compare).toBeChecked();
+  await expect(page.getByText(/标的筛选刷新失败/)).toHaveCount(0);
+  await expect(page.getByRole('searchbox', { name: '搜索标的' })).toHaveValue('QQQ');
+  await page.goto('/screener?reportId=' + original.reportId);
+  await expect(page.getByRole('button', { name: '查看最新筛选' })).toBeVisible();
+  const saved = reads;
+  await page.clock.fastForward(121_000);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(row).not.toContainText('+9.16%');
+  expect(reads).toBe(saved);
+});

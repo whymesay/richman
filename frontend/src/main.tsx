@@ -1,5 +1,5 @@
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent, MouseEvent, PropsWithChildren } from 'react';
+import type { ComponentType, KeyboardEvent, MouseEvent, PropsWithChildren } from 'react';
 import { createRoot } from 'react-dom/client';
 import { loadSignals } from './research/signals/api';
 import { RadarBrief, RadarInbox } from './research/signals/RadarInbox';
@@ -13,23 +13,25 @@ import type { Location, ShouldRevalidateFunctionArgs } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { loadMarketDetail, loadMarketList } from './prediction-markets/api';
 import { marketListPath } from './prediction-markets/contract';
-import { MarketDetailPage } from './prediction-markets/MarketDetail';
-import { MarketListPage } from './prediction-markets/MarketList';
 import { MarketBackLink, restoreMarketListFocus } from './prediction-markets/navigation';
-import { loadInstruments, loadOverview, readInstruments } from './stocks/api';
+import { loadInstruments, loadMarketBoard, loadOverview, readInstruments } from './stocks/api';
 import type { InstrumentDetail } from './stocks/api';
 import { cryptoPath, stockPath, stocksPath } from './stocks/contract';
 import type { Instrument } from './stocks/contract';
+import { marketShortcut } from './stocks/boardNavigation';
 import { instrumentMatch } from './stocks/instrumentSearch';
 import { DirectoryLookup } from './stocks/DirectoryLookup';
 import {
-  loadEarnings, loadEvents, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
+  loadEarnings, loadEvents, loadNewsArchive, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
   loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadRisk, loadScreener, loadSettings, loadTheses,
   loadAnswers, loadWorkspace, submitWorkspace, workspacePath,
   loadAutopilot,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
+import { NewsJump } from './research/NewsJump';
+import { newsArchivePath } from './shared/newsArchive';
 import { loadAlerts } from './research/alerts/api';
+import { AlertActivity } from './research/alerts/AlertActivity';
 import { loadCashflow } from './research/cashflow/api';
 import { loadWealth } from './research/wealth/api';
 import { savedPriority, viewPriority, views } from './research/dashboardViews';
@@ -38,11 +40,12 @@ import { loadQuality } from './research/quality/api';
 import { loadCompany } from './research/company/api';
 import { loadDaily, loadWatchlist } from './research/boards/api';
 import { BrandIcon } from './shared/brand-icon';
-import { SessionClock, SessionProvider } from './shared/SessionClock';
+import { useQuoteDisplay } from './shared/QuoteDisplay';
+import { SessionClock, SessionProvider, useMarketSession } from './shared/SessionClock';
 import { AssetIcon, instrumentNames } from './shared/AssetIcon';
 import type { BrandIconName } from './shared/brand-icon';
 import { SearchField, SearchIcon } from './shared/search-field';
-import { LoadingSkeleton, RetryButton, StatePanel } from './shared/states';
+import { LoadingSkeleton, PageLoadFailure, RetryButton, StatePanel } from './shared/states';
 import type { SkeletonVariant } from './shared/states';
 import './styles.css';
 import './shared/controls.css';
@@ -52,19 +55,27 @@ import './shared/tabs.css';
 import './terminal.css';
 import './research/research.css';
 
+// Keep recovery in the entry chunk. A failed module import cannot be fixed
+// by revalidating API loaders, and automatic reloads can discard local drafts.
+function page(load: () => Promise<ComponentType>) {
+  return async () => {
+    try {
+      return { Component: await load() };
+    } catch {
+      return { Component: PageLoadFailure };
+    }
+  };
+}
+
 const stockPages = () => import('./stocks/StocksPage');
 const reportPages = () => import('./research/Overview');
 const researchPages = () => import('./research/ResearchPages');
 const personalPages = () => import('./research/PersonalPages');
 
-function shouldRevalidateReport({ currentUrl, nextUrl, defaultShouldRevalidate, formMethod }: ShouldRevalidateFunctionArgs) {
-  if (!formMethod && currentUrl.pathname === nextUrl.pathname && currentUrl.searchParams.get('asset') !== nextUrl.searchParams.get('asset')) {
-    const current = new URLSearchParams(currentUrl.search);
-    const next = new URLSearchParams(nextUrl.search);
-    current.delete('asset');
-    next.delete('asset');
-    if (current.toString() === next.toString()) return false;
-  }
+function shouldRevalidateWorkspace({ currentUrl, nextUrl, formMethod, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
+  // Closing the evidence drawer must keep the displayed answer and its active stream.
+  if (!formMethod && currentUrl.pathname === nextUrl.pathname && currentUrl.search === nextUrl.search
+    && currentUrl.hash !== nextUrl.hash) return false;
   return defaultShouldRevalidate;
 }
 
@@ -119,7 +130,6 @@ const navigationGroups: NavigationGroup[] = [
     ['系统设置', '/settings', 'settings'],
   ] },
 ];
-const navigationItems = navigationGroups.flatMap(({ items }) => items);
 const jumpGroups: NavigationGroup[] = [
   { title: '首页视图', items: [
     [views.market, '/?view=market', 'overview'],
@@ -127,6 +137,17 @@ const jumpGroups: NavigationGroup[] = [
     [views.portfolio, '/?view=portfolio', 'portfolio'],
   ] },
   ...navigationGroups.slice(0, -1).map(({ title, items }) => ({ title, items: items.filter(([, path]) => path !== '/') })),
+  { title: '时段与档案', items: [
+    ['盘前准备', '/?view=market&period=premarket', 'overview'],
+    ['盘中跟踪', '/?view=market&period=intraday', 'overview'],
+    ['收盘复盘', '/?view=market&period=close', 'overview'],
+    ['每周总结', '/?view=market&period=weekly', 'overview'],
+    ['美股热力图', '/stocks?view=heat', 'stocks'],
+    ['加密货币热力图', '/crypto?view=heat', 'crypto'],
+    ['新闻档案', '/intelligence/news', 'intelligence'],
+    ['AIHOT 采集状态', '/workspace/radar?view=feeds', 'alerts'],
+    ['AI 研究历史', '/workspace/history', 'history'],
+  ] },
   { title: '公开数据研判', items: [
     ['投研速览', '/workspace/claude/board', 'workspace'],
     ['研判复核', '/workspace/claude/review', 'workspace'],
@@ -144,10 +165,44 @@ const jumpGroups: NavigationGroup[] = [
     ['跨境资金', '/workspace/claude?focus=flows', 'macro'],
     ['机构期货持仓', '/workspace/claude?focus=positions', 'portfolio'],
   ] },
+  { title: '常用设置', items: [
+    ['功能开关', '/settings?section=features', 'settings'],
+    ['数据源优先级', '/settings?section=sources', 'sources'],
+    ['新闻与披露', '/settings?section=news', 'intelligence'],
+    ['关注与日历', '/settings?section=subscriptions', 'watchlist'],
+  ] },
   navigationGroups[navigationGroups.length - 1],
 ];
+
+const loadingRoutes: NavigationItem[] = [['首页总览', '/', 'overview'],
+  ...jumpGroups.flatMap(group => group.items).filter(([, path]) => !path.includes('?'))];
+loadingRoutes.sort((a, b) => b[1].length - a[1].length);
+
+// Nested pages and filtered shortcuts should have exactly one current entry.
+function currentShortcut(groups: NavigationGroup[], pathname: string, search: string) {
+  const params = new URLSearchParams(search);
+  if (pathname === '/') params.set('view', viewPriority(params.get('view')) ?? savedPriority());
+  let current = '';
+  for (const { items } of groups) {
+    for (const [, path] of items) {
+      if (path.length <= current.length) continue;
+      const [prefix, values] = path.split('?');
+      if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) continue;
+      if (values && [...new URLSearchParams(values)].some(([name, value]) => params.get(name) !== value)) continue;
+      current = path;
+    }
+  }
+  return current;
+}
 const compactNavigation = '(max-width: 1040px)';
 const navigationKeywords: Record<string, string> = {
+  '/?view=market&period=premarket': '盘前报告 premarket', '/?view=market&period=intraday': '盘中报告 实时行情 分时 intraday',
+  '/?view=market&period=close': '盘后报告 收盘报告 close', '/?view=market&period=weekly': '周报 周度 weekly',
+  '/stocks?view=heat': '股票热力图 行情地图 heatmap', '/crypto?view=heat': '加密热力图 行情地图 crypto heatmap',
+  '/intelligence/news': '新闻正文 全文检索 新闻归档 历史版本 补采 news archive',
+  '/settings?section=features': '开启 启用 关闭 功能设置 AIHOT 新闻正文归档 features',
+  '/settings?section=sources': '行情来源 来源顺序', '/settings?section=news': 'AIHOT 采集设置 新闻与披露',
+  '/settings?section=subscriptions': '订阅 关注标的', '/workspace/history': '问答历史 提问记录',
   '/companies': '公司研究 档案 基本面 历史财报 持仓复盘 竞争对手 产业链 估值 投资逻辑 管理层承诺',
   '/workspace/radar': '主动预警 事件传导 产业链 财报 宏观 资金流 持仓风险 AIHOT 自动 Claude',
   '/workspace/claude/board': '研究主题 证据更新 免费复用 Claude',
@@ -226,7 +281,7 @@ function SidebarGroup({ group: { title, items, compact }, onSelect, collapsed }:
     }}>
       {title}<ChevronDown size={13} aria-hidden="true" />
     </button></h2>
-    {(opened || collapsed) && items.map(([label, path, icon]) => <NavLink to={path} end={path === '/' || (path === workspacePath && pathname === '/workspace/radar')} key={path} onClick={onSelect}>
+    {(opened || collapsed) && items.map(([label, path, icon]) => <NavLink to={path} end={path === '/' || (path === workspacePath && pathname.startsWith('/workspace/radar'))} key={path} onClick={onSelect}>
       <BrandIcon name={icon} className="terminal-nav-icon" /><span>{label}</span>
     </NavLink>)}
   </section>;
@@ -298,20 +353,24 @@ function TerminalJump() {
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
+  const [news, setNews] = useState(false);
   const [open, setOpen] = useState(false);
   const [catalog, setCatalog] = useState<Instrument[]>();
   const [failed, setFailed] = useState(false);
   const navigate = useNavigate();
   const { pathname, search: params } = useLocation();
-  const activePath = open && pathname === '/' ? `/?view=${viewPriority(new URLSearchParams(params).get('view')) ?? savedPriority()}` : pathname;
   const shortcut = navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K';
+  const session = useMarketSession();
+  const display = useQuoteDisplay();
+  const live = session?.dataMode === 'live' && display;
+  const shortcutResult = open && !news && catalog && query.trim() ? marketShortcut(catalog, query, live) : undefined;
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const groups = jumpGroups.map(({ title, items }) => ({
+  const groups = (open && !news ? jumpGroups : []).map(({ title, items }) => ({
     title,
     items: items.filter(([label, path]) => terms.every((term) =>
-      `${label} ${path.split('?')[0]} ${navigationKeywords[path]}`.toLowerCase().includes(term))),
+      `${label} ${path.split('?')[0]} ${navigationKeywords[path] ?? ''}`.toLowerCase().includes(term))),
   })).filter(({ items }) => items.length > 0);
-  if (terms.length && catalog) {
+  if (!news && terms.length && catalog) {
     const exact: NavigationItem[] = [];
     const partial: NavigationItem[] = [];
     for (const item of catalog) {
@@ -324,9 +383,13 @@ function TerminalJump() {
     if (exact.length) groups.unshift({ title: '匹配标的', items: exact });
     if (partial.length) groups.push({ title: '相关标的', items: partial });
   }
+  if (shortcutResult) groups.unshift({ title: '直达行情', items: [
+    [shortcutResult.label, shortcutResult.path, shortcutResult.crypto ? 'crypto' : 'stocks'],
+  ] });
+  const activePath = open && !news ? currentShortcut(groups, pathname, params) : '';
 
   useEffect(() => {
-    if (!open || catalog) return;
+    if (!open || news || catalog) return;
     const request = new AbortController();
     readInstruments(request.signal).then((items) => {
       if (!request.signal.aborted) setCatalog(items);
@@ -334,7 +397,7 @@ function TerminalJump() {
       if (!request.signal.aborted) setFailed(true);
     });
     return () => request.abort();
-  }, [open, catalog]);
+  }, [open, news, catalog]);
 
   const openJump = useCallback(() => {
     const command = dialog.current;
@@ -342,6 +405,7 @@ function TerminalJump() {
     // close is dispatched asynchronously. A shortcut may reopen the dialog
     // before that event has cleared the last query.
     setQuery('');
+    setNews(false);
     setFailed(false);
     setOpen(true);
     command.showModal();
@@ -381,7 +445,7 @@ function TerminalJump() {
     if (event.key === 'Enter' && event.target === search.current) {
       // Closing the dialog restores trigger focus before the browser's default Enter action.
       event.preventDefault();
-      const firstPath = groups[0]?.items[0]?.[1];
+      const firstPath = news ? newsArchivePath(undefined, { q: query.trim() }) : groups[0]?.items[0]?.[1];
       if (firstPath) jump(firstPath);
       else results.current?.querySelector<HTMLButtonElement>('button:enabled')?.focus();
       return;
@@ -412,7 +476,7 @@ function TerminalJump() {
         event.currentTarget.focus({ preventScroll: true });
         openJump();
       }}>
-      <SearchIcon /><span className="terminal-jump-label">搜索标的、交易对或页面</span><kbd aria-hidden="true">{shortcut}</kbd>
+      <SearchIcon /><span className="terminal-jump-label">搜索标的、页面或新闻</span><kbd aria-hidden="true">{shortcut}</kbd>
     </button>
     <dialog className="ui-dialog terminal-jump" data-placement="top" aria-label="快速跳转" ref={dialog}
       onClose={event => {
@@ -423,23 +487,37 @@ function TerminalJump() {
       }} onKeyDown={moveFocus}
       onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
       <div className="ui-dialog-head terminal-jump-input">
-        <SearchField autoFocus ref={search} aria-label="搜索页面或标的" placeholder="搜索页面、股票代码或交易对" spellCheck={false}
+        <SearchField autoFocus ref={search} aria-label={news ? '搜索新闻正文' : '搜索页面或标的'}
+          placeholder={news ? '检索本机新闻标题、摘要和正文' : '搜索页面、股票代码或交易对'} maxLength={150} spellCheck={false}
           value={query} onValueChange={updateQuery} />
         <button type="button" className="secondary-button terminal-jump-close" aria-label="关闭快速跳转" onClick={() => dialog.current?.close()}>Esc</button>
       </div>
+      <div role="group" className="terminal-jump-scope" aria-label="搜索范围">
+        {['页面与标的', '新闻正文'].map((label, index) => <button type="button" key={label}
+          aria-pressed={news === (index === 1)} onClick={() => {
+            setNews(index === 1);
+            results.current?.scrollTo(0, 0);
+            search.current?.focus();
+          }}>{label}</button>)}
+      </div>
       <div className="ui-dialog-body terminal-jump-results" ref={results}>
+        {!news && !query.trim() && <p className="terminal-jump-example">
+          输入「QQQ SPY」对比走势{live && '，或输入「NVDA 盘前」查看指定时段'}。
+        </p>}
+        {open && news && <NewsJump key={query.trim()} keyword={query.trim()} jump={jump} />}
         {groups.map(({ title, items }) => <section className="terminal-jump-group" key={title}>
           <h2>{title}</h2>
-          {items.map(([label, path, icon, detail]) => <button key={path} type="button" data-current={activePath === path || activePath.startsWith(`${path}/`)}
+          {items.map(([label, path, icon, detail]) => <button key={path} type="button" data-current={activePath === path}
+            aria-current={activePath === path ? 'page' : undefined}
             onClick={() => jump(path)}>{detail ? <AssetIcon symbol={label} size={22} /> : <BrandIcon name={icon} className="terminal-nav-icon" />}<span>{label}</span>
             {detail && <small className="terminal-jump-detail">{detail}</small>}
             <CornerDownLeft className="terminal-jump-arrow" size={14} aria-hidden="true" /></button>)}
         </section>)}
-        {open && catalog && query.trim() && <DirectoryLookup value={query} items={catalog}
+        {open && !news && !shortcutResult && catalog && query.trim() && <DirectoryLookup value={query} items={catalog}
           onAdded={item => jump(stockPath(item.id))}
           empty={!groups.length && <StatePanel layout="compact" announce="polite" title="没有匹配的页面或标的" />} />}
-        {!groups.length && !failed && !catalog && <StatePanel layout="compact" announce="polite" title="正在读取标的目录…" />}
-        {failed && terms.length > 0 && <p className="terminal-jump-warning" role="status">标的目录暂不可用，仍可搜索页面。重新打开可重试。</p>}
+        {!news && !groups.length && !failed && !catalog && <StatePanel layout="compact" announce="polite" title="正在读取标的目录…" />}
+        {!news && failed && terms.length > 0 && <p className="terminal-jump-warning" role="status">标的目录暂不可用，仍可搜索页面。重新打开可重试。</p>}
       </div>
       <div className="ui-dialog-actions terminal-jump-hint" aria-hidden="true"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
     </dialog>
@@ -447,9 +525,9 @@ function TerminalJump() {
 }
 
 function RouteLoading({ pathname }: { pathname: string }) {
-  const [label, route] = navigationItems.find(([, path]) => pathname === path || pathname.startsWith(`${path}/`)) ?? [];
+  const [label, route] = loadingRoutes.find(([, path]) => pathname === path || pathname.startsWith(`${path}/`)) ?? [];
   const variant: SkeletonVariant = route === '/' || route === '/wealth' || route === '/cashflow' || route === '/portfolio' ? 'overview' :
-    pathname !== route || route === stocksPath || route === cryptoPath || route === workspacePath ? 'detail' : 'table';
+    pathname !== route || route === workspacePath ? 'detail' : 'table';
   return <LoadingSkeleton variant={variant} label={`正在加载${route === marketListPath ? '预测市场' : label ?? '页面'}…`} />;
 }
 
@@ -498,7 +576,7 @@ function TerminalLayout({ children }: PropsWithChildren) {
     if (children) return;
     const heading = main.current?.querySelector('h1')?.textContent || '金融研究终端';
     document.title = [symbol, heading, 'richman'].filter(Boolean).join(' · ');
-  }, [children, pathname, symbol, revalidation]);
+  }, [children, pathname, location.search, symbol, revalidation]);
 
   function rememberLink(event: MouseEvent<HTMLElement>) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -531,8 +609,11 @@ function TerminalLayout({ children }: PropsWithChildren) {
     if (children) return;
     const from = previousLocation.current;
     previousLocation.current = location;
-    if ((pathname.startsWith('/history/') || pathname === '/settings' || pathname === '/portfolio' || pathname === '/wealth') &&
-        location.hash && (from?.pathname !== pathname || from.hash !== location.hash)) {
+    // The shell is usable while the first route loads. Preserve focus in search,
+    // the inbox or another control the user reached before the page was ready.
+    if (!from && document.activeElement && document.activeElement !== document.body) return;
+    if ((pathname.startsWith('/history/') || ['/settings', '/portfolio', '/wealth', '/alerts', '/agents'].includes(pathname)) &&
+        location.hash && (from?.pathname !== pathname || from.hash !== location.hash || from.search !== location.search)) {
       const target = document.getElementById(location.hash.slice(1));
       if (target) {
         target.scrollIntoView();
@@ -579,6 +660,7 @@ function TerminalLayout({ children }: PropsWithChildren) {
             <TerminalJump />
             <div className="terminal-utilities">
               <SessionClock />
+              <AlertActivity />
               <RadarInbox inbox={inbox} onChange={showInbox} />
               <ThemeToggle />
               <Link className="terminal-action terminal-settings" to="/settings" aria-label="打开系统设置" title="系统设置"><Settings size={18} aria-hidden="true" /></Link>
@@ -598,8 +680,8 @@ function TerminalLayout({ children }: PropsWithChildren) {
         <main className="workspace" id="main-content" ref={main} tabIndex={-1} onClickCapture={rememberLink}>
           <div className="terminal-route">
             <div className="terminal-route-content" inert={skeletonPath !== null}>
-              {['/', '/alerts', '/workspace'].includes(pathname) && <RadarBrief inbox={inbox} />}
-              {children ?? <Outlet />}
+              {children ?? <Outlet context={inbox} />}
+              {!children && ['/alerts', '/workspace'].includes(pathname) && <RadarBrief inbox={inbox} />}
             </div>
             {skeletonPath && <div className="terminal-route-loading"><RouteLoading pathname={skeletonPath} /></div>}
           </div>
@@ -609,6 +691,16 @@ function TerminalLayout({ children }: PropsWithChildren) {
       <ScrollRestoration />
     </SessionProvider>
   );
+}
+
+function StockRouteError({ detail = false }: { detail?: boolean }) {
+  const error = useRouteError();
+  const revalidator = useRevalidator();
+  const missing = detail && isRouteErrorResponse(error) && error.status === 404;
+  return <StatePanel kind={missing ? 'missing' : 'error'} layout={detail ? 'panel' : 'page'}
+    title={missing ? '找不到该标的' : detail ? '无法加载概览' : '无法加载标的列表'}
+    description={missing ? '请从列表中选择其他标的。' : '请确认本地后端已启动，再重试。'}
+    actions={!missing && <RetryButton onRetry={() => void revalidator.revalidate()} pending={revalidator.state !== 'idle'} />} />;
 }
 
 function MarketRouteError({ detail = false }: { detail?: boolean }) {
@@ -632,96 +724,96 @@ const router = createBrowserRouter([
     hydrateFallbackElement: <TerminalLayout><TerminalFallback /></TerminalLayout>,
     children: [
       { index: true, loader: loadResearchOverview, shouldRevalidate: revalidateFor('period'), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await reportPages()).OverviewPage }) },
+        lazy: page(async () => (await reportPages()).OverviewPage) },
       { path: '/watchlist', loader: loadWatchlist, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/WatchlistPage')).WatchlistPage }) },
-      { path: '/autopilot', loader: loadAutopilot, errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/AutopilotPage')).AutopilotPage }) },
+        lazy: page(async () => (await import('./research/WatchlistPage')).WatchlistPage) },
+      { path: '/autopilot', loader: loadAutopilot, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
+        lazy: page(async () => (await import('./research/AutopilotPage')).AutopilotPage) },
       { path: '/daily', loader: loadDaily, errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/DailyPage')).DailyPage }) },
+        lazy: page(async () => (await import('./research/DailyPage')).DailyPage) },
       { path: '/companies', loader: loadCompany, shouldRevalidate: revalidateFor('instrument', 'peer'),
         errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/company/CompanyPage')).CompanyPage }) },
+        lazy: page(async () => (await import('./research/company/CompanyPage')).CompanyPage) },
       { path: '/screener', loader: loadScreener, errorElement: <ResearchRouteError />,
         shouldRevalidate: revalidateFor('reportId'),
-        lazy: async () => ({ Component: (await import('./research/ScreenerPage')).ScreenerPage }) },
+        lazy: page(async () => (await import('./research/ScreenerPage')).ScreenerPage) },
       { path: '/screener/compare', loader: loadScreener, errorElement: <ResearchRouteError />,
         shouldRevalidate: revalidateFor('reportId'),
-        lazy: async () => ({ Component: (await import('./research/ComparisonPage')).ComparisonPage }) },
+        lazy: page(async () => (await import('./research/ComparisonPage')).ComparisonPage) },
       { path: '/earnings', loader: loadEarnings, errorElement: <ResearchRouteError />,
         shouldRevalidate: revalidateFor('instrument', 'start', 'end'),
-        lazy: async () => ({ Component: (await import('./research/EarningsPage')).EarningsPage }) },
-      { path: '/intelligence', loader: loadEvents, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).IntelligencePage }) },
+        lazy: page(async () => (await import('./research/EarningsPage')).EarningsPage) },
+      { path: '/intelligence/news', loader: loadNewsArchive, errorElement: <ResearchRouteError />,
+        lazy: page(async () => (await import('./research/NewsArchive')).NewsArchive) },
+      { path: '/intelligence', loader: loadEvents, errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).IntelligencePage) },
       { path: '/radar', loader: loadRadar, errorElement: <ResearchRouteError />, shouldRevalidate: revalidateFor('reportId'),
-        lazy: async () => ({ Component: (await reportPages()).RadarPage }) },
-      { path: '/thesis', loader: loadTheses, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).ThesisPage }) },
-      { path: '/macro', loader: loadMacro, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).MacroPage }) },
+        lazy: page(async () => (await reportPages()).RadarPage) },
+      { path: '/thesis', loader: loadTheses, errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).ThesisPage) },
+      { path: '/macro', loader: loadMacro, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).MacroPage) },
       { path: '/cashflow', loader: loadCashflow, shouldRevalidate: revalidateFor('month', 'currency'), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/cashflow/CashflowPage')).CashflowPage }) },
+        lazy: page(async () => (await import('./research/cashflow/CashflowPage')).CashflowPage) },
       { path: '/wealth', loader: loadWealth, shouldRevalidate: revalidateFor('currency'), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/wealth/WealthPage')).WealthPage }) },
+        lazy: page(async () => (await import('./research/wealth/WealthPage')).WealthPage) },
       { path: '/risk', loader: loadRisk, shouldRevalidate: revalidateFor('sessions', 'days'), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/RiskPage')).RiskPage }) },
-      { path: '/portfolio', loader: loadPortfolio, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).PortfolioPage }) },
-      { path: '/lab', loader: loadLab, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await personalPages()).LabPage }) },
+        lazy: page(async () => (await import('./research/RiskPage')).RiskPage) },
+      { path: '/portfolio', loader: loadPortfolio, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />, lazy: page(async () => (await personalPages()).PortfolioPage) },
+      { path: '/lab', loader: loadLab, errorElement: <ResearchRouteError />, lazy: page(async () => (await personalPages()).LabPage) },
       { path: '/lab/predictions/:predictionId', loader: loadPrediction, errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await personalPages()).PredictionPage }) },
+        lazy: page(async () => (await personalPages()).PredictionPage) },
       { path: '/workspace/radar', loader: loadSignals, shouldRevalidate: revalidateFor('eventId', 'view', 'filter', 'before'), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/signals/SignalPage')).SignalPage }) },
+        lazy: page(async () => (await import('./research/signals/SignalPage')).SignalPage) },
       { path: '/workspace/claude/board', loader: loadBoard, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/claude/BoardPage')).BoardPage }) },
+        lazy: page(async () => (await import('./research/claude/BoardPage')).BoardPage) },
       { path: '/workspace/claude/review', loader: loadReview, shouldRevalidate: revalidateFor('recordId'), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/claude/ReviewPage')).ReviewPage }) },
+        lazy: page(async () => (await import('./research/claude/ReviewPage')).ReviewPage) },
       { path: '/workspace/claude/:recordId?', loader: loadClaude, errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/claude/ClaudePage')).ClaudePage }) },
+        lazy: page(async () => (await import('./research/claude/ClaudePage')).ClaudePage) },
       { path: '/workspace/history', loader: loadAnswers, errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/AnswerHistory')).AnswerHistoryPage }) },
-      { path: `${workspacePath}/:answerId?`, loader: loadWorkspace, action: submitWorkspace,
-        errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).WorkspacePage }) },
+        lazy: page(async () => (await import('./research/AnswerHistory')).AnswerHistoryPage) },
+      { path: `${workspacePath}/:answerId?`, loader: loadWorkspace, action: submitWorkspace, shouldRevalidate: shouldRevalidateWorkspace,
+        errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).WorkspacePage) },
       { path: '/alerts', loader: loadAlerts, shouldRevalidate: revalidateFor('cursor'), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/AlertsPage')).AlertsPage }) },
-      { path: '/agents', loader: loadMonitors, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).AgentsPage }) },
-      { path: '/history', loader: loadHistory, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).HistoryPage }) },
-      { path: '/history/:reportId', loader: loadReport, shouldRevalidate: shouldRevalidateReport, errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await reportPages()).ReportPage }) },
+        lazy: page(async () => (await import('./research/AlertsPage')).AlertsPage) },
+      { path: '/agents', loader: loadMonitors, errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).AgentsPage) },
+      { path: '/history', loader: loadHistory, errorElement: <ResearchRouteError />, lazy: page(async () => (await reportPages()).HistoryPage) },
+      { path: '/history/:reportId', loader: loadReport, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
+        lazy: page(async () => (await reportPages()).ReportPage) },
       { path: '/history/evidence/:id', loader: loadEvidence,
-        errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await reportPages()).EvidencePage }) },
+        errorElement: <ResearchRouteError />, lazy: page(async () => (await reportPages()).EvidencePage) },
       { path: '/quality', loader: loadQuality, shouldRevalidate: revalidateFor('days'), errorElement: <ResearchRouteError />,
-        lazy: async () => ({ Component: (await import('./research/QualityPage')).QualityPage }) },
-      { path: '/sources', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SourcesPage }) },
-      { path: '/settings', loader: loadInstrumentSettings, errorElement: <ResearchRouteError />, lazy: async () => ({ Component: (await researchPages()).SettingsPage }) },
+        lazy: page(async () => (await import('./research/QualityPage')).QualityPage) },
+      { path: '/sources', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).SourcesPage) },
+      { path: '/settings', loader: loadInstrumentSettings, errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).SettingsPage) },
       ...[stocksPath, cryptoPath].map((path) => ({
         path,
         loader: loadInstruments,
-        shouldRevalidate: ({ currentParams, nextParams, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) =>
-          currentParams.instrumentId !== nextParams.instrumentId || defaultShouldRevalidate,
-        lazy: async () => {
-          const { StockLayout, StockRouteError } = await stockPages();
-          return { Component: StockLayout, ErrorBoundary: StockRouteError };
-        },
+        shouldRevalidate: (args: ShouldRevalidateFunctionArgs) =>
+          args.currentParams.instrumentId !== args.nextParams.instrumentId || revalidateFor()(args),
+        errorElement: <StockRouteError />,
+        lazy: page(async () => (await stockPages()).StockLayout),
         children: [
-          { index: true, lazy: async () => ({ Component: (await stockPages()).StockLanding }) },
+          { index: true, loader: loadMarketBoard, shouldRevalidate: revalidateFor(), errorElement: <StockRouteError />,
+            lazy: page(async () => (await import('./stocks/MarketBoardPage')).MarketBoardPage) },
           {
             path: ':instrumentId',
             loader: loadOverview,
-            lazy: async () => {
-              const { StockDetailPage, StockRouteError } = await stockPages();
-              return { Component: StockDetailPage, errorElement: <StockRouteError detail /> };
-            },
+            shouldRevalidate: revalidateFor(),
+            errorElement: <StockRouteError detail />,
+            lazy: page(async () => (await stockPages()).StockDetailPage),
           },
         ],
       })),
       {
         path: marketListPath,
         loader: loadMarketList,
-        element: <MarketListPage />,
+        lazy: page(async () => (await import('./prediction-markets/MarketList')).MarketListPage),
         errorElement: <MarketRouteError />,
         shouldRevalidate: revalidateFor('topic'),
       },
       {
         path: `${marketListPath}/:conditionId`,
         loader: loadMarketDetail,
-        element: <MarketDetailPage />,
+        lazy: page(async () => (await import('./prediction-markets/MarketDetail')).MarketDetailPage),
         errorElement: <MarketRouteError detail />,
       },
       {
@@ -735,11 +827,13 @@ const router = createBrowserRouter([
   },
 ]);
 
-const root = createRoot(document.getElementById('root')!);
-root.render(<StrictMode><RouterProvider router={router} /></StrictMode>);
-
-// A hot replacement of this entry point must release subscriptions owned by the previous tree.
-if (import.meta.hot) import.meta.hot.dispose(() => {
-  root.unmount();
-  router.dispose();
-});
+// Simultaneous module invalidations can evaluate the entry point more than once.
+// Keep one React root per document and give every replacement a fresh router tree.
+const hot = import.meta.hot?.data;
+const root = hot?.root ?? createRoot(document.getElementById('root')!);
+const revision = (hot?.revision ?? 0) + 1;
+if (hot) {
+  hot.router?.dispose();
+  Object.assign(hot, { root, revision, router });
+}
+root.render(<StrictMode><RouterProvider key={revision} router={router} /></StrictMode>);

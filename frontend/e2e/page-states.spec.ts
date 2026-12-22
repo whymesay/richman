@@ -65,3 +65,29 @@ test('keeps retry focus after a failed retry and restores the page after success
   await expect(page.getByRole('heading', { name: '暂无二元市场' })).toBeVisible();
   expect(attempts).toBe(3);
 });
+
+for (const [chunk, path, heading] of [
+  ['StocksPage', '/stocks/XNAS%3AAAPL', 'AAPL'],
+  ['WatchlistPage', '/watchlist?q=QQQ', '自选看板'],
+  ['MarketList', '/prediction-markets', 'Polymarket 预测市场'],
+]) {
+  test(`版本更新后 ${chunk} 的旧文件失效时可在原网址恢复，不自动重载`, async ({ page }) => {
+    let missing = true;
+    let documents = 0;
+    page.on('request', request => { if (request.resourceType() === 'document') documents += 1; });
+    await page.route(`**/assets/${chunk}-*.js`, route => {
+      return missing ? route.fulfill({ status: 404, body: '' }) : route.continue();
+    });
+    await page.goto(path);
+    const failure = page.getByRole('heading', { name: '页面文件未能加载' });
+    await expect(failure).toBeVisible();
+    await expect(page.getByRole('navigation', { name: '终端导航' })).toBeVisible();
+    expect(documents).toBe(1);
+    missing = false;
+    const before = page.url();
+    await page.getByRole('button', { name: '重新加载此页' }).click();
+    await expect(page.getByRole('heading', { name: heading, exact: true }).first()).toBeVisible();
+    await expect(page).toHaveURL(before);
+    expect(documents).toBe(2);
+  });
+}

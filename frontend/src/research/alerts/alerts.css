@@ -27,3 +27,21 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.alert-reference:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  align-items: center;
+  min-height: 25px;
+  color: var(--muted);
+  font-size: .8rem;
+  font-variant-numeric: tabular-nums;
+}
+.alert-reference strong { color: var(--text); }
+.research-form .alert-reference:not([hidden]) {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+.alert-reference button { min-height: 26px; }

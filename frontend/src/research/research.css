@@ -82,6 +82,8 @@
 .research-subsection > h3 { margin-block-end: 8px; font-size: .875rem; color: var(--secondary); }
 .research-list { padding: 0; margin: 0; list-style: none; }
 .research-list-item { padding-block: 12px; border-block-end: 1px solid var(--border); font-size: .875rem; line-height: 1.6; overflow-wrap: anywhere; }
+.research-list-item[id] { scroll-margin-block-start: 100px; }
+.research-list-item:target { outline: 2px solid var(--accent-border); outline-offset: 4px; border-radius: 6px; }
 .research-list-item:first-child { padding-block-start: 0; }
 .research-list-item:last-child { border-block-end: 0; padding-block-end: 0; }
 .research-row-title { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
@@ -165,6 +167,20 @@
 .cpi-evidence code { white-space: normal; word-break: break-all; }
 .research-form { display: grid; gap: 12px; min-width: 0; }
 .research-form button { justify-self: start; }
+.monitor-draft { scroll-margin-block-start: calc(var(--terminal-bar-height) + 12px); }
+.monitor-preview {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  font-size: .8125rem;
+  line-height: 1.6;
+  color: var(--secondary);
+}
+.monitor-preview > div { margin-block-start: 6px; font-weight: 600; color: var(--ink); }
+.monitor-preview ol { margin: 5px 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.monitor-preview li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; }
+.monitor-preview li time:last-child { color: var(--muted); }
 .research-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
 .research-fields:has(select[multiple]) { align-items: start; }
 .research-filters { gap: 14px; }
@@ -218,7 +234,7 @@
 .research-pagination {
   position: sticky;
   z-index: 5;
-  inset-block-end: max(10px, env(safe-area-inset-bottom, 0px));
+  inset-block-end: var(--terminal-action-bottom);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;

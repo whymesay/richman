@@ -64,7 +64,7 @@ test('switches between frozen OHLC candles and line, and rejects a mismatched ar
   await expect(trend.getByRole('button', { name: '还原图表' })).toBeVisible();
   await trend.getByRole('button', { name: '折线图' }).click();
   await expect(trend.locator('.trend-candles')).toHaveCount(0);
-  await expect(page).toHaveURL('/?period=weekly');
+  await expect(page).toHaveURL('/?period=weekly&chart=line&days=60');
 });
 
 test('converts locally, reverses the rate and clears a failed currency without reusing the last quote', async ({ page }) => {

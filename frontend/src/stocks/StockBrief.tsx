@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { useRevalidator } from 'react-router';
 import { LoadingSkeleton, RetryButton, StatePanel } from '../shared/states';
@@ -44,13 +44,14 @@ export function useStockBrief(overview: Overview, switching: boolean) {
   const revalidator = useRevalidator();
   const refreshing = revalidator.state === 'loading';
 
-  useEffect(() => {
-    if (switching) setState({ kind: 'idle' });
+  // Scope generation and evidence to one snapshot while keeping the instrument's chart mounted.
+  useLayoutEffect(() => {
+    setState(previous => previous.kind === 'idle' ? previous : { kind: 'idle' });
     return () => {
       activeRequest.current?.abort();
       activeRequest.current = null;
     };
-  }, [switching]);
+  }, [switching, overview.snapshotId]);
 
   async function generate() {
     if (switching || refreshing || state.kind === 'stale' || activeRequest.current) return;
@@ -60,7 +61,12 @@ export function useStockBrief(overview: Overview, switching: boolean) {
     try {
       const brief = await generateBrief(overview.instrument.id, overview.snapshotId, request.signal);
       if (request.signal.aborted) return;
-      setState(brief.snapshotId === overview.snapshotId ? { kind: 'ready', brief } : { kind: 'stale' });
+      if (brief.snapshotId !== overview.snapshotId) return setState({ kind: 'stale' });
+      const ids = new Set(overview.evidence.map(item => item.id));
+      if (!sections.every(([key]) => brief[key].every(item => item.evidenceIds.every(id => ids.has(id))))) {
+        return setState({ kind: 'error', message: '引用与当前快照不匹配，请重新生成解读。' });
+      }
+      setState({ kind: 'ready', brief });
     } catch (error) {
       if (request.signal.aborted) return;
       if (error instanceof Response && error.status === 409) {

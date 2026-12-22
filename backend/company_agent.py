@@ -177,6 +177,15 @@ def _prepare(engine, instrument, now):
     item = engine.instruments[instrument]
     errors = feeds.refresh(engine, item, now)
     news = [c for c in feeds.cached(engine.store, instrument) if feeds.relevant(c)]
+    if engine.news_archive.enabled:
+        with engine.store.connect() as db:
+            enriched = []
+            for item in news:
+                if not item.id.startswith("news-"):
+                    enriched.append(item)
+                elif item.url and (excerpt := engine.news_archive.excerpt(db, item.url, now)):
+                    enriched.append(item.model_copy(update={"detail": f"{excerpt.label} · {excerpt.text[:900]}"}))
+            news = enriched
     rows, _ = financials.filings(engine.store, engine.public_store, (False, instrument), now, [],
                                 financials.sec_identity(engine.sources, instrument))
     events = engine.store.search_events(100, ArchiveFilters(instrument=instrument), published_through=now).items
@@ -371,7 +380,7 @@ async def tick(engine):
 
 
 async def run(engine):
-    while True:
+    while enabled(engine):
         task = asyncio.create_task(tick(engine))
         try:
             progressed = await asyncio.shield(task)

@@ -514,7 +514,7 @@ class MassiveStocksTest(TestCase):
     def test_alpaca_credentials_without_massive_serve_live_bars(self) -> None:
         self.respond = lambda _url, fields: alpaca_page(fields["symbols"], self.alpaca_bars(fields, 2))
         with patch.dict(environ, {}, clear=True):
-            provider, _ = equity_and_news_from_env(config={}, alpaca_key_id="alpaca-key", alpaca_secret_key="alpaca-secret")
+            provider, _ = equity_and_news_from_env(alpaca_key_id="alpaca-key", alpaca_secret_key="alpaca-secret")
         with TestClient(create_app(provider, interpret=demo_brief)) as client:
             overview = client.get(f"/api/v1/instruments/{AAPL}/overview").json()
         self.assertEqual(overview["marketMeta"]["source"], "alpaca")

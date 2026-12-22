@@ -51,7 +51,7 @@ from .research_radar_activity import Activity, Pulse, activity, pulse, scan_vers
 from .research_radar_assessment import AssessmentSummary, assess
 from .research_radar_desktop import DesktopStatus, available as desktop_available, status as desktop_status
 from .research_radar_feeds import (Digest, FEEDS, Headline, RequestPlan, SourceStatus, clean_url,
-                                   read_document, ready, request_plan, sources)
+                                   read_document, request_plan, sources)
 from .research_radar_signals import Lead, electricity
 from .research_release_checks import ReleaseCheck, review as release_review
 from .research_transmission import ResearchPath, paths, route_for
@@ -231,7 +231,7 @@ class Dashboard(ScanVersion):
     issue: str | None
     policy: RadarPolicy
     usage: Consumption | None
-    aihotReady: bool
+    aihotEnabled: bool
     grid: LoadSignal | None
     outlook: list[Outlook]
     rateWatch: RateWatch | None = None
@@ -429,7 +429,7 @@ def _demo(now, review=False):
     return Dashboard(now=now, paths=paths(events, now), tracking=Tracking(items=planned, truncated=False, excluded=0) if review else None,
                      demo=True, localImpactAvailable=False, regional=split, enabled=False, running=False, lastScan=None, nextScan=None, issue=None,
                      policy=RadarPolicy(paused=True, dailyCalls=0, dailyRequests=0, revision="0"*32),
-                     usage=None, aihotReady=False, grid=grid, outlook=outlooks(samples, now), weather=weather,
+                     usage=None, aihotEnabled=False, grid=grid, outlook=outlooks(samples, now), weather=weather,
                      replay=None, funding=None, feeds=[], headlines=[], events=events, unread=0)
 
 
@@ -793,7 +793,7 @@ def dashboard(engine: Engine,
                 for item in doc.headlines[:5]:
                     if item.at <= now and clean_url(source, item.url) == item.url:
                         headlines.append(SourceItem(source=source, **item.model_dump()))
-        feeds = sources(db, now)
+        feeds = sources(db, now, aihot_enabled=engine.aihot_enabled)
         settings = policy(db)
         config = ClaudeConfig.from_settings(engine.integrations.values)
         usage = _usage(db, now, feeds, config)
@@ -808,7 +808,7 @@ def dashboard(engine: Engine,
                          missions=agent.missions(db, now, store=engine.public_store, feeds=feeds),
                          tracking=tracking(db, now) if review else None,
                          running=running, lastScan=last, nextScan=upcoming,
-                         issue=issue, policy=settings, usage=usage, aihotReady=ready(),
+                         issue=issue, policy=settings, usage=usage, aihotEnabled=engine.aihot_enabled,
                          desktopStatus=desktop_status(db, now),
                          gridQuality=quality(db, grid.grid, now) if grid else None,
                          grid=grid.grid if grid else None, replay=read_replay(db, now),

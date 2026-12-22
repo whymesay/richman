@@ -5,13 +5,13 @@ import {
 import { useLoaderData, useNavigation, useRevalidator, useSearchParams } from 'react-router';
 import { PageHeading } from '../../shared/page-heading';
 import { remember } from '../../shared/preferences';
-import { useAutoRefresh } from '../../shared/useAutoRefresh';
+import { RefreshNotice, usePageRefresh } from '../../shared/pageRefresh';
 import { useHiddenAmounts } from '../AmountPrivacy';
 import { Feedback, Panel, formatNumber, ratio } from '../ui';
 import { CurrencyOptions } from '../wealth/BalanceEditor';
 import type { Currency } from '../wealth/contract';
 import type { loadCashflow } from './api';
-import { currencyKey, localDay } from './api';
+import { currencyKey, localDay, readCashflow } from './api';
 import { labels, expenseLabels } from './contract';
 import type { CashflowEntry, Category } from './contract';
 import { CashflowEditor, icons } from './Editor';
@@ -109,8 +109,7 @@ function Entries({ rows, edit }: { rows: CashflowEntry[]; edit: (request: Editor
 }
 
 export function CashflowPage() {
-  const data = useLoaderData<typeof loadCashflow>();
-  const { month, currency, entries } = data;
+  const initial = useLoaderData<typeof loadCashflow>();
   const busy = useNavigation().state !== 'idle';
   const { revalidate } = useRevalidator();
   const [params, setParams] = useSearchParams();
@@ -118,7 +117,9 @@ export function CashflowPage() {
   const [transfer, setTransfer] = useState(false);
   const [message, setMessage] = useState('');
   const hidden = useHiddenAmounts();
-  useAutoRefresh(60_000, !editor && !transfer && !busy);
+  const refresh = usePageRefresh(initial, (_, signal) => readCashflow(params, signal), editor || transfer || busy ? 0 : 60_000);
+  const data = refresh.data;
+  const { month, currency, entries } = data;
   useEffect(() => {
     if (hidden) {
       setEditor(undefined);
@@ -179,6 +180,7 @@ export function CashflowPage() {
         onClick={() => open(draft)}><Plus size={16} aria-hidden="true" />记一笔</button>}
     </PageHeading>
     <div className="research-stack">
+      <RefreshNotice subject="收支记录" refresh={refresh} />
       {!hidden && <Feedback message={message} />}
       <div className="flow-grid" data-single={hidden}>
         <FlowSummary data={data} hidden={hidden} editBudget={() => open({ mode: 'budget' })} />

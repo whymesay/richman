@@ -220,7 +220,8 @@ def _instrument(context: ToolContext, args: InstrumentArguments) -> ToolOutput:
     overview = context.engine.overview(args.instrumentId)
     if overview is None:
         return ToolOutput(status="error", error="overview_unavailable")
-    return ToolOutput(data=_overview_payload(overview), evidence=_evidence_from_overview(overview))
+    evidence = context.engine.news_archive.enrich(_evidence_from_overview(overview), context.engine.now())
+    return ToolOutput(data=_overview_payload(overview), evidence=evidence)
 
 
 def _crypto_overview(context: ToolContext, args: InstrumentArguments) -> ToolOutput:
@@ -245,13 +246,14 @@ def _latest_report(context: ToolContext, _args: EmptyArguments) -> ToolOutput:
     report = context.engine.store.latest()
     if report is None:
         return ToolOutput(data=None, limitations=["暂无已归档研究报告。"])
-    data = report.model_dump(mode="json", exclude={"evidence", "events", "sources"})
+    data = report.model_dump(mode="json", exclude={"evidence", "events", "sources", "modelDiagnostic"})
     data["events"] = [event.model_dump(mode="json") for event in report.events[:12]]
     return ToolOutput(data=data, evidence=report.evidence[:60])
 
 
 def _history(context: ToolContext, args: LimitArguments) -> ToolOutput:
-    return ToolOutput(data=[item.model_dump(mode="json") for item in context.engine.store.history(args.limit)])
+    return ToolOutput(data=[item.model_dump(mode="json", exclude={"modelDiagnostic"})
+                            for item in context.engine.store.history(args.limit)])
 
 
 def _events(context: ToolContext, args: SearchEventsArguments) -> ToolOutput:

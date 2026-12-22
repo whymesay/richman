@@ -66,6 +66,15 @@ class News(BaseModel):
     providerSentiment: Literal["positive", "negative", "neutral"] | None = None
 
 
+class ArticleReference(BaseModel):
+    id: str
+    version: str
+
+
+class ArchivedNews(ArticleReference):
+    hasBody: bool
+
+
 class SourceMeta(BaseModel):
     source: str
     fetchedAt: UtcDatetime | None
@@ -81,6 +90,42 @@ class LatestQuote(BaseModel):
     price: PositiveFloat
     asOf: UtcDatetime
     dayChangePct: float | None = Field(description="Percent change from the previous close.")
+
+
+ExtendedSession = Literal["premarket", "afterhours"]
+ExtendedQuoteKind = Literal["minute", "trade", "snapshot"]
+
+
+class ExtendedQuote(LatestQuote):
+    session: ExtendedSession = Field(description="Active US equity extended session.")
+    kind: ExtendedQuoteKind = Field(
+        default="minute", description="Completed minute, individual streaming trade, or timestamped provider snapshot.",
+    )
+    previousClose: PositiveFloat | None = Field(
+        default=None, description="Same-source comparison price for the daily change, if known.",
+    )
+    regularClose: LatestQuote | None = Field(
+        default=None, description="Same-source regular closing print for this after-hours session, if confirmed.",
+    )
+
+
+class IntradayPoint(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    asOf: UtcDatetime = Field(description="End of a completed interval, in UTC.")
+    price: PositiveFloat
+    phase: Literal["premarket", "regular", "afterhours", "utc"]
+
+
+class IntradaySeries(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    instrumentId: str
+    source: str
+    sessionDate: date
+    intervalMinutes: Literal[1, 5]
+    previousClose: PositiveFloat | None = Field(description="Previous close from the same source, when available.")
+    points: list[IntradayPoint] = Field(min_length=1, max_length=1440)
 
 
 class BarEvidence(BaseModel):
@@ -117,6 +162,8 @@ class OverviewData(BaseModel):
 class Overview(OverviewData):
     snapshotId: SnapshotId
     evidence: list[Evidence] = Field(description="Resolve brief evidenceIds to bars, latest indicators, or news within this snapshot.")
+    archivedNews: dict[str, ArchivedNews] = Field(
+        default_factory=dict, description="Local reader links keyed by news ID, independent of snapshot and brief evidence.")
 
 
 class BriefRequest(BaseModel):

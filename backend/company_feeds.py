@@ -246,7 +246,8 @@ def refresh(engine, item: Instrument, now: datetime) -> list[str]:
     for name, load in loaders:
         try:
             debit("company:yahoo")
-            rows = load()
+            with engine.news_archive.collecting():
+                rows = load()
             if not rows and name != "news":
                 errors.append(name)
             _save(engine.store, instrument, now, rows, replace_quote=name == "profile" and bool(rows))

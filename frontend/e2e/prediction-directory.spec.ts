@@ -98,3 +98,54 @@ test('history rejects a different outcome, retries, handles sparse data and neve
   expect(requests).toEqual(['?outcome=0&interval=1w', '?outcome=1&interval=1w', '?outcome=1&interval=1w',
     '?outcome=1&interval=1d', '?outcome=1&interval=1m']);
 });
+
+test('历史价格按缓存时效更新，失败时保留已有记录和选中时间', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-02T21:00:00Z') });
+  let reads = 0;
+  const points = [
+    { observedAt: '2026-12-02T19:00:00Z', price: .45, resolutionSeconds: 1800 },
+    { observedAt: '2026-12-02T19:30:00Z', price: .51, resolutionSeconds: 1800 },
+    { observedAt: '2026-12-02T20:00:00Z', price: .54, resolutionSeconds: 1800 },
+  ];
+  await page.route(`**/api/v1${pathname}`, route => route.fulfill({ json: detail }));
+  await page.routeWebSocket(`**/api/v1/live${pathname}`, () => {});
+  await page.route(`**/api/v1${pathname}/history?*`, route => {
+    reads++;
+    if (reads === 3) return route.fulfill({ status: 503 });
+    return route.fulfill({ json: { conditionId: condition, assetId: '1', label: 'Yes', interval: '1w',
+      points: reads === 1 || reads === 4 ? points.slice(0, 2) : points } });
+  });
+  await page.goto(pathname);
+  const history = page.getByRole('region', { name: '历史价格' });
+  const slider = history.getByRole('slider');
+  await expect(history).toContainText('共 2 条记录');
+  await slider.press('Home');
+  await slider.press('Enter');
+  await expect(slider).toHaveAttribute('aria-valuetext', /19:00 UTC.*已固定/);
+  await page.clock.fastForward(121_000);
+  await expect(history).toContainText('共 3 条记录');
+  await expect(slider).toHaveAttribute('aria-valuetext', /19:00 UTC.*已固定/);
+  await page.clock.fastForward(121_000);
+  await expect(history).toContainText('历史价格刷新失败');
+  await expect(history).toContainText('共 3 条记录');
+  await history.getByRole('button', { name: '重新读取' }).click();
+  await expect.poll(() => reads).toBe(4);
+  await expect(history.getByRole('button', { name: '重新读取' })).toBeEnabled();
+  await expect(history).toContainText('共 3 条记录');
+  await history.getByRole('button', { name: '重新读取' }).click();
+  await expect(history).not.toContainText('历史价格刷新失败');
+  await expect(slider).toHaveAttribute('aria-valuetext', /19:00 UTC.*已固定/);
+});
+
+test('即将结束排序只优先未来时点，过预定时间后自动调整', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-02T20:00:00Z') });
+  await page.route('**/api/v1/prediction-markets', route => route.fulfill({ json: [
+    { ...market, marketEndUtc: '2026-12-02T20:00:10Z' }, alternate,
+  ] }));
+  await page.goto('/prediction-markets?sort=soon');
+  const list = page.getByRole('table', { name: '预测市场列表' });
+  await expect(list.getByRole('link').first()).toContainText(market.question);
+  await page.clock.fastForward(11_000);
+  await expect(list.getByRole('link').first()).toContainText(alternate.question);
+  await expect(list.getByText('已到预定时间')).toHaveCount(1);
+});

@@ -5,13 +5,19 @@ import type { Automation, Choice, Company, Draft, Entry, Study } from './contrac
 const root = '/companies';
 const base = (page: Company) => root + '/' + encodeURIComponent(page.instrument.id);
 export function loadCompany({ request }: LoaderFunctionArgs) {
+  return readCompany(new URL(request.url).searchParams, request.signal);
+}
+
+export async function readCompany(params: URLSearchParams, signal: AbortSignal) {
   const query = new URLSearchParams();
-  const params = new URL(request.url).searchParams;
   for (const name of ['instrument', 'peer']) {
     const value = params.get(name);
     if (value || (name === 'peer' && value === '')) query.set(name, value);
   }
-  return readResearch<Company>(root + '?' + query, { signal: request.signal, cache: 'no-store' });
+  const page = await readResearch<Company>(root + '?' + query, { signal, cache: 'no-store' });
+  const instrument = query.get('instrument');
+  if (instrument && page.instrument.id !== instrument) throw new Response(null, { status: 502 });
+  return page;
 }
 export const reminders = (signal: AbortSignal) => readResearch<Choice[]>(root + '/schedule', { signal, cache: 'no-store' });
 export const history = (page: Company, id: string, signal: AbortSignal) =>

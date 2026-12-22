@@ -613,3 +613,84 @@ test('同一预警能同时列出有利条件和原判断的反证，浏览和�
   await expect(page.getByRole('region', { name: '传导假设与证据' })).toContainText('机会假设');
   expect(writes).toEqual([]);
 });
+
+test('AIHOT 开启但未拿到首轮额度时解释原因并直达本地归档', async ({ request, page }) => {
+  const sample: Dashboard = await (await request.get(api)).json();
+  sample.demo = false;
+  sample.enabled = sample.aihotEnabled = true;
+  sample.policy = { ...sample.policy, paused: false, dailyRequests: 16 };
+  sample.feeds = ['cloud', 'nvda'].map(key => ({
+    group: 'aihot', name: key, key, state: 'empty', items: null, dueAt: null, checkedAt: null, fetchedAt: null,
+  }));
+  sample.headlines = [];
+  sample.usage = { remainingRequests: 0, requests: 16, estimatedUsd: 0, calls: 0 } as Dashboard['usage'];
+  await page.route('**/api/v1/research/radar?**', route => route.fulfill({ json: sample }));
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto('/settings?section=news');
+  await page.getByRole('link', { name: 'AIHOT 采集状态' }).click();
+  await expect(page).toHaveURL(/view=feeds#aihot-feeds/);
+  const group = page.getByRole('group', { name: 'AIHOT 采集进度' });
+  await expect(group).toContainText('已检查 0/2 个来源');
+  await expect(group).toContainText('今日剩余自动请求 0 次');
+  await expect(group).toContainText('UTC 零点后重新分配');
+  await expect(group.getByRole('link', { name: '查看采集预算' })).toHaveAttribute('href', /view=controls/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  sample.usage!.remainingRequests = 7;
+  sample.usage!.plan = { flexibleLeft: 7, nextRelease: '2026-12-21T11:20:00Z', released: 0, weeklyFor: null };
+  sample.feeds[0].checkedAt = sample.now;
+  sample.feeds[0].state = 'failed';
+  await page.reload();
+  await expect(group).toContainText('已检查 1/2 个来源');
+  await expect(group).toContainText('1 个来源检查失败');
+  await expect(group).toContainText('等待下一批额度');
+  await group.getByRole('link', { name: '查看 AIHOT 新闻档案' }).click();
+  await expect(page.locator('.news-applied')).toHaveText('aihot');
+  await page.getByRole('button', { name: /展开筛选/ }).click();
+  await expect(page.getByRole('textbox', { name: '来源' })).toHaveValue('aihot');
+});
+
+test('长预警只占一行，键盘阅读时保留，离开后自动消失且未读入口可用', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  const item = { id: 'f'.repeat(32), updatedAt: '2026-12-12T12:00:00Z', title: '负荷出现较大变化'.repeat(10), priority: true };
+  await page.route('**/api/v1/research/radar/inbox', route => route.fulfill({
+    json: { enabled: true, paused: false, unread: 1, latest: [item] },
+  }));
+  await page.goto('/');
+  const toast = page.locator('.radar-toast');
+  await expect(toast).toContainText(item.title);
+  expect((await toast.boundingBox())!.height).toBeLessThanOrEqual(48);
+  await toast.getByRole('link').focus();
+  await page.clock.fastForward(10_000);
+  await expect(toast).toBeVisible();
+  const bell = page.getByRole('link', { name: '主动预警，1 条未读' });
+  await bell.focus();
+  await page.clock.fastForward(9_000);
+  await expect(toast).toHaveCount(0);
+  await expect(bell).toHaveAttribute('href', /filter=unread/);
+});
+
+test('首页加载完成不会抢走正在阅读的预警焦点，按 Esc 后可继续查看未读', async ({ page }) => {
+  let finish!: () => void;
+  const loading = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/api/v1/research/overview*', async route => {
+    await loading;
+    await route.continue();
+  });
+  const item = { id: 'f'.repeat(32), updatedAt: '2026-12-12T12:00:00Z', title: '负荷变化', priority: true };
+  await page.route('**/api/v1/research/radar/inbox', route => route.fulfill({
+    json: { enabled: true, paused: false, unread: 1, latest: [item] },
+  }));
+  await page.goto('/');
+  const toast = page.locator('.radar-toast');
+  const link = toast.getByRole('link');
+  await link.focus();
+  finish();
+  await expect(page.locator('main h1')).toBeVisible();
+  await expect(link).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(toast.getByRole('button')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(toast).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '主动预警，1 条未读' })).toBeFocused();
+});

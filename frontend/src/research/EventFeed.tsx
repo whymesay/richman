@@ -6,7 +6,7 @@ import { FixtureBadge, safeSourceUrl } from '../shared/display';
 import { stockPath } from '../stocks/contract';
 import type { FinancialEvent } from './contract';
 import { eventDraftPath } from './researchActions';
-import { EventDetails, labelSymbol, natureLabel, sourceLabel } from './ui';
+import { ArchiveLink, EventDetails, labelSymbol, natureLabel, sourceLabel } from './ui';
 import './event-feed.css';
 
 function EventEntry({ item, compact }: { item: FinancialEvent; compact: boolean }) {
@@ -21,6 +21,7 @@ function EventEntry({ item, compact }: { item: FinancialEvent; compact: boolean 
         <span className={`research-tag nature-${item.nature}`}>{natureLabel[item.nature]}</span>
         {publisher && <span>{publisher}</span>}
         {item.evidence.length > 1 && <span>{item.evidence.length} 条来源</span>}
+        <ArchiveLink evidence={item.evidence} />
         {item.evidence.some(row => row.source === 'demo') && <FixtureBadge />}
         {item.analysisPending && <span className="research-tag">分析待更新</span>}
       </div>

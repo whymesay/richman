@@ -1,0 +1,53 @@
+.session-switch, .session-message, .session-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  margin-top: 8px;
+  font-size: .75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.session-switch [role='group'] { display: flex; align-items: center; gap: 4px; }
+.session-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  padding-inline: 8px;
+  min-height: 28px;
+}
+.session-switch button:is(:hover, [aria-pressed='true']) { background: var(--surface-soft); color: var(--ink); }
+.session-switch button[aria-pressed='true'] { font-weight: 600; box-shadow: inset 0 0 0 1px var(--control-border); }
+.session-message { padding: 8px 10px; background: var(--surface-soft); border-radius: var(--radius-control); }
+.session-retry { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; }
+.session-source { margin-top: 4px; }
+.session-source .text-link { display: inline-flex; align-items: center; gap: 3px; min-height: 28px; }
+.session-single {
+  display: grid;
+  flex: 1;
+  gap: 8px;
+  place-content: center;
+  min-height: 180px;
+  margin-top: 8px;
+  padding: 16px;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border-radius: var(--radius-control);
+  text-align: center;
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.session-single strong { color: var(--ink); font-size: 1.375rem; }
+.stock-session { display: flex; flex-direction: column; min-height: clamp(360px, 54vh, 720px); }
+.stock-session .trend-plot { min-height: 260px; }
+.stock-daily[data-expanded='true'] .stock-session { min-height: 64svh; }
+@container (width < 22rem) {
+  .session-switch { font-size: .6875rem; }
+  .session-switch button { padding-inline: 5px; }
+}
+@media (max-width: 720px), (pointer: coarse) {
+  .session-switch button, .session-retry, .session-source .text-link { min-height: 36px; }
+}
+.session-switch button[data-empty='true']:not([aria-pressed='true']) { text-decoration: underline dotted; text-underline-offset: 4px; }

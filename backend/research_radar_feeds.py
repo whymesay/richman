@@ -1,16 +1,11 @@
 """Fixed official endpoints only. No model calls and no article crawling in the feed reader."""
 from datetime import UTC, date, datetime, timedelta
-import json
-from pathlib import Path
-import re
-import shutil
-import subprocess
-from urllib.parse import urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
 import httpx
 from pydantic import BaseModel, Field, FiniteFloat
 
+from .aihot_feeds import FEEDS, Headline, clean_url as clean_url, parse_titles
 from .models import UtcDatetime
 from . import research_radar_weather as weather
 from .research_grid import GRID_URL, FRESH, LoadSignal, confirmed_normal, interval_signals, load_signal, parse_grid
@@ -25,10 +20,6 @@ from .research_radar_issuer import accept_quarter, embedded_quarter
 from .research_radar_store import active, data_left, policy, request_guard
 from .research_sources import _fetch
 
-ROOT = Path(__file__).resolve().parents[1]
-FORK = ROOT / ".aihot-upstream"
-READER = FORK / "scripts/richman-feed.ts"
-FEEDS = json.loads((ROOT / "backend/radar_feeds.json").read_text())
 URLS = {"chips": chips.SOX_URL, "grid": GRID_URL, "dom": DOM_URL, "funding": SOFR_URL, "weather": weather.URL, **{k: v["url"] for k, v in FEEDS.items()}}
 # Public cache refreshes re-use the terminal's existing clients and validation.
 PUBLIC = {
@@ -49,13 +40,6 @@ INTERVAL = {"chips": timedelta(days=1), "weather": timedelta(hours=12), "grid": 
             **{k: timedelta(hours=v[1]) for k, v in PUBLIC.items()}}
 
 
-class Headline(BaseModel):
-    title: str
-    url: str
-    at: UtcDatetime
-    updatedOnly: bool
-
-
 class Digest(BaseModel):
     grid: LoadSignal | None = None
     gridRecovered: bool = False
@@ -67,65 +51,6 @@ class Digest(BaseModel):
     tape: chips.Tape | None = None
     boardRates: dict[date, FiniteFloat] = Field(default_factory=dict, max_length=60)
     headlines: list[Headline] = []
-
-
-def ready():
-    return bool(shutil.which("node") and READER.is_file() and (FORK / "node_modules/fast-xml-parser").is_dir())
-
-
-def clean_url(source, value):
-    if not isinstance(value, str) or len(value) > 650 or re.search(r"[\s\\\x00-\x1f]", value):
-        return None
-    try:
-        url = urlsplit(value)
-        if url.scheme != "https" or url.netloc.lower() not in FEEDS[source]["hosts"]:
-            return None
-        query = "&".join(q for q in url.query.split("&") if not q.lower().startswith(("utm_", "fbclid=", "gclid=")))
-        return urlunsplit(("https", url.netloc.lower(), url.path, query, ""))
-    except ValueError:
-        return None
-
-
-def parse_titles(source, body, now):
-    if len(body) > 1_500_000 or re.search(rb"<!\s*(DOCTYPE|ENTITY)|\x00", body, re.I):
-        raise ValueError("unsafe_xml")
-    root = ET.fromstring(body)
-    if root.tag.split("}")[-1].lower() not in ("rss", "feed", "rdf"):
-        raise ValueError("invalid_feed")
-    has_entries = any(row.tag.split("}")[-1].lower() in ("entry", "item") for row in root.iter())
-    node = shutil.which("node")
-    if source not in FEEDS or not node or not ready():
-        raise ValueError("aihot_missing")
-    run = subprocess.run([node, "--max-old-space-size=128", str(READER), "richman-" + source],
-                         input=body, capture_output=True, timeout=10, env={"TZ": "UTC"}, cwd=FORK)
-    if run.returncode or len(run.stdout) > 500_000:
-        raise ValueError("aihot_failed")
-    rows = json.loads(run.stdout)
-    if not isinstance(rows, list) or len(rows) > 100:
-        raise ValueError("aihot_shape")
-    items = {}
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("title"), str):
-            continue
-        title = " ".join(re.sub(r"[\x00-\x1f\u202a-\u202e\u2066-\u2069]", " ", row["title"]).split())
-        url = clean_url(source, row.get("url"))
-        try:
-            published = row.get("published")
-            updated = row.get("updated")
-            update_only = not published
-            at = datetime.fromisoformat(published or updated)
-            # Outage feeds can revise an existing entry, with the original publication time unchanged.
-            if source in ("cloud", "azure") and updated and datetime.fromisoformat(updated) > at:
-                at, update_only = datetime.fromisoformat(updated), True
-        except (ValueError, TypeError):
-            continue
-        if not at.tzinfo or at > now or not url or not title or len(title) > 420:
-            continue
-        if url not in items or items[url].at < at:
-            items[url] = Headline(title=title, url=url, at=at.astimezone(UTC), updatedOnly=update_only)
-    if has_entries and not items:
-        raise ValueError("aihot_empty")
-    return sorted(items.values(), key=lambda item: item.at, reverse=True)[:25]
 
 
 def read_document(db, source, now):
@@ -255,7 +180,7 @@ def _refresh_document(store, key, now, token, previous, failures, clock, transpo
         state = "unchanged"
     except _QuotaReached:
         state = "limited"
-    except (OSError, OverflowError, subprocess.SubprocessError):
+    except (OSError, OverflowError):
         state = "failed"
     finally:
         with store.connect() as db:
@@ -301,9 +226,8 @@ class SourceStatus(BaseModel):
     items: int | None
 
 
-def sources(db, now, *, only=None) -> list[SourceStatus]:
+def sources(db, now, *, only=None, aihot_enabled=False) -> list[SourceStatus]:
     pauses = _pauses(db, now)
-    installed = ready()
     rows = {row[0]: row[1:] for row in db.execute("SELECT source,checked,fetched,due,state FROM radar_source")}
     out = []
     for key, name in NAMES.items():
@@ -335,8 +259,8 @@ def sources(db, now, *, only=None) -> list[SourceStatus]:
             count = len(feed.batch.facts) if feed.batch else None
         elif key in ("weather", "chips") and not checked:
             state = "conditional"
-        elif key in FEEDS and not installed:
-            state, due = "notInstalled", None
+        elif key in FEEDS and not aihot_enabled:
+            state, due = "disabled", None
         elif fetched:
             doc = read_document(db, key, now)
             if not doc and state in ("ok", "unchanged"):
@@ -366,7 +290,7 @@ def sources(db, now, *, only=None) -> list[SourceStatus]:
             due = next_window(key, datetime.fromisoformat(checked)).isoformat()
         needs_board = key == "funding" and not _board_cache(db, now)
         for part in (key, "iorb") if needs_board else (key,):
-            if pause := pauses.get(_provider(part)):
+            if state != "disabled" and (pause := pauses.get(_provider(part))):
                 due = max(due or "", pause.isoformat())
                 state = "limited"
         out.append(SourceStatus(key=key, name=name, group=group, state=state, checkedAt=checked,
@@ -408,11 +332,12 @@ def request_plan(db, now, remaining, feeds=()):
                        released=max(0, available - used), nextRelease=release)
 
 
-def next_source(db, now, token, *, preferred=None, config=None):
+def next_source(db, now, token, *, preferred=None, config=None, aihot_enabled=False):
     remaining = data_left(db, now)
     if not remaining or not active(db, now, token):
         return None
-    return candidate(db, now, remaining, sources(db, now), preferred=preferred, config=config)
+    feeds = sources(db, now, aihot_enabled=aihot_enabled)
+    return candidate(db, now, remaining, feeds, preferred=preferred, config=config)
 
 
 def candidate(db, now, remaining, all_sources, *, preferred=None, config=None):
@@ -426,7 +351,7 @@ def candidate(db, now, remaining, all_sources, *, preferred=None, config=None):
     if observed and observed.direction != "flat":
         abnormal = True
     for s in all_sources:
-        if s.state == "notInstalled" or (s.dueAt and s.dueAt > now):
+        if s.state == "disabled" or (s.dueAt and s.dueAt > now):
             continue
         cost = 1 if s.key == "funding" and _board_cache(db, now) else download_range(s.key)[1]
         if cost > plan.flexibleLeft:
@@ -449,7 +374,8 @@ def candidate(db, now, remaining, all_sources, *, preferred=None, config=None):
         if s.dueAt and s.key in ("funding", "treasury", "tips"):
             due -= timedelta(hours=10)
         options.append((priority, due, s.key, cost))
-    if plan.released and not preferred and all(item[0] == 2 for item in options):
+    if (plan.released and not preferred and all(item[0] == 2 for item in options)
+            and any(s.key == "eia" and s.state != "disabled" for s in all_sources)):
         from .research_uprates import request, SOURCE_KEY
         if extra := request(db, now, plan):
             options.append((2, extra[0].at, SOURCE_KEY, 1))
@@ -497,10 +423,10 @@ def refresh_requested(store, now, token, *, clock, requested, config=None):
     return _sync_public(store, requested, now, token, clock)
 
 
-def refresh_one(store, now, token, *, clock, transport=None, config=None):
+def refresh_one(store, now, token, *, clock, transport=None, config=None, aihot_enabled=False):
     with store.connect() as db:
         db.execute("BEGIN")
-        key = next_source(db, now, token, config=config)
+        key = next_source(db, now, token, config=config, aihot_enabled=aihot_enabled)
         if not key:
             return None
         row = db.execute("SELECT etag,modified,failures,document FROM radar_source WHERE source=?", (key,)).fetchone()

@@ -1,12 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { LockKeyhole } from 'lucide-react';
+import { LockKeyhole, X } from 'lucide-react';
 import { Link } from 'react-router';
+import { UtcTime } from '../shared/display';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 import { Notice } from '../shared/surfaces';
 import { SearchField } from '../shared/search-field';
-import { saveIntegrations, writeResearch } from './api';
-import type { IntegrationEdit, IntegrationField, Integrations, ModelDiagnostic, Settings } from './contract';
-import { Feedback, modelDiagnosticLabel, Panel, useResearchAction } from './ui';
+import { readModelHistory, saveIntegrations, writeResearch } from './api';
+import type { IntegrationEdit, IntegrationField, Integrations, ModelDiagnostic, ReportSummary, Settings } from './contract';
+import { reportPath } from './researchActions';
+import { Feedback, modelDiagnosticLabel, Panel, periodLabel, useResearchAction } from './ui';
 
 interface Field {
   key: string;
@@ -27,27 +30,33 @@ interface Group {
 const groups: Record<string, Group> = {
   features: {
     title: '功能开关',
-    description: '选择要启用的功能。标有「重启后端后生效」的选项会在下次启动时应用。',
+    description: '保存后应用到新请求和后台任务。关闭功能会停止后续调度，已开始的任务会完成。',
     fields: [
-      { key: 'researchAuto', label: '后台自动研究', type: 'switch', restart: true,
-        hint: '定时采集行情、新闻并生成研究报告。关闭后仍可手动运行。' },
+      { key: 'researchAuto', label: '后台自动研究', type: 'switch',
+        hint: '自动采集行情、新闻和财报，生成研究报告。首次开启可能立即采集并调用已配置的模型。关闭后仍可手动运行。' },
       { key: 'researchDerivatives', label: '加密衍生品', type: 'derivatives', wide: true,
         hint: '启用后读取 BTC 和 ETH 永续标记价格、资金费率与未平仓量。' },
-      { key: 'equityDirectory', label: '扩展美股目录', type: 'switch', restart: true,
+      { key: 'equityDirectory', label: '扩展美股目录', type: 'switch',
         hint: '仅在真实数据模式下搜索并添加目录外的美股。' },
-      { key: 'claudeEnabled', label: 'Claude 研究', type: 'switch', restart: true,
+      { key: 'claudeEnabled', label: 'Claude 研究', type: 'switch',
         hint: '允许 Claude 研究模型参与公开研判和公司研究。' },
-      { key: 'claudeProfile', label: 'Claude 连接方式', type: 'claude-profile', restart: true,
+      { key: 'claudeProfile', label: 'Claude 连接方式', type: 'claude-profile',
         hint: 'direct 使用已安装的 Claude，local_gateway 使用本机 Claude 网关。' },
-      { key: 'claudeModel', label: 'Claude 模型路由', placeholder: '例如 claude-sonnet-4-5', restart: true,
+      { key: 'claudeModel', label: 'Claude 模型路由', placeholder: '例如 claude-sonnet-4-5',
         hint: '留空使用本机 Claude 配置中的默认模型。' },
-      { key: 'claudeAcpCommand', label: 'Claude ACP 适配器', placeholder: 'claude-agent-acp', restart: true,
+      { key: 'claudeAcpCommand', label: 'Claude ACP 适配器', placeholder: 'claude-agent-acp',
         hint: '留空自动查找 claude-agent-acp。' },
-      { key: 'claudeAcpArgs', label: 'ACP 参数', placeholder: '按 shell 语法填写', restart: true, wide: true },
-      { key: 'companyAgent', label: '公司自动研究', type: 'switch', restart: true,
-        hint: '自动跟踪持仓、自选和固定公司的长期研究。' },
-      { key: 'radarEnabled', label: '主动预警', type: 'switch', restart: true,
-        hint: '定时采集公开信号并生成预警队列。' },
+      { key: 'claudeAcpArgs', label: 'ACP 参数', placeholder: '按 shell 语法填写', wide: true },
+      { key: 'companyAgent', label: '公司自动研究', type: 'switch',
+        hint: '自动跟踪持仓、自选和固定公司，可能消耗已配置模型的调用额度。' },
+      { key: 'quoteAlertsEnabled', label: '最新价提醒', type: 'switch', wide: true,
+        hint: '正式版仅对已启用的最新价规则查询报价。每轮结束 60 秒后再检查，美股限常规交易时段，加密资产全天。关闭网页后仍运行，可能占用行情源额度。仅记录站内提醒。' },
+      { key: 'radarEnabled', label: '主动预警', type: 'switch',
+        hint: '按主动预警页的计划和额度采集公开信号、生成预警。该页可单独暂停采集。' },
+      { key: 'newsArchiveEnabled', label: '新闻正文归档', type: 'switch', wide: true,
+        hint: '正式版自动采集公开原文并永久保存在本机。研究模型可引用正文摘录。关闭后停止采集和补采，已归档版本仍可检索。' },
+      { key: 'aihotEnabled', label: 'AIHOT 官方订阅', type: 'switch', wide: true,
+        hint: '需开启主动预警。使用预警的数据额度采集美联储、美国能源信息署、英伟达、Google Cloud 和 Azure 的官方订阅。关闭后保留历史记录。' },
     ],
   },
   models: {
@@ -57,19 +66,23 @@ const groups: Record<string, Group> = {
       { key: 'localModelUrl', label: '自部署服务地址', type: 'url', placeholder: 'http://127.0.0.1:11434/v1',
         hint: '默认信任回环地址和 host.docker.internal。其他主机须在部署环境中授权。' },
       { key: 'localModel', label: '自部署模型名', placeholder: '例如 qwen3:8b', hint: '模型需支持 JSON 输出。清空地址与模型名可停用解读。' },
-      { key: 'localModelTimeoutSeconds', label: '请求超时（秒）', type: 'seconds', hint: '填写大于 0 的秒数。' },
-      { key: 'localModelMaxTokens', label: '生成上限（Token）', type: 'tokens', hint: '填写大于 0 的整数。' },
+      { key: 'localModelTimeoutSeconds', label: '请求超时（秒）', type: 'seconds',
+        hint: '从发出请求到收到完整回复的总时限。填写大于 0 的秒数。超时的研究报告会采用本地规则。' },
+      { key: 'localModelMaxTokens', label: '生成上限（Token）', type: 'tokens',
+        hint: '对应 max_tokens，限制单次回复的输出量。上下文窗口由服务决定。本机只解析不超过 22,000 个字符的结构化回复。' },
       { key: 'openaiModel', label: 'OpenAI 模型名', hint: '仅用于单标的云端解读，需要 OpenAI 凭据。', wide: true },
     ],
   },
   news: {
     title: '新闻与披露',
-    description: 'AIHOT 提供标的新闻。SEC EDGAR 与公开 RSS 订阅为研究报告提供公告与资讯。',
+    description: 'AIHOT 从本机已采集的官方订阅中匹配标的新闻。SEC EDGAR 与公开 RSS 订阅为研究报告提供公告与资讯。',
     fields: [
-      { key: 'aihotUrl', label: 'AIHOT 实例地址', type: 'url', placeholder: 'http://127.0.0.1:3000',
-        hint: '与查询词一起填写。地址不能包含凭据、查询参数或片段。' },
+      { key: 'newsDailyLimit', label: '正文每日请求上限', type: 'tokens',
+        hint: '每天 1 至 5000 次，按 UTC 计数。重定向与重试均计入。' },
+      { key: 'newsIntervalSeconds', label: '正文采集间隔（秒）', type: 'tokens',
+        hint: '每轮处理一篇，间隔 3 至 3600 秒。订阅自带的正文直接归档。' },
       { key: 'aihotQueries', label: 'AIHOT 查询词', type: 'json', placeholder: '{"XNAS:MU":"Micron"}',
-        hint: '用 JSON 对象把已注册标的 ID 映射到 2 至 200 个字符的查询词。' },
+        hint: '可选。将标的 ID 映射到 2 至 200 个字符的查询词，匹配近七天的已发布标题。查询词仅在本机使用。' },
       { key: 'secUserAgent', label: 'SEC User-Agent', placeholder: 'Richman contact@example.com',
         hint: '填写应用名称与联系邮箱，使用英文字符。' },
       { key: 'secCiks', label: 'SEC 公司编号（CIK）', type: 'json', placeholder: '{"XNAS:MU":"723125"}',
@@ -159,13 +172,34 @@ function FieldEditor({ spec, field, draft, busy, invalid, onChange }: {
   </div>;
 }
 
+function ModelHistory() {
+  const refresh = usePageRefresh<ReportSummary[] | null>(null, (_, signal) => readModelHistory(signal), 60_000, 'models');
+  const reports = refresh.data ?? [];
+  const timeouts = reports.filter(item => item.modelDiagnostic?.status === 'timeout').length;
+  const used = reports.filter(item => item.method === 'local_model').length;
+  return <>
+    {refresh.failed && <RefreshNotice subject="报告生成记录" refresh={refresh} />}
+    {reports.length > 0 && <details className="integration-help model-history">
+      <summary>最近 {reports.length} 份报告 · {used} 份采用模型{timeouts > 0 && ` · ${timeouts} 次超时`}</summary>
+      {timeouts > 0 && <p className="research-note">请核对服务响应时间和请求超时。样例测试只发送一条模拟报价，正式报告包含更多材料。</p>}
+      <ol className="research-list">{reports.map(report => <li className="research-list-item" key={report.id}>
+        <Link className="text-link" to={reportPath(report.id)}>{periodLabel[report.period]} · <UtcTime value={report.createdAt} /></Link>
+        <div>{report.modelDiagnostic?.model && <>{report.modelDiagnostic.model} · </>}
+          {report.method === 'local_model' ? '采用模型研判' : '采用本地规则'}
+          {report.modelDiagnostic && report.modelDiagnostic.status !== 'ok' && ` · ${modelDiagnosticLabel(report.modelDiagnostic)}`}
+        </div>
+      </li>)}</ol>
+    </details>}
+  </>;
+}
+
 export function IntegrationEditor({ section, integrations, settings }: {
   section: string; integrations: Integrations; settings: Settings;
 }) {
   const group = groups[section];
   const [draft, setDraft] = useState<IntegrationEdit['changes']>({});
   const [invalid, setInvalid] = useState('');
-  const [test, setTest] = useState<ModelDiagnostic | null>(null);
+  const [test, setTest] = useState<{ diagnostic: ModelDiagnostic; seconds: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const task = useResearchAction();
   const { fields, revision } = integrations;
@@ -176,7 +210,9 @@ export function IntegrationEditor({ section, integrations, settings }: {
     if (saved.source === 'environment' || (saved.secret && value !== null && !trimmed)) continue;
     if (trimmed ? trimmed !== saved.value : saved.source === 'settings') changes[key] = trimmed;
   }
-  const dirty = Object.keys(changes).length > 0;
+  const changeCount = Object.keys(changes).length;
+  const dirty = changeCount > 0;
+  const switchedOn = (key: string) => (draft[key] === undefined ? fields[key]?.value : draft[key]) === '1';
 
   function edit(key: string, value: string | null | undefined) {
     task.clearFeedback();
@@ -216,7 +252,9 @@ export function IntegrationEditor({ section, integrations, settings }: {
     setTesting(true);
     void task.execute(async () => {
       try {
-        setTest(await writeResearch<ModelDiagnostic>('/settings/model-test'));
+        const start = performance.now();
+        const diagnostic = await writeResearch<ModelDiagnostic>('/settings/model-test');
+        setTest({ diagnostic, seconds: ((performance.now() - start) / 1000).toFixed(2) });
       } finally {
         setTesting(false);
       }
@@ -224,23 +262,45 @@ export function IntegrationEditor({ section, integrations, settings }: {
   }
 
   const badField = group.fields.find(field => field.key === invalid);
+  const result = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (task.busy) return;
+    if (badField && task.problem) {
+      const field = document.getElementById(`integration-${badField.key}`);
+      field?.focus({ preventScroll: true });
+      field?.scrollIntoView({ block: 'center' });
+    } else {
+      result.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [badField, task.busy, task.problem, task.message]);
   return <Panel title={group.title} action={
     section === 'models' ? <Link className="text-link" to="/settings?provider=local_model#api-credentials">管理模型凭据</Link> :
     section === 'research' ? <Link className="text-link" to="/settings?section=subscriptions">管理关注标的</Link> :
     section === 'notifications' ? <Link className="text-link" to="/settings?section=prediction">Polymarket 行情提醒</Link> :
       <Link className="text-link" to="/settings?section=sources">数据源优先级</Link>}>
     <p className="research-note">{group.description}</p>
+    {section === 'features' && <>
+      {settings.dataMode === 'demo' && <p className="research-note">本地样例只保存选择，不启动正式版的行情、预警和新闻采集。</p>}
+      {settings.dataMode === 'live' && <p className="research-note">
+        <Link className="text-link" to="/workspace/radar?view=feeds#aihot-feeds">预警采集与额度</Link> ·{' '}
+        <Link className="text-link" to="/intelligence/news">正文归档进度</Link> ·{' '}
+        <Link className="text-link" to="/alerts">管理价格提醒</Link>
+      </p>}
+    </>}
     {section === 'models' && <p className="research-note">
       {settings.localModel ? `当前研究模型 · ${settings.localModel}` : settings.modelConfigError
         ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</> : '当前使用本地规则。'}
     </p>}
+    {section === 'models' && <ModelHistory />}
     {section === 'models' && settings.credentials.includes('local_model') && <Notice tone="warning">
       已保存自部署模型密钥。模型请求会将此密钥发送到所填地址。切换服务前，请先
       <Link className="text-link" to="/settings?provider=local_model#api-credentials">核对或清除密钥</Link>。
     </Notice>}
-    {section === 'news' && (fields.aihotUrl.source !== 'default' || fields.aihotQueries.source !== 'default')
+    {section === 'news' && <p className="research-note">在<Link className="text-link" to="/settings?section=features">功能开关</Link>启用新闻正文归档，前往<Link className="text-link" to="/intelligence/news">新闻档案</Link>检索、查阅版本和补采。官方订阅使用单独的主动预警额度，可查看
+      <Link className="text-link" to="/workspace/radar?view=feeds#aihot-feeds">AIHOT 采集状态</Link>。</p>}
+    {section === 'news' && fields.aihotQueries.source !== 'default'
       && !settings.configured.includes('AIHOT') && <Notice tone="warning">
-        AIHOT 未启用。请核对实例地址、查询词和标的新闻的来源顺序。其他来源仍可使用。
+        正式版请在<Link className="text-link" to="/settings?section=features">功能开关</Link>开启主动预警和 AIHOT 官方订阅，并将 AIHOT 加入标的新闻的来源顺序。
       </Notice>}
     {settings.dataMode === 'demo' && (section === 'notifications' || section === 'prediction') &&
       <p className="research-note">当前为样例模式，请勿填写真实通知地址或密钥。</p>}
@@ -256,16 +316,26 @@ export function IntegrationEditor({ section, integrations, settings }: {
         {group.fields.map(spec => <FieldEditor key={spec.key} spec={spec} field={fields[spec.key]}
           draft={draft[spec.key]} invalid={invalid === spec.key} busy={task.busy} onChange={value => edit(spec.key, value)} />)}
       </div>
-      <div className="research-actions">
+      {section === 'features' && switchedOn('aihotEnabled') && !switchedOn('radarEnabled') &&
+        <Notice tone="warning" announce="polite">主动预警已关闭，AIHOT 官方订阅暂不采集。可保留当前选择，待开启主动预警后自动采集。</Notice>}
+      <div className="research-actions" data-sticky={Boolean(dirty || task.message || task.problem || (task.busy && !testing))}>
         <button type="submit" className="research-primary" aria-busy={task.busy && !testing}
           disabled={task.busy || !dirty}>{task.busy && !testing ? '正在保存…' : '保存配置'}</button>
         {Object.keys(draft).length > 0 && <button type="button" className="secondary-button" disabled={task.busy}
           onClick={() => { setDraft({}); setInvalid(''); task.clearFeedback(); }}>撤销修改</button>}
         {section === 'models' && settings.localModel && <button className="secondary-button" type="button" aria-busy={testing}
           disabled={task.busy || dirty} onClick={testModel}>{testing ? '正在测试…' : '测试连接与输出'}</button>}
+        {dirty && <span role="status" className="integration-dirty">{changeCount} 项修改未保存</span>}
+        {(task.message || task.problem) && <div className="integration-result" ref={result}>
+          <Feedback message={task.message} problem={badField ? `请检查「${badField.label}」。` : task.problem} />
+          <button type="button" className="icon-control" aria-label="关闭配置提示" onClick={task.clearFeedback}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>}
       </div>
-      {test && <Notice tone={test.status === 'ok' ? 'success' : 'warning'} announce="polite">{modelDiagnosticLabel(test)}</Notice>}
-      <Feedback message={task.message} problem={badField ? `请检查「${badField.label}」。${badField.hint ?? ''}` : task.problem} />
+      {test && <Notice tone={test.diagnostic.status === 'ok' ? 'success' : 'warning'} announce="polite">
+        {modelDiagnosticLabel(test.diagnostic)}样例测试往返耗时 {test.seconds} 秒。
+      </Notice>}
     </form>
   </Panel>;
 }

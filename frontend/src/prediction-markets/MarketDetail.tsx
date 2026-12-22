@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
 import { ArrowDown, ArrowUpRight, Bell, ChartPie, ChevronDown, ScrollText, Trophy } from 'lucide-react';
 import { Link, useLoaderData } from 'react-router';
-import { useAutoRefresh } from '../shared/useAutoRefresh';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 import { marketMonitorDraftPath } from '../research/researchActions';
 import { Notice } from '../shared/surfaces';
 import { useLiveFeed } from '../shared/useLiveFeed';
 import type { LiveStatus } from '../shared/useLiveFeed';
+import { mergeDetail, mergeMarketFeed, olderOutcome } from './quoteState';
 import { readMarketDetail } from './api';
 import type { loadMarketDetail } from './api';
 import { canTrackMarket, marketLivePath } from './contract';
 import type { LiveOutcomeQuote, MarketDetail, MarketLiveMessage, OutcomeQuote } from './contract';
+import { pastScheduledEnd, useMarketDeadlines } from './useMarketDeadlines';
 import { MarketBackLink } from './navigation';
 import { MarketHistoryPanel } from './MarketHistoryPanel';
 import {
@@ -36,6 +38,7 @@ function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
   const method = outcome.method ?? 'unavailable';
   const ratio = method === 'unavailable' ? null : outcome.impliedProbability ?? null;
   const probability = formatPercent(ratio);
+  const observed = method === 'last_trade' ? outcome.tradeAt : outcome.bookAt;
 
   return (
     <div className="outcome-card" data-outcome={outcome.label} data-quote={probability === null ? 'unavailable' : method}>
@@ -55,7 +58,9 @@ function OutcomeCard({ outcome }: { outcome: OutcomeQuote }) {
             <RatioTrack value={ratio} />
           </>
         )}
-        {outcome.asOf && <p className="outcome-time">采集 <MarketTime value={outcome.asOf} /></p>}
+        {(observed || outcome.asOf) && <p className="outcome-time">
+          {observed ? (method === 'last_trade' ? '成交' : '盘口') : '采集'} <MarketTime value={observed ?? outcome.asOf ?? null} seconds />
+        </p>}
       </div>
     </div>
   );
@@ -89,8 +94,9 @@ function ProbabilityPanel({ outcomes, liveStatus }: { outcomes: (OutcomeQuote | 
                   </>}
                   <div><dt>盘口价差</dt><dd>{formatPrice(spread)}</dd></div>
                   {live?.lastTradePrice != null && <div><dt>最近成交价</dt><dd>{formatPrice(live.lastTradePrice)}</dd></div>}
-                  {tradeAt && <div><dt>成交时间</dt><dd><MarketTime value={tradeAt} /></dd></div>}
-                  {!outcome.asOf && <div><dt>采集时间</dt><dd>—</dd></div>}
+                  {tradeAt && <div><dt>成交时间</dt><dd><MarketTime value={tradeAt} seconds /></dd></div>}
+                  {outcome.bookAt && <div><dt>盘口时间</dt><dd><MarketTime value={outcome.bookAt} seconds /></dd></div>}
+                  <div><dt>采集时间</dt><dd>{outcome.asOf ? <MarketTime value={outcome.asOf} seconds /> : '—'}</dd></div>
                 </dl>
               </div>
             );
@@ -101,7 +107,9 @@ function ProbabilityPanel({ outcomes, liveStatus }: { outcomes: (OutcomeQuote | 
   );
 }
 
-function SettlementPanel({ result }: { result: MarketDetail['settlementResult'] }) {
+function SettlementPanel({ result, retry, recovering }: {
+  result: MarketDetail['settlementResult']; retry?: () => void; recovering: boolean;
+}) {
   const { payouts, winningOutcome, resolvedAt } = result ?? {};
   return (
     <section className="research-panel market-quote-panel" aria-labelledby="settlement-title">
@@ -123,7 +131,12 @@ function SettlementPanel({ result }: { result: MarketDetail['settlementResult'] 
             </div>;
           })}
         </dl>
-      </> : <Notice tone="warning">官方兑付数据暂不可用。</Notice>}
+      </> : <Notice tone="warning">
+        <span>官方兑付数据暂不可用。</span>
+        {retry && <button className="text-link" type="button" disabled={recovering} onClick={retry}>
+          {recovering ? '正在核对兑付…' : '重新核对兑付'}
+        </button>}
+      </Notice>}
       {resolvedAt && <p className="market-panel-note settlement-time">结算时间 <MarketTime value={resolvedAt} /></p>}
     </section>
   );
@@ -166,51 +179,20 @@ export function MarketDetailPage() {
   return <MarketDetailView key={market.conditionId} snapshot={market} />;
 }
 
-function mergeClosedMarket(current: MarketDetail, detail: MarketDetail): MarketDetail {
-  if (current.resolutionStatus === 'settled' && detail.resolutionStatus !== 'settled') return current;
-  const prior = current.settlementResult;
-  if (!prior) return detail;
-  return { ...detail, settlementResult: {
-    payouts: detail.settlementResult?.payouts ?? prior.payouts,
-    winningOutcome: detail.settlementResult?.winningOutcome ?? prior.winningOutcome,
-    resolvedAt: detail.settlementResult?.resolvedAt ?? prior.resolvedAt,
-  } };
-}
-
-function older(next?: string | null, prior?: string | null) {
-  return !!prior && (!next || Date.parse(next) < Date.parse(prior));
-}
-
-// A new socket can start with an older book or trade, and may initially only quote one token.
-function mergeMarketFeed(previous: MarketLiveMessage | null, next: MarketLiveMessage): MarketLiveMessage {
-  if (previous?.type === 'resolved') return previous;
-  if (!previous || next.type === 'resolved') return next;
-  const outcomes = new Map(previous.outcomes.map(item => [item.assetId ?? item.label, item]));
-  for (const update of next.outcomes) {
-    const key = update.assetId ?? update.label;
-    const prior = outcomes.get(key);
-    if (!prior) {
-      outcomes.set(key, update);
-      continue;
-    }
-    const book = older(update.bookAt, prior.bookAt) ? prior : update;
-    const trade = older(update.tradeAt, prior.tradeAt) ? prior : update;
-    const useTrade = book.method === 'last_trade' && trade.lastTradePrice !== null;
-    outcomes.set(key, {
-      ...book, tradeAt: trade.tradeAt, lastTradePrice: trade.lastTradePrice,
-      ...(useTrade ? { price: trade.lastTradePrice, impliedProbability: trade.lastTradePrice } : {}),
-    });
-  }
-  return { type: 'quotes', outcomes: [...outcomes.values()] };
-}
-
-function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
-  const { conditionId } = snapshot;
-  const [updated, setUpdated] = useState<MarketDetail | null>(null);
+function MarketDetailView({ snapshot: initial }: { snapshot: MarketDetail }) {
+  const { conditionId } = initial;
   const [recovering, setRecovering] = useState(false);
-  const market = updated ? mergeClosedMarket(snapshot, updated) : snapshot;
+  // The bounded settlement recovery loop owns detail reads until it finishes.
+  const refresh = usePageRefresh(initial, async (current, signal) => {
+    const next = await readMarketDetail(conditionId, signal);
+    return mergeDetail(current, next);
+  }, current => current.source === 'polymarket' && !recovering && current.resolutionStatus !== 'settled' ? 60_000 : 0);
+  const { data: market, update } = refresh;
+  const pastEnd = pastScheduledEnd(market, useMarketDeadlines([market]));
   const canStream = market.source === 'polymarket' && market.tradingStatus === 'open' && market.resolutionStatus !== 'settled';
-  const { data, status } = useLiveFeed<MarketLiveMessage>(canStream ? marketLivePath(conditionId) : null, mergeMarketFeed);
+  const mergeFeed = useCallback((previous: MarketLiveMessage | null, next: MarketLiveMessage) =>
+    mergeMarketFeed(initial, previous, next), [initial]);
+  const { data, status } = useLiveFeed<MarketLiveMessage>(canStream ? marketLivePath(conditionId) : null, mergeFeed);
   const resolved = data?.type === 'resolved' ? data : null;
   const resolutionStatus = resolved ? 'settled' : market.resolutionStatus;
   const tradingStatus = resolved ? 'closed' : market.tradingStatus;
@@ -220,18 +202,15 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
   const needsRefresh = (canStream && (status === 'reconnecting' || status === 'unavailable')) ||
     (market.source === 'polymarket' && resolutionStatus === 'settled' && !settlement?.payouts);
 
-  // The bounded recovery loop owns detail reads until it finishes.
-  useAutoRefresh(60_000, market.source === 'polymarket' && !recovering && resolutionStatus !== 'settled');
-
   useEffect(() => {
     if (resolved) {
-      setUpdated((current) => mergeClosedMarket(current ?? snapshot, {
-        ...(current ?? snapshot), tradingStatus: 'closed', resolutionStatus: 'settled',
+      update(current => mergeDetail(current, {
+        ...current, tradingStatus: 'closed', resolutionStatus: 'settled',
         settlementResult: { payouts: null, winningOutcome: resolved.winningOutcome, resolvedAt: resolved.resolvedAt },
       }));
       setRecovering(true);
     }
-  }, [resolved, snapshot]);
+  }, [resolved, update]);
 
   useEffect(() => {
     if (needsRefresh) setRecovering(true);
@@ -244,11 +223,9 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
     let retry = 0;
     async function refresh() {
       try {
-        const detail = await readMarketDetail(conditionId, controller.signal);
+        const detail = await readMarketDetail(conditionId, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
         if (controller.signal.aborted) return;
-        if (detail.tradingStatus === 'closed' || detail.resolutionStatus === 'settled') {
-          setUpdated((current) => mergeClosedMarket(current ?? snapshot, detail));
-        }
+        update(current => mergeDetail(current, detail));
         if (detail.resolutionStatus === 'settled' && detail.settlementResult?.payouts) {
           setRecovering(false);
           return;
@@ -266,13 +243,12 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [conditionId, recovering, snapshot]);
+  }, [conditionId, recovering, update]);
 
   const outcomes = market.outcomes.map((outcome) => {
     const live = canStream && data?.type === 'quotes' && data.outcomes.find(({ assetId, label }) =>
       outcome.assetId === null ? label === outcome.label : assetId === outcome.assetId);
-    if (!live || older(live.bookAt, outcome.bookAt) ||
-      (live.method === 'last_trade' && older(live.tradeAt, outcome.tradeAt))) return outcome;
+    if (!live || olderOutcome(live, outcome)) return outcome;
     return { ...live, label: outcome.label };
   });
   const rulesHeading = useRef<HTMLHeadingElement>(null);
@@ -316,10 +292,15 @@ function MarketDetailView({ snapshot }: { snapshot: MarketDetail }) {
         </div>
       </header>
 
+      {pastEnd && resolutionStatus !== 'settled' && <Notice tone="warning" announce="polite">
+        已到预定结束时间，暂不接受新增跟踪。交易状态和结算结果仍以市场更新为准。
+      </Notice>}
+      {!recovering && resolutionStatus !== 'settled' && <RefreshNotice subject="市场详情" refresh={refresh} />}
       <div className="detail-grid">
         <div className="market-detail-figures">
           {resolutionStatus === 'settled'
-            ? <SettlementPanel result={settlement} />
+            ? <SettlementPanel result={settlement} recovering={recovering}
+              retry={market.source === 'polymarket' ? () => setRecovering(true) : undefined} />
             : <ProbabilityPanel outcomes={outcomes} liveStatus={canStream ? status : null} />}
           {tradingStatus === 'open' && resolutionStatus !== 'settled' && <MarketHistoryPanel market={market} />}
         </div>

@@ -1,22 +1,29 @@
-import { useId, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react';
+import { useId, useMemo } from 'react';
+import type { CSSProperties } from 'react';
 import { X } from 'lucide-react';
+import { formatPrice, priceDigits } from '../shared/price';
 import { TrendLine } from '../shared/TrendLine';
 import type { DailyBar } from '../stocks/contract';
+import { ReversalNote } from '../stocks/SessionInspection';
+import type { Reversal } from '../stocks/sessionWindow';
 import { formatNumber, signed } from './ui';
+import { usePlotCursor } from './usePlotCursor';
 import './market-trend.css';
 
 type PriceBar = Pick<DailyBar, 'sessionDate' | 'close'> & Partial<Omit<DailyBar, 'sessionDate' | 'close'>>;
 export type View = 'line' | 'candles';
 
-type Metric = { kind: 'price'; symbol: string; currency: string }
+type Metric = {
+  kind: 'price'; symbol: string; currency: string; reference?: number; referenceLabel?: string;
+  session?: { previousClose: number | null; comparison?: string; label: string; endLabel: string; gaps: number[]; reversals: Reversal[] };
+}
   | { kind: 'balance'; currency: string }
   | { kind: 'probability'; name: string }
   | { kind: 'macro'; name: string; unit: '%' | '个百分点' | '点'; precision: number };
 
-function scale(bars: PriceBar[], view: View, dated = false) {
-  const min = Math.min(...bars.map(bar => view === 'candles' ? bar.low ?? bar.close : bar.close));
-  const max = Math.max(...bars.map(bar => view === 'candles' ? bar.high ?? bar.close : bar.close));
+function scale(bars: PriceBar[], view: View, dated: boolean, reference?: number) {
+  const min = Math.min(reference ?? Infinity, ...bars.map(bar => view === 'candles' ? bar.low ?? bar.close : bar.close));
+  const max = Math.max(reference ?? -Infinity, ...bars.map(bar => view === 'candles' ? bar.high ?? bar.close : bar.close));
   const spread = max - min || Math.abs(max) * .02 || .01;
   const magnitude = 10 ** Math.floor(Math.log10(spread / 4));
   const step = ([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8].find(n => n * magnitude >= spread / 4) ?? 10) * magnitude;
@@ -43,13 +50,13 @@ function scale(bars: PriceBar[], view: View, dated = false) {
   return { x, y, ticks, nearest };
 }
 
-function dateTicks(bars: PriceBar[], { x, nearest }: ReturnType<typeof scale>, probability: boolean) {
+function dateTicks(bars: PriceBar[], { x, nearest }: ReturnType<typeof scale>, timeOfDay: boolean) {
   const last = bars.length - 1;
   const firstDate = bars[0].sessionDate;
   const lastDate = bars[last].sessionDate;
   const days = (Date.parse(lastDate) - Date.parse(firstDate)) / 86_400_000;
   function label(day: string, edge: boolean) {
-    if (probability && days < 2) {
+    if (timeOfDay && days < 2) {
       const prefix = edge && firstDate.slice(0, 10) !== lastDate.slice(0, 10) ? day.slice(8, 10) + '日 ' : '';
       return prefix + day.slice(11, 16);
     }
@@ -94,27 +101,43 @@ function volumeLabel(volume?: number | null) {
 }
 
 export function SeriesPlot({ metric, bars, view = 'line' }: { metric: Metric; bars: PriceBar[]; view?: View }) {
-  const [cursor, setCursor] = useState<number>();
-  const [pinned, setPinned] = useState(false);
-  const plot = useRef<HTMLDivElement>(null);
   const hint = useId();
   const last = bars.length - 1;
   const macro = metric.kind === 'macro';
   const dated = metric.kind !== 'price';
-  const axes = useMemo(() => scale(bars, view, dated), [bars, view, dated]);
+  // A quote is a reference level, never a synthetic candle or a new observation in a frozen series.
+  const reference = !dated ? metric.reference : undefined;
+  const session = !dated ? metric.session : undefined;
+  const timed = dated || !!session;
+  // Most ticks stay inside the existing domain. Keep the grid, history and volume nodes stable in that case.
+  const original = useMemo(() => scale(bars, view, timed), [bars, view, timed]);
+  const outside = reference != null && (original.y(reference) < 1 || original.y(reference) > 99) ? reference : undefined;
+  const axes = useMemo(() => outside == null ? original : scale(bars, view, timed, outside), [bars, view, timed, original, outside]);
   const { x, y, ticks } = axes;
-  const selected = Math.min(cursor ?? last, last);
+  const stamps = useMemo(() => bars.map(bar => bar.sessionDate), [bars]);
+  const { selected, inspecting, pinned, reset, locate, controls } = usePlotCursor(stamps, axes.nearest);
   const { sessionDate, close, open, high, low, volume } = bars[selected];
-  const change = dated ? close - bars[0].close : bars[0].close ? (close / bars[0].close - 1) * 100 : null;
+  const level = reference ?? close;
+  const caption = dated ? undefined : reference != null ? metric.referenceLabel ?? '最新价'
+    : inspecting ? '所选收盘' : session?.endLabel ?? '日线收盘';
+  const baseline = session?.previousClose ?? bars[0].close;
+  const change = dated ? close - baseline : baseline ? (close / baseline - 1) * 100 : null;
+  const compared = session?.previousClose ? session.comparison ?? '较前收' : '较期初';
   const probability = metric.kind === 'probability';
-  const dates = useMemo(() => dateTicks(bars, axes, probability), [bars, axes, probability]);
+  const dates = useMemo(() => dateTicks(bars, axes, probability || !!session), [bars, axes, probability, !!session]);
+  const gaps = session?.gaps;
   const curve = useMemo(() => view === 'candles' ? <Candles bars={bars} axes={axes} /> :
-    <TrendLine bars={bars} axes={axes} />, [bars, axes, view]);
-  const stamp = probability ? sessionDate.slice(0, 16).replace('T', ' ') + ' UTC' : sessionDate;
-  const decimals = Math.max(macro ? metric.precision : 2, Math.min(10, 1 - Math.floor(Math.log10(ticks[0] - ticks[1]))));
+    <TrendLine bars={bars} axes={axes} gaps={gaps} />, [bars, axes, view, gaps]);
+  const crossDay = session && bars[0].sessionDate.slice(0, 10) !== bars[last].sessionDate.slice(0, 10);
+  const stamp = session ? sessionDate.slice(crossDay ? 5 : 11, 16).replace('T', ' ') + ' UTC'
+    : probability ? sessionDate.slice(0, 16).replace('T', ' ') + ' UTC' : sessionDate;
+  const minDecimals = macro ? metric.precision : dated ? 2 : priceDigits(bars[last].close);
+  const decimals = Math.max(minDecimals, Math.min(12, -Math.floor(Math.log10(ticks[0] - ticks[1])) + 1));
   const price = useMemo(() => new Intl.NumberFormat('zh-CN', {
-    minimumFractionDigits: decimals, maximumFractionDigits: decimals,
-  }).format, [decimals]);
+    minimumFractionDigits: dated ? decimals : 2, maximumFractionDigits: decimals,
+  }).format, [dated, decimals]);
+  const levelText = reference != null ? formatPrice(level) : price(level);
+  const axisWidth = Math.max(levelText.length, ...ticks.map(tick => price(tick).length));
   const deltaUnit = metric.kind === 'balance' ? metric.currency : macro && metric.unit === '点' ? '点' : '个百分点';
   const changeLabel = dated && change !== null
     ? `${change > 0 ? '+' : change < 0 ? '−' : ''}${price(Math.abs(change))} ${deltaUnit}`
@@ -131,74 +154,49 @@ export function SeriesPlot({ metric, bars, view = 'line' }: { metric: Metric; ba
   const symbol = !dated && metric.currency === 'USD' ? '$' : '';
   const unit = probability ? '%' : macro ? metric.unit : metric.currency;
   const name = macro ? `查看 ${metric.name} 历史观测` : metric.kind === 'balance' ? '查看历史净资产'
-    : probability ? `查看 ${metric.name} 历史价格` : `查看 ${metric.symbol} 每日收盘价`;
-
-  function indexAt(event: PointerEvent<HTMLDivElement>) {
-    const { left, width } = event.currentTarget.getBoundingClientRect();
-    return axes.nearest((event.clientX - left) * 100 / width);
-  }
-
-  function clear() {
-    setPinned(false);
-    setCursor(undefined);
-  }
-
-  function step(event: KeyboardEvent<HTMLDivElement>) {
-    switch (event.key) {
-      case 'ArrowLeft': case 'ArrowDown': setCursor(Math.max(0, selected - 1)); break;
-      case 'ArrowRight': case 'ArrowUp': setCursor(Math.min(last, selected + 1)); break;
-      case 'Home': setCursor(0); break;
-      case 'End': setCursor(last); break;
-      case 'Enter': case ' ':
-        if (!event.repeat) { setPinned(!pinned); setCursor(selected); }
-        break;
-      case 'Escape': clear(); break;
-      default: return;
-    }
-    event.preventDefault();
-  }
+    : probability ? `查看 ${metric.name} 历史价格` : session ? `查看 ${metric.symbol} 分时价格` : `查看 ${metric.symbol} 每日收盘价`;
+  const latestLabel = dated ? '最新观测' : session ? '最新分时价' : '最新收盘价';
 
   return <>
-    <div className="trend-readout">
+    <div className={dated ? 'trend-readout' : 'trend-inspection'} data-pinned={pinned}>
+      {!dated && <span>{pinned ? '已固定 · ' : inspecting ? '查看 · ' : ''}{session?.label ?? '日线'}收盘</span>}
       <strong>{symbol}{price(close)}{!symbol && <small> {unit}</small>}</strong>
       <span className="research-delta" data-direction={direction}>
         {changeLabel}
       </span>
-      <span>较期初</span>
-      {pinned ? <button type="button" className="trend-unpin" aria-label={dated ? '取消固定，返回最新观测' : '取消固定，返回最新收盘价'}
-        onClick={() => { clear(); plot.current?.focus({ preventScroll: true }); }}>
-        <time dateTime={sessionDate}>{stamp}</time><X size={14} aria-hidden="true" />
+      <span>{dated || session ? compared : '较区间起点'}</span>
+      {pinned ? <button type="button" className="trend-unpin" aria-label={`取消固定，返回${latestLabel}`}
+        onClick={reset}>
+        <time dateTime={sessionDate}>{stamp}</time>{!dated && <span>取消固定</span>}<X size={14} aria-hidden="true" />
       </button> : <time dateTime={sessionDate}>{stamp}</time>}
     </div>
-    <div className="trend-plot" ref={plot} tabIndex={0} role="slider" aria-label={name}
+    <div className="trend-plot" {...controls} tabIndex={0} role="slider" aria-label={name}
       aria-valuemin={0} aria-valuemax={last} aria-valuenow={selected}
-      aria-valuetext={`${stamp}，${price(close)} ${unit}，较期初 ${changeLabel}${pinned ? '，已固定' : ''}`}
-      style={{ marginInlineEnd: `calc(${Math.max(...ticks.map(tick => price(tick).length))}ch + 19px)` }}
-      aria-describedby={hint}
-      onPointerMove={event => { if (!pinned || event.pointerType === 'touch') setCursor(indexAt(event)); }}
-      onPointerDown={event => {
-        if (event.button !== 0) return;
-        const next = indexAt(event);
-        if (pinned && cursor === next) return clear();
-        setCursor(next);
-        setPinned(true);
-      }}
-      onPointerLeave={event => { if (!pinned && event.pointerType === 'mouse') setCursor(undefined); }}
-      onPointerCancel={clear} onKeyDown={step} onBlur={() => { if (!pinned) clear(); }}>
+      aria-valuetext={`${stamp}，${price(close)} ${unit}，${compared} ${changeLabel}${pinned ? '，已固定' : ''}`}
+      style={{ marginInlineEnd: `calc(max(${axisWidth}ch, ${caption ? '2.65rem' : '0px'}) + 20px)` }}
+      aria-describedby={hint}>
       <div className="trend-prices" data-volume={Boolean(volumes)}>
         {ticks.filter(tick => !probability || (tick >= 0 && tick <= 100)).map((tick, index) => <div className="trend-rule" key={index} style={{ top: `${y(tick)}%` }} aria-hidden="true">
-          {Math.abs(y(tick) - y(close)) >= 100 / 8 && <span>{price(tick)}</span>}
+          {Math.abs(y(tick) - y(level)) >= (caption ? 20 : 12.5) && <span>{price(tick)}</span>}
         </div>)}
         {curve}
-        <div className="trend-level" aria-hidden="true" style={{ top: `${y(close)}%` }}><span>{price(close)}</span></div>
-        <div className="trend-guide" data-active={cursor !== undefined || pinned} aria-hidden="true" style={{ left: `${x(selected)}%` }}>
+        {session?.reversals.map(({ index }) => <i key={index} className="reversal-marker" aria-hidden="true"
+          style={{ left: `${x(index)}%`, top: `${y(bars[index].close)}%` }} />)}
+        <div className="trend-level" data-quote={reference != null} data-price={!dated} aria-hidden="true" style={{ top: `${y(level)}%` }}>
+          <span data-caption={caption}>{levelText}</span>
+        </div>
+        <div className="trend-guide" data-active={inspecting} aria-hidden="true" style={{ left: `${x(selected)}%` }}>
           <span style={{ top: `${y(close)}%` }} />
         </div>
       </div>
       {volumes}
       {dates}
     </div>
-    <span className="sr-only" id={hint}>方向键查看读数，回车固定或取消固定，Esc 返回最新{dated ? '观测' : '收盘价'}。</span>
+    <span className="sr-only" id={hint}>方向键查看读数，回车固定或取消固定，Esc 返回{latestLabel}。
+      {reference != null && `水平虚线标示${caption} ${levelText} ${unit}。`}
+      {!!gaps?.length && `分时线有 ${gaps.length} 处缺口，只能选择已收到的收盘点。`}
+    </span>
+    {session && <ReversalNote items={session.reversals} inspect={locate} />}
     {open != null && <dl className="trend-ohlc">
       <div><dt>开</dt><dd>{price(open)}</dd></div>
       <div><dt>高</dt><dd>{high == null ? '—' : price(high)}</dd></div>

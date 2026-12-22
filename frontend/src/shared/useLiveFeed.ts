@@ -10,11 +10,14 @@ export function useLiveFeed<T>(
   const [feed, setFeed] = useState<Feed<T> | null>(null);
 
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setFeed(null);
+      return;
+    }
     const feedPath = path;
     const url = new URL(feedPath, window.location.href);
     url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    let socket: WebSocket;
+    let socket: WebSocket | undefined;
     let timer = 0;
     let frame = 0;
     let pending = 0;
@@ -29,7 +32,9 @@ export function useLiveFeed<T>(
       frame = requestAnimationFrame(() => {
         frame = 0;
         lastRender = performance.now();
-        setFeed({ path: feedPath, data: latest, status: 'live' });
+        const data = latest;
+        setFeed(current => current?.path === feedPath && current.status === 'live' && current.data === data
+          ? current : { path: feedPath, data, status: 'live' });
       });
     }
 
@@ -40,12 +45,20 @@ export function useLiveFeed<T>(
     }
 
     function connect() {
-      socket = new WebSocket(url);
+      try {
+        socket = new WebSocket(url);
+      } catch {
+        // A restricted browser can reject construction before an onclose event.
+        // Keep the last observation and let the page's HTTP recovery take over.
+        setFeed({ path: feedPath, data: latest, status: 'unavailable' });
+        return;
+      }
       socket.onmessage = ({ data }) => {
         if (stopped || typeof data !== 'string') return;
         try {
           const next = JSON.parse(data) as T;
           latest = merge ? merge(latest, next) : next;
+          if (latest == null) return;
         } catch {
           return;
         }
@@ -77,7 +90,7 @@ export function useLiveFeed<T>(
       stopped = true;
       clearTimeout(timer);
       cancelPaint();
-      socket.close();
+      socket?.close();
     };
   }, [path, merge, minInterval]);
 

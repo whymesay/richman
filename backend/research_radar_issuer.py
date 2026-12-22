@@ -4,6 +4,7 @@ from email.utils import parsedate_to_datetime
 import xml.etree.ElementTree as ET
 
 from .market import NEW_YORK
+from .news_content import inline_markup
 from .research_nvidia import latest_nvidia_quarter
 from .research_public import (PublicSnapshot, _retain_issuer, checked_history, nvidia_report,
                               quarter_anchor, snapshot_feed)
@@ -42,9 +43,7 @@ def embedded_quarter(body, headlines, now):
         if not updated.tzinfo or not stamp <= updated <= now:
             return None
     published = stamp.astimezone(NEW_YORK).date()
-    text = item.findtext("content").strip()
-    if text.startswith("<![CDATA[") and text.endswith("]]>"):
-        text = text[9:-3]
+    text = inline_markup(item.findtext("content"))
     if len(text.encode()) > 1_000_000 or quarter.title in text:
         return None
     # RSS carries the canonical title and date separately from the HTML tables.

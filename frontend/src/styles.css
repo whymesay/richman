@@ -161,6 +161,7 @@ h1, h2, h3, h4, strong, b { font-weight: 600; }
   font-size: .875rem;
   overflow-wrap: anywhere;
 }
+.market-refresh-error { grid-column: 1 / -1; order: 1; flex-basis: 100%; font-size: .78rem; color: var(--warn); }
 .page-heading-actions, .heading-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
 .fixture-badge, .status-badge {

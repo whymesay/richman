@@ -1,6 +1,13 @@
+import type { ArticleReference } from '../shared/newsArchive';
+import type { ScreenerRow } from '../research/contract';
+
 export const stocksPath = '/stocks';
 export const cryptoPath = '/crypto';
 export const instrumentsApiPath = '/api/v1/instruments';
+
+export function directoryState({ pathname, search }: { pathname: string; search: string }) {
+  if (pathname === stocksPath || pathname === cryptoPath) return { directory: pathname, filters: search, fromDirectory: true };
+}
 
 export interface Instrument {
   id: string;
@@ -18,6 +25,14 @@ export interface DirectoryResults {
   source: 'nasdaq_trader' | 'none';
   asOf: string | null;
   matches: Instrument[];
+}
+
+export interface MarketBoard {
+  assetClass: 'equity' | 'crypto';
+  dataMode: 'demo' | 'live';
+  watched: string[];
+  freshnessCheckedAt: string;
+  rows: ScreenerRow[];
 }
 
 export interface DailyBar {
@@ -59,11 +74,35 @@ export interface SourceMeta {
   venue?: string | null;
 }
 
-export interface LatestQuote {
+export type ExtendedSession = 'premarket' | 'afterhours';
+
+export interface RegularQuote {
   source: string;
   price: number;
   asOf: string;
   dayChangePct: number | null;
+}
+
+export interface LatestQuote extends RegularQuote {
+  session?: ExtendedSession;
+  kind?: 'minute' | 'trade' | 'snapshot';
+  previousClose?: number | null;
+  regularClose?: RegularQuote | null;
+}
+
+export interface IntradayPoint {
+  asOf: string;
+  price: number;
+  phase: 'premarket' | 'regular' | 'afterhours' | 'utc';
+}
+
+export interface IntradaySeries {
+  instrumentId: string;
+  source: string;
+  sessionDate: string;
+  intervalMinutes: 1 | 5;
+  previousClose: number | null;
+  points: IntradayPoint[];
 }
 
 export type Evidence =
@@ -76,6 +115,7 @@ export interface Overview {
   bars: DailyBar[];
   indicators: DailyIndicators[];
   news: StockNews[];
+  archivedNews: Record<string, ArticleReference & { hasBody: boolean }>;
   marketMeta: SourceMeta;
   newsMeta: SourceMeta;
   snapshotId: string;
@@ -95,6 +135,15 @@ export interface Brief {
   snapshotId: string;
 }
 
-export function stockPath(instrumentId: string) {
-  return `${instrumentId.startsWith('CRYPTO:') ? cryptoPath : stocksPath}/${encodeURIComponent(instrumentId)}`;
+export type StockChart = 'intraday' | Exclude<IntradayPoint['phase'], 'utc'>;
+
+export function chartParam(query: URLSearchParams): StockChart | undefined {
+  const value = query.get('chart');
+  return value === 'intraday' || value === 'premarket' || value === 'regular' || value === 'afterhours' ? value : undefined;
+}
+
+export function stockPath(instrumentId: string, chart?: StockChart) {
+  const crypto = instrumentId.startsWith('CRYPTO:');
+  const path = `${crypto ? cryptoPath : stocksPath}/${encodeURIComponent(instrumentId)}`;
+  return chart ? path + '?chart=' + (crypto ? 'intraday' : chart) : path;
 }

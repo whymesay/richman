@@ -33,8 +33,8 @@ CREATE TABLE IF NOT EXISTS research_alert_hit (
 );
 """
 
-AlertKind = Literal["price", "volume", "earnings", "macro", "probability"]
-AlertStatus = Literal["pending", "waiting", "matched", "unavailable", "stale"]
+AlertKind = Literal["quote", "price", "volume", "earnings", "macro", "probability"]
+AlertStatus = Literal["closed", "pending", "waiting", "matched", "unavailable", "stale"]
 
 
 class AlertDraft(Input):
@@ -63,6 +63,7 @@ class AlertRule(AlertDraft):
     lastStatus: AlertStatus = "pending"
     lastSource: str | None = None
     lastObservation: str | None = None
+    lastQuoteAt: UtcDatetime | None = None
 
 
 class AlertHit(BaseModel):
@@ -85,10 +86,11 @@ class AlertCenter(BaseModel):
     history: list[AlertHit]
     nextCursor: str | None
     automatic: bool
+    quoteAlertsEnabled: bool
     macroSeries: dict[str, str]
 
 
-def alerts(store: "ResearchStore", automatic: bool, cursor: int | None) -> AlertCenter:
+def alerts(store: "ResearchStore", automatic: bool, cursor: int | None, *, quote_enabled: bool) -> AlertCenter:
     with store.connect() as db:
         db.execute("BEGIN")
         rules = [AlertRule.model_validate_json(data) for data, in db.execute("SELECT data FROM research_alert ORDER BY rowid DESC")]
@@ -96,7 +98,8 @@ def alerts(store: "ResearchStore", automatic: bool, cursor: int | None) -> Alert
             SELECT sequence, data FROM research_alert_hit WHERE sequence < ? ORDER BY sequence DESC LIMIT 31
         """, (cursor or 2**63 - 1,)).fetchall()
     return AlertCenter(rules=rules, history=[AlertHit.model_validate_json(data) for _, data in rows[:30]],
-                       nextCursor=str(rows[29][0]) if len(rows) > 30 else None, automatic=automatic, macroSeries=MACRO_NAMES)
+                       nextCursor=str(rows[29][0]) if len(rows) > 30 else None, automatic=automatic,
+                       quoteAlertsEnabled=quote_enabled, macroSeries=MACRO_NAMES)
 
 
 def active_alerts(store: "ResearchStore") -> list[AlertRule]:
@@ -111,13 +114,19 @@ def save_alert(store: "ResearchStore", draft: AlertDraft, label: str, now: datet
     return rule
 
 
-def switch_alert(store: "ResearchStore", rule_id: str, enabled: bool) -> AlertRule | None:
+class QuoteAlertsDisabled(Exception):
+    pass
+
+
+def switch_alert(store: "ResearchStore", rule_id: str, enabled: bool, *, allow_quotes: bool) -> AlertRule | None:
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT data FROM research_alert WHERE id = ?", (rule_id,)).fetchone()
         if row is None:
             return None
         rule = AlertRule.model_validate_json(row[0])
+        if enabled and rule.kind == "quote" and not allow_quotes:
+            raise QuoteAlertsDisabled
         rule.enabled = enabled
         db.execute("UPDATE research_alert SET enabled = ?, data = ? WHERE id = ?", (enabled, rule.model_dump_json(), rule_id))
         return rule
@@ -128,14 +137,17 @@ def remove_alert(store: "ResearchStore", rule_id: str) -> bool:
         return db.execute("DELETE FROM research_alert WHERE id = ?", (rule_id,)).rowcount == 1
 
 
-def _record(
+def record_alert(
     db: Connection, rule: AlertRule, now: datetime, status: AlertStatus, *, source: str | None = None,
     observation: str | None = None, mark: MarketMark | None = None, report_id: str | None = None,
-    earnings_date: date | None = None,
-) -> None:
+    earnings_date: date | None = None, quote_at: datetime | None = None,
+) -> bool:
     # Missing or stale data cannot re-arm a threshold that has already fired.
     if rule.createdAt > now or (rule.lastCheckedAt is not None and rule.lastCheckedAt > now):
-        return
+        return False
+    triggered = False
+    if quote_at is not None:
+        rule.lastQuoteAt = quote_at
     rule.lastCheckedAt = now
     rule.lastStatus = status
     rule.lastSource = source
@@ -145,21 +157,24 @@ def _record(
                        triggeredAt=now, source=source, observation=observation, reportId=report_id,
                        evidenceId=mark.evidenceId if mark else None, instrumentId=rule.instrumentId, earningsDate=earnings_date)
         # Thresholds fire on entry. An upcoming release fires once per confirmed local date across providers.
+        observed = quote_at or earnings_date
         inserted = db.execute("""
             INSERT OR IGNORE INTO research_alert_hit(rule_id, observation_id, data)
             SELECT id, ?, ? FROM research_alert WHERE id = ? AND (matched = 0 OR kind = 'earnings')
-        """, (earnings_date.isoformat() if earnings_date else report_id, hit.model_dump_json(), rule.id))
+        """, (observed.isoformat() if observed else report_id, hit.model_dump_json(), rule.id))
         if inserted.rowcount:
+            triggered = True
             rule.lastTriggeredAt = now
     matched = status == "matched" if status in ("waiting", "matched") else None
     db.execute("UPDATE research_alert SET data = ?, matched = coalesce(?, matched) WHERE id = ?",
                (rule.model_dump_json(), matched, rule.id))
+    return triggered
 
 
 def evaluate_alerts(
     db: Connection, report: ResearchReport, snapshots: dict[str, Overview], *, checked_at: datetime | None = None,
 ) -> None:
-    rows = db.execute("SELECT data FROM research_alert WHERE enabled = 1 AND kind != 'earnings'").fetchall()
+    rows = db.execute("SELECT data FROM research_alert WHERE enabled = 1 AND kind NOT IN ('earnings', 'quote')").fetchall()
     if not rows:
         return
     marks = {item.id: item for item in report.marks}
@@ -170,13 +185,13 @@ def evaluate_alerts(
         key = rule.instrumentId or rule.seriesId or f"{rule.conditionId}:{rule.outcome}"
         mark = marks.get(key)
         if mark is None or mark.status != "fresh":
-            _record(db, rule, now, "stale" if mark and mark.status == "stale" else "unavailable",
+            record_alert(db, rule, now, "stale" if mark and mark.status == "stale" else "unavailable",
                     source=mark.source if mark else None)
             continue
         item = evidence.get(mark.evidenceId)
         if (item is None or (item.observedAt and item.observedAt > now) or (mark.date and mark.date > now.date())
                 or (mark.asOf and mark.asOf > now)):
-            _record(db, rule, now, "unavailable", source=mark.source)
+            record_alert(db, rule, now, "unavailable", source=mark.source)
             continue
         value = mark.value
         unit = mark.unit
@@ -184,23 +199,23 @@ def evaluate_alerts(
             market = item.polymarket
             if (mark.quality != "midpoint" or mark.asOf is None or not market or market.conditionId != rule.conditionId
                     or (market.marketEndUtc and market.marketEndUtc <= now)):
-                _record(db, rule, now, "unavailable", source=mark.source)
+                record_alert(db, rule, now, "unavailable", source=mark.source)
                 continue
             if now - mark.asOf > QUOTE_MAX_AGE:
-                _record(db, rule, now, "stale", source=mark.source)
+                record_alert(db, rule, now, "stale", source=mark.source)
                 continue
             value /= 100
         elif rule.kind == "volume":
             snapshot = snapshots.get(key)
             last = snapshot.indicators[-1] if snapshot and snapshot.indicators else None
             if not last or last.sessionDate != mark.date or last.relativeVolume20 is None:
-                _record(db, rule, now, "unavailable", source=mark.source)
+                record_alert(db, rule, now, "unavailable", source=mark.source)
                 continue
             value, unit = last.relativeVolume20, "倍"
         met = value >= rule.threshold if rule.comparison == "gte" else value <= rule.threshold
         stamp = mark.date.isoformat() if mark.date else f"{mark.asOf:%Y-%m-%d %H:%M UTC}" if mark.asOf else ""
         amount = mark.value if rule.kind == "probability" else value
-        _record(db, rule, now, "matched" if met else "waiting", source=mark.source,
+        record_alert(db, rule, now, "matched" if met else "waiting", source=mark.source,
                 observation=f"{stamp} · {amount:,.10g} {unit}", mark=mark, report_id=report.id)
 
 
@@ -216,18 +231,18 @@ def evaluate_earnings_alerts(store: "ResearchStore", calendar: EarningsCalendar,
                      and row.date >= today and row.actualAvailableAt is None and row.actualRevenue is None
                      and (row.vendorUpdatedAt is None or row.vendorUpdatedAt <= now)]
             if not dates:
-                _record(db, rule, now, "unavailable")
+                record_alert(db, rule, now, "unavailable")
                 continue
             current = [row for row in dates if row.source == "demo" or (
                 (check := checks.get(row.source)) and check.status == "ok" and check.checkedAt
                 and now - timedelta(days=1) <= check.checkedAt <= now
             )]
             if not current:
-                _record(db, rule, now, "stale", source=dates[0].source)
+                record_alert(db, rule, now, "stale", source=dates[0].source)
                 continue
             row = min(current, key=lambda item: item.date)
             days = (row.date - today).days
-            _record(db, rule, now, "matched" if days <= rule.daysBefore else "waiting", source=row.source,
+            record_alert(db, rule, now, "matched" if days <= rule.daysBefore else "waiting", source=row.source,
                     observation=f"美东 {row.date} · {'今天' if days == 0 else f'还有 {days} 天'}", earnings_date=row.date)
 
 

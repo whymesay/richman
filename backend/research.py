@@ -11,23 +11,25 @@ from threading import Lock
 from time import perf_counter
 from uuid import uuid4
 
-from exchange_calendars import get_calendar
 from fastapi.concurrency import run_in_threadpool
 
-from .aihot import AIHotNews
+from .aihot import AIHotNews, parse_queries
 from .credentials import ApiCredential, CredentialProvider, CredentialStore
 from .crypto import CRYPTO_VENDORS, VENDORS_BY_QUOTE
 from .exchange_rates import ExchangeRates
 from .feed_preferences import FeedPreferences
 from .integrations import IntegrationEdit, Integrations, IntegrationView, associations_for
-from .market import NEW_YORK, IntradayPrice
+from .market import EQUITY_BAR_DELAY, NEW_YORK, IntradayPrice, equity_calendar, equity_window
 from .market_vendors import EQUITY_VENDORS, NEWS_VENDORS
 from .models import Instrument, Overview, SourceMeta
+from .news_archive import NewsArchive
 from .notifications import (
     research_notification_body, research_notifiers, research_report_base_url, send_research_notification,
 )
 from .polymarket import PREDICTION_VENDORS, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
+from .research_agent_acp import ACPResearchModel
+from .research_quote_alerts import QuoteAlerts, QuoteReader
 from .research_alerts import AlertQuote, active_alerts, alert_quotes, evaluate_earnings_alerts
 from .research_analysis import (
     BTC_ID, DEFAULT_ASSETS, INDEX_ID, ROLLING_PROBABILITY_SAMPLE_INTERVAL, ROLLING_PROBABILITY_WINDOW,
@@ -74,6 +76,14 @@ def public_database_path() -> Path | None:
 
 
 def next_run(task: MonitorDraft, now: datetime) -> datetime:
+    if task.trigger == "intraday":
+        # Anchor to the exchange open. A long job or a restart must not shift later slots.
+        window = equity_window(now)
+        if window.phase != "intraday":
+            return window.next_open
+        step = timedelta(minutes=task.intervalMinutes)
+        candidate = window.opens + ((now - window.opens) // step + 1) * step
+        return candidate if candidate < window.closes else window.next_open
     if task.trigger not in ("premarket", "close", "weekly"):
         tracking = task.polymarketTracking
         interval = timedelta(minutes=task.intervalMinutes)
@@ -84,17 +94,30 @@ def next_run(task: MonitorDraft, now: datetime) -> datetime:
         deadline = tracking.marketEndUtc if tracking else None
         return min(regular, deadline) if deadline else regular
     local_day = now.astimezone(NEW_YORK).date()
-    calendar = get_calendar("XNYS")
+    calendar = equity_calendar(local_day.year)
     for day in calendar.sessions_in_range(local_day.isoformat(), (local_day + timedelta(days=12)).isoformat()):
         if task.trigger == "weekly" and calendar.next_session(day).isocalendar().week == day.isocalendar().week:
             continue
         if task.trigger == "premarket":
             candidate = calendar.session_open(day).to_pydatetime() - timedelta(minutes=30)
         else:
-            candidate = calendar.session_close(day).to_pydatetime() + timedelta(minutes=25 if task.trigger == "weekly" else 20)
+            delay = timedelta(minutes=25) if task.trigger == "weekly" else EQUITY_BAR_DELAY
+            candidate = calendar.session_close(day).to_pydatetime() + delay
         if candidate > now:
             return candidate
     return now + timedelta(days=1)
+
+
+def _missed_session(monitor: Monitor, now: datetime) -> bool:
+    """A late automatic run must not turn regular trading into a premarket report."""
+    if monitor.trigger not in ("premarket", "intraday", "close"):
+        return False
+    window = equity_window(now)
+    if window.phase != monitor.trigger:
+        return True
+    if monitor.trigger == "premarket":
+        return now < window.opens - timedelta(minutes=30)
+    return monitor.trigger == "close" and window.closes <= now < window.closes + EQUITY_BAR_DELAY
 
 
 def _with_fallback(batch: SourceBatch, prior: SourceBatch, now: datetime) -> SourceBatch:
@@ -139,6 +162,7 @@ class ResearchEngine:
         credentials: CredentialStore | None = None, expectation_provider: ExpectationProvider | None = None,
         feed_preferences: FeedPreferences | None = None, integrations: Integrations | None = None,
         public_store: ResearchStore | None = None, web_push: WebPushService | None = None,
+        quote_reader: QuoteReader | None = None,
     ):
         self.store = store
         self.public_store = public_store if public_store is not None else store
@@ -148,7 +172,8 @@ class ResearchEngine:
         self.overview_from = overview_from
         self.intraday = intraday
         self.minute_closes = minute_closes
-        self.automatic = automatic
+        self._automatic_default = automatic
+        self._settings_changed: Callable[[], None] | None = None
         self.credentials = credentials if credentials is not None else CredentialStore(store.path)
         self._credential_lock = Lock()
         self.integrations = integrations or Integrations(self.credentials, automatic=automatic)
@@ -157,6 +182,9 @@ class ResearchEngine:
         self.sources = sources if sources is not None else self._configured_sources()
         self.now = clock or (lambda: datetime.now(UTC))
         offline = demo_data_enabled() or store.read_only
+        self.quote_alerts = QuoteAlerts(self, None if offline else quote_reader)
+        self.news_archive = NewsArchive(store, self.integrations, lambda: self.now(), offline=offline,
+                                        public_store=self.public_store)
         self.fx = self._exchange_rates()
         if not offline and expectation_provider is None:
             expectation_provider = configured_provider(lambda: self.now())
@@ -177,8 +205,19 @@ class ResearchEngine:
 
     def _apply_integrations(self) -> None:
         config = self.integrations.values
+        self.automatic = self._automatic_default if self.news_archive.offline else (
+            config.get("RICHMAN_RESEARCH_AUTO", "1" if self._automatic_default else "0") == "1"
+        )
+        self.acp_agent_model = ACPResearchModel.from_settings(config)
         self.radar_enabled = (config.get("RICHMAN_RADAR_ENABLED") == "1"
                               and not demo_data_enabled() and not self.public_store.read_only)
+        self.aihot_enabled = self.radar_enabled and config.get("aihotEnabled") == "1"
+        self.aihot_news = None
+        if self.aihot_enabled and (queries := config.get("RICHMAN_AIHOT_QUERIES")):
+            try:
+                self.aihot_news = AIHotNews(self.public_store, parse_queries(queries), self.now)
+            except ValueError:
+                LOGGER.warning("Invalid saved AIHOT query mapping")
         self.local_model, self.model_config_error = LocalResearchModel.from_settings(
             api_key=self.credentials.get("local_model").key, config=config,
         )
@@ -210,6 +249,8 @@ class ResearchEngine:
                 current = self.integrations.values
                 if current != previous:
                     self._apply_integrations()
+                    if changed := self._settings_changed:
+                        changed()
                 if any(current.get(key) != previous.get(key) for key in (
                     "RICHMAN_SEC_USER_AGENT", "RICHMAN_SEC_CIKS", "RICHMAN_RESEARCH_RSS",
                 )):
@@ -261,7 +302,8 @@ class ResearchEngine:
         return [item for asset in assets if (item := self.instruments.get(asset)) is not None and item.assetClass == "equity"]
 
     def refresh_earnings_calendar(self) -> EarningsCalendar:
-        self.earnings.refresh()
+        with self.news_archive.collecting():
+            self.earnings.refresh()
         calendar = self.earnings.calendar()
         evaluate_earnings_alerts(self.store, calendar, self.now())
         return calendar
@@ -277,7 +319,6 @@ class ResearchEngine:
         active_prediction = self.active_prediction_order or prediction
         macro = orders.get("macro") or vendor_order("RICHMAN_MACRO_VENDORS", MACRO_VENDORS)
         filings = orders.get("filings") or vendor_order("RICHMAN_FILINGS_VENDORS", FILING_VENDORS)
-        config = self.integrations.values
         market_vendors = set(equity).union(crypto, news, self.fx.order)
         credentials = self.credentials.configured()
         calendars = self.store.calendar_subscriptions()
@@ -291,7 +332,7 @@ class ResearchEngine:
             "交易所现货": any(name in crypto for name in ("coinbase", "binance", "okx", "massive")),
             "Polymarket": "polymarket" in active_prediction,
             "Skewtape": "skewtape" in active_prediction and "skewtape" in credentials,
-            "AIHOT": (not news or "aihot" in news) and AIHotNews.available(config) is not None,
+            "AIHOT": "aihot" in news and self.aihot_news is not None,
             "FRED / ALFRED": "fred" in self.sources.macro_vendors,
             "SEC EDGAR": "sec_edgar" in self.sources.filing_vendors,
             "GDELT Cloud（宏观）": "gdelt_cloud" in self.sources.macro_vendors,
@@ -318,7 +359,7 @@ class ResearchEngine:
             if not crypto:
                 feed_routes["cryptoUsd"] = feed_routes["cryptoUsdt"] = ["demo"]
             if not news:
-                feed_routes["news"] = (["aihot"] if channels["AIHOT"] else []) + (["massive"] if "massive" in credentials else ["demo"])
+                feed_routes["news"] = ["massive"] if "massive" in credentials else ["demo"]
         return SourceSettings(automatic=self.automatic, localModel=model.name if model else None,
                               feedRoutes=feed_routes, dataMode="demo" if demo_data_enabled() else "live",
                               feedChoices=preferences.choices if preferences else {},
@@ -358,6 +399,8 @@ class ResearchEngine:
             trigger, period = "weekly", "weekly"
         elif "收盘" in prompt or "盘后" in prompt:
             trigger, period = "close", "close"
+        elif "盘中" in prompt and "全天" not in prompt:
+            trigger, period, interval = "intraday", "intraday", min(390, interval)
         elif not duration and any(word in prompt for word in ("异动", "异常", "财报", "公告")):
             trigger, period, interval = "signal", "intraday", 30
         else:
@@ -370,33 +413,52 @@ class ResearchEngine:
     @asynccontextmanager
     async def schedule(self, markets: PredictionMarkets):
         from . import company_agent
-        tasks = []
-        if company_agent.enabled(self):
-            tasks.append(asyncio.create_task(company_agent.run(self)))
-        if self.radar_enabled:
-            from .research_radar import run_radar
-            tasks.append(asyncio.create_task(run_radar(self.public_store, self.now, self.integrations)))
-        if self.automatic:
-            tasks.append(asyncio.create_task(self._loop(markets)))
-            if not self.cpi_sync.offline:
-                tasks.append(asyncio.create_task(self._cpi_loop()))
-            if not self.earnings.demo:
-                tasks.append(asyncio.create_task(self._earnings_loop()))
-        # A channel can be added after startup. The empty queue path performs no I/O.
-        tasks.append(asyncio.create_task(self._notification_loop()))
-        if self.web_push is not None and self.web_push.enabled and not demo_data_enabled():
-            from .research_autopilot import dashboard_for
-            from .research_push import autopilot_push_loop
-            tasks.append(asyncio.create_task(autopilot_push_loop(self, self.web_push, dashboard_for)))
+        from .research_radar import run_radar
+
+        loop = asyncio.get_running_loop()
+        tasks = {}
+
+        def start(name, job, *args):
+            if name not in tasks or tasks[name].done():
+                tasks[name] = asyncio.create_task(job(*args), name=name)
+
+        def start_enabled():
+            # Settings are saved on a worker thread. Only the lifespan loop owns
+            # tasks. A disable lets active work finish before its next check.
+            if self._settings_changed is None:
+                return
+            if company_agent.enabled(self):
+                start("company", company_agent.run, self)
+            if self.radar_enabled:
+                start("radar", run_radar, self.public_store, self.now, self.integrations, self.news_archive)
+            if self.automatic:
+                start("research", self._loop, markets)
+                if not self.cpi_sync.offline:
+                    start("cpi", self._cpi_loop)
+                if not self.earnings.demo:
+                    start("earnings", self._earnings_loop)
+
+        self._settings_changed = lambda: loop.call_soon_threadsafe(start_enabled)
         try:
+            start_enabled()
+            if not self.news_archive.offline:
+                start("news", self.news_archive.run)
+                start("quotes", self.quote_alerts.run)
+            # A channel can be added after startup. The empty queue path performs no I/O.
+            start("notifications", self._notification_loop)
+            if self.web_push is not None and self.web_push.enabled and not demo_data_enabled():
+                from .research_autopilot import dashboard_for
+                from .research_push import autopilot_push_loop
+                start("autopilot", autopilot_push_loop, self, self.web_push, dashboard_for)
             yield
         finally:
-            for task in tasks:
+            self._settings_changed = None
+            for task in tasks.values():
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
 
     async def _cpi_loop(self) -> None:
-        while True:
+        while self.automatic:
             try:
                 await run_in_threadpool(self.cpi_sync.run)
             except Exception:
@@ -404,7 +466,7 @@ class ResearchEngine:
             await asyncio.sleep(30)
 
     async def _earnings_loop(self) -> None:
-        while True:
+        while self.automatic:
             refresh = asyncio.create_task(run_in_threadpool(self.refresh_earnings_calendar))
             try:
                 await asyncio.shield(refresh)
@@ -418,22 +480,26 @@ class ResearchEngine:
 
     async def _loop(self, markets: PredictionMarkets):
         first = True
-        while True:
+        while self.automatic:
             try:
                 if first:
                     await run_in_threadpool(self.seed_monitors)
                     first = False
-                    if await run_in_threadpool(self.store.latest) is None:
-                        await self.run("intraday", markets)
-                await self._run_due_monitors(markets)
+                    if await run_in_threadpool(self.store.latest) is None and self.automatic:
+                        period = "intraday" if demo_data_enabled() else equity_window(self.now()).phase
+                        await self.run(period, markets)
+                if self.automatic:
+                    await self._run_due_monitors(markets, background=True)
             except ResearchConflict:
                 pass
             except Exception:
                 LOGGER.warning("Research scheduler iteration failed")
             await asyncio.sleep(30)
 
-    async def _run_due_monitors(self, markets: PredictionMarkets) -> None:
+    async def _run_due_monitors(self, markets: PredictionMarkets, *, background: bool = False) -> None:
         for monitor in await run_in_threadpool(self.store.monitors, self.now()):
+            if background and not self.automatic:
+                break
             try:
                 await self.run(monitor.period, markets, monitor, scheduled=True)
             except ResearchConflict:
@@ -462,9 +528,9 @@ class ResearchEngine:
             await run_in_threadpool(self.store.finish_delivery, signal, channel, lease, self.now(), sent)
 
     def seed_monitors(self) -> None:
-        for trigger, period, name in (("premarket", "premarket", "美股盘前研究"), ("interval", "intraday", "盘中市场巡检"),
-                                      ("close", "close", "美股盘后复盘"), ("weekly", "weekly", "每周市场总结")):
-            draft = MonitorDraft(name=name, trigger=trigger, period=period)
+        for period, name in (("premarket", "美股盘前研究"), ("intraday", "盘中市场巡检"),
+                             ("close", "美股盘后复盘"), ("weekly", "每周市场总结")):
+            draft = MonitorDraft(name=name, trigger=period, period=period)
             self.store.seed_monitor(Monitor(**draft.model_dump(), id=f"sys-{period}", revision=1, nextRunAt=next_run(draft, self.now())))
 
     def _snapshot(
@@ -498,6 +564,10 @@ class ResearchEngine:
         self.store.follow_instrument(instrument_id)
         return snapshot.marketMeta
 
+    def _collect_sources(self):
+        with self.news_archive.collecting():
+            return self.sources.collect(self.now())
+
     def _collect_snapshots(self, target: list[str], quality: list[dict]) -> dict[str, Overview]:
         snapshots = {}
         for asset in target:
@@ -515,6 +585,11 @@ class ResearchEngine:
         model = self.local_model
         if model is None:
             return None, ModelDiagnostic(status="invalid_config" if self.model_config_error else "not_configured")
+        if self.news_archive.enabled:
+            evidence = [item for item in evidence if item.kind != "news" or item.source == "demo"
+                        or item.material and (item.material.has_original_detail or item.material.outlook)]
+            if not evidence:
+                return None, ModelDiagnostic(status="no_evidence", model=model.name)
         if self.model_lock.locked():
             return None, ModelDiagnostic(status="busy", model=model.name)
         async with self.model_lock:
@@ -537,6 +612,9 @@ class ResearchEngine:
         scheduled_at = next_run(monitor, now) if scheduled and monitor else None
         run = await run_in_threadpool(self.store.claim, period, now, monitor, scheduled_at)
         try:
+            if scheduled and monitor and _missed_session(monitor, now):
+                await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="outside_market_session")
+                return None
             report = await self._produce(run, period, markets, monitor, scheduled)
         except asyncio.CancelledError:
             with suppress(ResearchConflict):
@@ -658,7 +736,7 @@ class ResearchEngine:
             *(asset for item in pending for asset in (item.instrumentId, item.benchmarkId) if asset),
         ]))
         snapshots, fresh_sources = await asyncio.gather(
-            run_in_threadpool(self._collect_snapshots, target, quality), run_in_threadpool(self.sources.collect, self.now()),
+            run_in_threadpool(self._collect_snapshots, target, quality), run_in_threadpool(self._collect_sources),
         )
         old_batch = await run_in_threadpool(self.store.source_batch, prior.id) if prior else SourceBatch()
         now = self.now()
@@ -697,6 +775,8 @@ class ResearchEngine:
         tracking = monitor.polymarketTracking if monitor else None
         theses = await run_in_threadpool(self.store.theses)
         news = collect_news(snapshots, batch, now)
+        if self.news_archive.enabled:
+            news = await run_in_threadpool(self.news_archive.enrich, news, now)
         archived = await run_in_threadpool(self.store.evidence, [article.id for article in news])
         existing = await run_in_threadpool(self.store.event_candidates, news, archived)
         names = {asset: instrument.name for asset, instrument in self.instruments.items()}
@@ -1003,7 +1083,11 @@ class ResearchEngine:
                                    reading=Reading(headline=plan.unsupportedReason, summary=[], risks=[], nextChecks=[]), limitations=[])
         report = await run_in_threadpool(self.store.latest, before=before)
         reviewed = plan.kind == "evidence_review" and not financial
-        if report is None and reviewed and before is None:
+        articles = []
+        if reviewed and self.news_archive.enabled:
+            cutoff = before - timedelta(microseconds=1) if before else now
+            articles = await run_in_threadpool(self.news_archive.workspace, question, plan.instruments, cutoff)
+        if report is None and reviewed and before is None and not articles:
             return WorkspaceResult(id=uuid4().hex, createdAt=now, question=question, reportId=None, method="rules", evidence=[], plan=plan,
                                    reading=Reading(headline="等待第一份研究报告", summary=[], risks=[], nextChecks=[]),
                                    limitations=["生成市场研究后可从工作台检索本地证据。"])
@@ -1028,7 +1112,7 @@ class ResearchEngine:
                     known = {item.id: item for event in events for item in event.evidence}
                 known.update({item.id: item for item in report.evidence})
         matched_assets = plan.instruments
-        generated: list[EvidenceItem] = []
+        generated: list[EvidenceItem] = articles
         if financial:
             tools: list[ToolFinding] = []
             assert as_of is not None
@@ -1064,6 +1148,8 @@ class ResearchEngine:
 
             def relevance(item: EvidenceItem) -> int:
                 text = item.title.lower() + " " + (item.detail or "").lower()
+                if item.material:
+                    text += " " + " ".join(part.text.lower() for part in item.material.excerpts)
                 return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in terms)
 
             relevant = sorted((item for item in known.values() if item.id not in tool_items and relevance(item)), key=relevance, reverse=True)

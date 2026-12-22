@@ -4,7 +4,11 @@ import { Link, useLoaderData, useNavigate, useNavigation, useRevalidator, useSea
 import { AssetIcon, instrumentNames } from '../../shared/AssetIcon';
 import { FixtureBadge } from '../../shared/display';
 import { stockPath } from '../../stocks/contract';
+import { RefreshNotice, usePageRefresh } from '../../shared/pageRefresh';
+import { DashboardQuotes } from '../DashboardQuote';
 import { Panel } from '../ui';
+import { CompanyPrice, CompanyPriceProvider } from './CompanyPrice';
+import { readCompany } from './api';
 import { companyPath } from './contract';
 import type { Company } from './contract';
 import { Add, BookContext, Due, entries, periods, series, statuses, useBook } from './common';
@@ -94,7 +98,7 @@ function Overview() {
   </div>;
 }
 
-function Notebook({ page }: { page: Company }) {
+function Notebook({ initial }: { initial: Company }) {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const navigation = useNavigation();
@@ -105,7 +109,7 @@ function Notebook({ page }: { page: Company }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const current = useRef<AbortController | null>(null);
-  const { instrument: item } = page;
+  const { instrument: item } = initial;
   const key = params.get('tab') || 'overview';
   const tab = Object.hasOwn(tabs, key) ? key : 'overview';
   const busy = pending || revalidator.state !== 'idle' || navigation.state !== 'idle';
@@ -118,14 +122,16 @@ function Notebook({ page }: { page: Company }) {
       navigate({ search: '?' + query }, { replace: true });
     }
   }, [params, item.id, navigate]);
+  const refresh = usePageRefresh(initial, async (current, signal) => {
+    const next = await readCompany(params, signal);
+    if (next.instrument.id !== current.instrument.id || next.revision < current.revision) throw new Error('stale_company');
+    return next;
+  }, ({ agent }) => {
+    if (busy || modal || !agent.enabled || !agent.tracked || agent.globalPause || agent.settings.paused || tab === 'memory') return 0;
+    return agent.state === 'running' || !agent.checkedAt ? 10_000 : 60_000;
+  });
+  const page = refresh.data;
   const { agent } = page;
-  useEffect(() => {
-    if (busy || modal || !agent.enabled || !agent.tracked || agent.globalPause || agent.settings.paused || tab === 'memory') return;
-    const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void revalidator.revalidate();
-    }, agent.state === 'running' || !agent.checkedAt ? 10000 : 60000);
-    return () => window.clearInterval(id);
-  }, [agent, busy, modal, revalidator, tab]);
   function open(state: DialogState) {
     if (busy) return;
     setNotice('');
@@ -171,6 +177,7 @@ function Notebook({ page }: { page: Company }) {
           </div>
           {page.demo && <FixtureBadge />}
         </div>
+        <CompanyPrice symbol={item.symbol} />
         <div className="co-flex">
           <select className="field-control" aria-label="切换公司" value={item.id} disabled={busy}
             onChange={e => navigate(companyPath(e.target.value, tab))}>
@@ -186,6 +193,7 @@ function Notebook({ page }: { page: Company }) {
       </header>
       <nav aria-label="公司研究栏目" className="co-tabs">{Object.entries(tabs).map(([id, label]) =>
         <Link key={id} aria-current={tab === id ? 'page' : undefined} to={companyPath(item.id, id)}>{label}</Link>)}</nav>
+      <RefreshNotice subject="公司资料" refresh={refresh} />
       <AutomationStatus key={agent.settings.revision} expanded={expanded} />
       {!modal && (notice || pending || error) && <div className="co-feedback" role={error ? 'alert' : 'status'}>
         {notice && <CheckCircle2 size={16} />}{error || notice || '正在处理，请稍候…'}
@@ -204,5 +212,9 @@ function Notebook({ page }: { page: Company }) {
 
 export function CompanyPage() {
   const page = useLoaderData<Company>();
-  return <Notebook page={page} key={page.instrument.id} />;
+  return <DashboardQuotes enabled={!page.demo}>
+    <CompanyPriceProvider id={page.instrument.id} key={page.instrument.id}>
+      <Notebook initial={page} />
+    </CompanyPriceProvider>
+  </DashboardQuotes>;
 }

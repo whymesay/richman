@@ -1,7 +1,7 @@
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
 from hashlib import sha256
 from statistics import fmean
@@ -15,6 +15,7 @@ from .models import (
     DailyBar,
     DailyIndicators,
     Evidence,
+    ExtendedSession,
     IndicatorEvidence,
     IndicatorName,
     Instrument,
@@ -32,6 +33,7 @@ NEW_YORK = ZoneInfo("America/New_York")
 NEWS_WINDOW = timedelta(days=7)
 NEWS_LIMIT = 20
 EQUITY_BAR_DELAY = timedelta(minutes=20)
+LIVE_QUOTE_MAX_AGE = timedelta(seconds=90)
 INDICATORS: tuple[IndicatorName, ...] = ("dayChangePct", "sma20", "sma50", "volumeAvg20", "relativeVolume20", "rsi14", "atr14")
 VOLUME_PERIOD = 20
 WILDER_PERIOD = 14
@@ -87,6 +89,47 @@ def equity_calendar(year: int) -> ExchangeCalendar:
     return get_calendar("XNYS", start=f"{year - 1:04}-12-01", end=f"{year + 1:04}-02-01")
 
 
+@lru_cache(maxsize=8)
+def equity_hours(day: date) -> tuple[datetime, datetime, datetime]:
+    calendar = equity_calendar(day.year)
+    session = calendar.date_to_session(day, direction="next")
+    return (calendar.session_open(session).to_pydatetime(), calendar.session_close(session).to_pydatetime(),
+            calendar.session_open(calendar.next_session(session)).to_pydatetime())
+
+
+MarketPhase = Literal["premarket", "intraday", "close"]
+
+
+def extended_hours(day: date) -> tuple[datetime, datetime]:
+    return datetime.combine(day, time(4), NEW_YORK), datetime.combine(day, time(20), NEW_YORK)
+
+
+@dataclass(frozen=True)
+class EquityWindow:
+    opens: datetime
+    closes: datetime
+    next_open: datetime
+    next_change: datetime
+    phase: MarketPhase
+    extended: ExtendedSession | None = None
+
+
+def equity_window(now: datetime) -> EquityWindow:
+    """One calendar for quotes, the dashboard's default period and the next client refresh."""
+    opens, closes, following = equity_hours(now.astimezone(NEW_YORK).date())
+    early, late = extended_hours(opens.astimezone(NEW_YORK).date())
+    if now < early:
+        return EquityWindow(opens, closes, opens, early, "close")
+    if now < opens:
+        return EquityWindow(opens, closes, opens, opens, "premarket", "premarket")
+    if now < closes:
+        return EquityWindow(opens, closes, following, closes, "intraday")
+    if now < late:
+        return EquityWindow(opens, closes, following, late, "close", "afterhours")
+    tomorrow, _ = extended_hours(following.astimezone(NEW_YORK).date())
+    return EquityWindow(opens, closes, following, tomorrow, "close")
+
+
 def last_completed_equity_session(calendar: ExchangeCalendar, now: datetime) -> date:
     today = now.astimezone(NEW_YORK).date()
     label = today.isoformat()
@@ -95,14 +138,16 @@ def last_completed_equity_session(calendar: ExchangeCalendar, now: datetime) -> 
     return calendar.date_to_session((today - timedelta(days=1)).isoformat(), direction="previous").date()
 
 
-def current_price_session(asset_class: Literal["equity", "crypto"], now: datetime) -> date:
-    """Session expected for current pricing, including an equity session once it opens."""
+def current_price_session(
+    asset_class: Literal["equity", "crypto"], now: datetime, *, completed_equity: bool = False,
+) -> date:
+    """Use today's open for current pricing, or the last published close for daily studies."""
     if asset_class == "crypto":
         return now.astimezone(UTC).date() - timedelta(days=1)
     today = now.astimezone(NEW_YORK).date()
     calendar = equity_calendar(today.year)
     label = today.isoformat()
-    if calendar.is_session(label) and now >= calendar.session_open(label):
+    if not completed_equity and calendar.is_session(label) and now >= calendar.session_open(label):
         return today
     return last_completed_equity_session(calendar, now)
 

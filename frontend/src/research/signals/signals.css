@@ -97,6 +97,18 @@
 .signal-windows article:not([data-direction="flat"]) i { background: var(--accent); }
 .signal-feeds article, .signal-controls form { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 14px; color: var(--secondary); font-size: .86rem; }
 .signal-feeds .signal-source { font-size: .91rem; line-height: 1.55; color: var(--ink); }
+.signal-subscriptions {
+  margin-block: 12px;
+  padding: 12px;
+  background: var(--surface-soft);
+  border-radius: var(--radius-control);
+  font-size: .85rem;
+  color: var(--secondary);
+  line-height: 1.6;
+}
+.signal-subscriptions b { color: var(--ink); }
+.signal-subscriptions p { margin-block: 5px; }
+.signal-subscriptions .signal-meta { flex-wrap: wrap; }
 .signal-feeds .signal-meta { margin-top: 6px; }
 .signal-controls dl, .signal-windows dl, .signal-controls form { display: grid; gap: 12px; }
 .signal-controls dl { margin-top: 16px; }

@@ -1,7 +1,8 @@
-import type { DailyBar, SourceMeta } from '../stocks/contract';
+import type { DailyBar, ExtendedSession, SourceMeta } from '../stocks/contract';
+import type { ArticleReference } from '../shared/newsArchive';
 
 export type Period = 'premarket' | 'intraday' | 'close' | 'weekly';
-export type Trigger = 'interval' | 'premarket' | 'close' | 'weekly' | 'probability' | 'signal';
+export type Trigger = 'interval' | 'premarket' | 'intraday' | 'close' | 'weekly' | 'probability' | 'signal';
 export type Nature = 'official' | 'report' | 'rumor';
 export type ThesisStatus = 'watch' | 'supported' | 'challenged' | 'invalidated';
 export type Stance = 'support' | 'oppose' | 'unclassified';
@@ -20,7 +21,7 @@ export interface ResearchMaterial {
     previousValue: number | null; previousStart: string | null; previousEnd: string | null }[];
   outlook: { period: string; comparisonPeriod: string | null; url: string;
     ranges: { label: string; basis: string; low: number; high: number; unit: string; approximate: boolean }[] } | null;
-  excerpts: { label: string; text: string; url: string | null }[];
+  excerpts: { label: string; text: string; url: string | null; archive?: ArticleReference | null }[];
   reportedFrom: string | null; reportedFromUrl: string | null;
 }
 
@@ -103,8 +104,11 @@ export interface ThesisReview {
   hypothesisReviews: HypothesisReview[];
 }
 
-export interface Report {
-  id: string; period: Period; createdAt: string; previousId: string | null; taskId: string | null; method: Method; model: string | null;
+interface ReportStamp {
+  id: string; period: Period; createdAt: string; createdPhase: MarketSession['phase'];
+}
+export interface Report extends ReportStamp {
+  previousId: string | null; taskId: string | null; method: Method; model: string | null;
   modelDiagnostic: ModelDiagnostic | null;
   statusLabel: string; focus: string[]; marks: Mark[]; changes: Change[]; evidence: Evidence[]; sources: SourceMeta[];
   events: FinancialEvent[]; signals: Signal[]; relationships: Relationship[]; analogues: Analogue[]; theses: ThesisReview[];
@@ -114,7 +118,10 @@ export interface Report {
 export interface ResearchStatus {
   reportId: string | null; runningPeriod: Period | null; freshnessCheckedAt: string; markStatuses: Record<string, Mark['status']>;
 }
-export interface ReportSummary { id: string; period: Period; createdAt: string; headline: string; method: Method; taskId: string | null }
+export interface ReportSummary extends ReportStamp {
+  headline: string; method: Method; taskId: string | null;
+  modelDiagnostic: ModelDiagnostic | null;
+}
 
 export interface PolymarketTracking {
   mode?: 'adjacent' | 'rolling_hour'; marketEndUtc?: string | null; associationReason?: string | null;
@@ -125,6 +132,11 @@ export interface MonitorDraft {
   conditionId: string | null; probabilityOutcome: string; thresholdPp: number; thesisId: string | null; notify: boolean; enabled: boolean;
   sourceClaim?: ReportClaimRef | null;
   polymarketTracking?: PolymarketTracking | null;
+}
+export interface MonitorSchedule {
+  automatic: boolean;
+  asOf: string;
+  upcoming: string[];
 }
 export interface Monitor extends MonitorDraft {
   id: string; revision: number; nextRunAt: string; lastRunAt: string | null; lastSuccessAt: string | null;
@@ -167,7 +179,10 @@ export interface Settings {
   cpiStudySources: CpiSourceStatus[]; cpiProviders: string[];
 }
 export interface MarketSession {
-  asOf: string; isOpen: boolean; opensAt: string; closesAt: string; nextOpen: string;
+  dataMode: 'live' | 'demo';
+  phase: Exclude<Period, 'weekly'>; extended: ExtendedSession | null;
+  asOf: string; isOpen: boolean; opensAt: string; closesAt: string; nextOpen: string; lastClose: string;
+  previousSessionClose: string; nextChangeAt: string;
 }
 export type FxCurrency = 'CNY' | 'HKD' | 'EUR' | 'JPY' | 'GBP';
 export interface FxReference {
@@ -350,6 +365,7 @@ export interface PositionOperation {
 }
 export interface OperationPage { items: PositionOperation[]; nextCursor: string | null }
 export interface PositionAnalysis extends Position {
+  verifiedClose: boolean;
   status: 'fresh' | 'stale' | 'demo' | 'missing'; source: string | null; currency: string | null; priceDate: string | null;
   priceAt: string | null;
   close: number | null; marketValue: number | null; unrealizedPnl: number | null; unrealizedReturnRatio: number | null;
@@ -382,7 +398,7 @@ export interface AutopilotPreferences {
 export interface AutopilotAction {
   id: string; instrumentId: string; symbol: string; name: string; action: AutopilotActionKind;
   confidence: 'low' | 'medium' | 'high'; horizon: '1m' | '1y'; score: number; headline: string;
-  rationale: string; invalidation: string; evidenceIds: string[]; asOf: string | null;
+  rationale: string; invalidation: string; evidenceIds: string[]; reportEvidenceIds: string[]; asOf: string | null;
   dataStatus: 'fresh' | 'stale' | 'demo' | 'missing'; positionWeightPct: number | null; positionCapPct: number;
   return1mPct: number | null; return1yPct: number | null; trend: 'up' | 'down' | 'mixed' | 'unknown';
 }
@@ -401,7 +417,8 @@ export interface AutopilotCheckpoint {
   horizon: '1m' | '1y'; dueAt: string; title: string; checklist: string[];
 }
 export interface AutopilotPortfolio {
-  baseCurrency: AutopilotBaseCurrency; marketValue: number; dayPnl: number; dayReturnRatio: number | null; unrealizedPnl: number;
+  baseCurrency: AutopilotBaseCurrency; marketValue: number | null; dayStartAt: string | null; dayEndAt: string | null;
+  dayPnl: number | null; dayReturnRatio: number | null; unrealizedPnl: number | null;
   unrealizedReturnRatio: number | null; positionCount: number; pricedPositionCount: number;
   stalePositionCount: number; missingPositionCount: number; fxMissingPositionCount: number;
   riskMarketValue: number; riskCoverageRatio: number | null; riskPositionCount: number;
@@ -409,12 +426,17 @@ export interface AutopilotPortfolio {
   concentration: { instrumentId: string; weightRatio: number }[]; positionWeights: Record<string, number>; limitations: string[];
 }
 export interface AutopilotDashboard {
+  automatic: boolean;
   generatedAt: string; asOf: string; dataMode: 'demo' | 'live'; reportId: string | null; reportPeriod: Period | null;
   method: Method; freshness: 'fresh' | 'mixed' | 'stale' | 'missing'; portfolio: AutopilotPortfolio;
   preferences: AutopilotPreferences;
   actions: AutopilotAction[]; notifications: AutopilotNotification[]; theses: AutopilotThesis[];
   checkpoints: AutopilotCheckpoint[]; limitations: string[];
 }
+export interface AutopilotPushRegistration {
+  registered: boolean; failed: boolean;
+}
+
 export interface AutopilotPushConfig {
   enabled: boolean; publicKey: string | null; subscribed: boolean; subscriptionCount: number; failedCount: number;
   lastSentAt: string | null; lastError: string | null; updatedAt: string | null;
@@ -709,4 +731,60 @@ export interface EarningsSurpriseStudy {
     missingSessions: string[];
   }[];
   limitations: string[];
+}
+
+export interface ArticleVersion {
+  id: string;
+  version: string;
+  capturedAt: string;
+  publishedAt: string;
+  url: string;
+  title: string;
+  publisher: string;
+  author: string;
+  summary: string;
+  origin: 'feed' | 'page' | 'metadata';
+  sources: string[];
+  instruments: string[];
+  state: 'pending' | 'ready' | 'retry' | 'failed' | 'fetching';
+  attempts: number;
+  issue: string | null;
+  nextAttemptAt: string | null;
+  current: boolean;
+  prioritized: boolean;
+}
+
+export interface ArticleDetail extends ArticleVersion {
+  body: string;
+  versions: string[];
+}
+
+export interface ArticlePage {
+  enabled: boolean;
+  aihotEnabled: boolean;
+  items: ArticleVersion[];
+  hasMore: boolean;
+  dailyLimit: number;
+  requests: number;
+  stats: {
+    counts: Record<ArticleVersion['state'], number>;
+    withBody: number;
+    versions: number;
+    blockedHosts: number;
+    virtualDns: number;
+  };
+}
+
+export interface RetrySummary {
+  queued: number;
+  skipped: number;
+}
+
+export type AddressCheck = ArticleReference & {
+  result: 'public' | 'virtual_dns' | 'blocked_host' | 'unavailable' | 'skipped';
+};
+
+export interface AddressReview {
+  checkedAt: string;
+  items: AddressCheck[];
 }

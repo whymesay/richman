@@ -18,7 +18,7 @@ from yfinance.pricing_pb2 import PricingData
 from backend.app import create_app_from_env
 from backend.credentials import ApiCredential, CredentialStore
 from backend.live import FeedUnavailable
-from backend.market_live import EquityQuotes, _coinbase_snapshot, _equity_timeout
+from backend.market_live import EquityQuotes, _coinbase_snapshot, _equity_prices, _equity_timeout
 from backend.tests.test_equity_directory import payload
 
 
@@ -52,6 +52,19 @@ def yahoo_quote(symbol, price, time=STAMP):
     return {"message": b64encode(frame.SerializeToString()).decode()}
 
 
+class YahooQuoteTest(TestCase):
+    def test_optional_percent_and_currency_in_a_print(self):
+        def read(**fields):
+            tick = PricingData(id="QQQ", price=187, time=STAMP, **fields)
+            raw = {"message": b64encode(tick.SerializeToString()).decode()}
+            return [quote for _, quote in _equity_prices("yfinance", raw)]
+
+        self.assertIsNone(read()[0].dayChangePct)
+        self.assertIsNone(read(change_percent=float("nan"))[0].dayChangePct)
+        self.assertEqual(read(currency="USD", change_percent=-1.5)[0].dayChangePct, -1.5)
+        self.assertEqual(read(currency="EUR"), [])
+
+
 class LiveMarketTest(TestCase):
     def setUp(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "research.sqlite3"
@@ -59,6 +72,9 @@ class LiveMarketTest(TestCase):
             "RICHMAN_DATA_MODE": "live", "RICHMAN_RESEARCH_DB": str(database),
         }, clear=True))
         self.credentials = CredentialStore()
+        self.now = datetime.fromtimestamp(STAMP / 1000, UTC)
+        self.enterContext(patch("backend.app.EquityQuotes", side_effect=lambda symbols, credentials:
+                                EquityQuotes(symbols, credentials, clock=lambda: self.now)))
         self.upstreams: dict[str, Upstream] = {}
         self.connections = []
         self.enterContext(patch("backend.market_live.connect", self.connect_upstream))
@@ -91,6 +107,38 @@ class LiveMarketTest(TestCase):
                 self.assertEqual(self.connections, ["streamer.finance.yahoo.com"])
         self.assertTrue(yahoo.closed)
         self.assertTrue({"AAPL", "IBM"}.issubset(yahoo.sent[0]["subscribe"]))
+
+    def test_extended_stream_uses_cached_same_day_reference_without_fetching_or_reusing_post_percent(self):
+        self.now = datetime(2026, 12, 1, 21, 10, tzinfo=UTC)
+        self.env["RICHMAN_EQUITY_VENDORS"] = "yfinance"
+        current = int(self.now.timestamp())
+        # The wire percentage of 1.25 is a different metric from the 6% daily change.
+        yahoo = Upstream(yahoo_quote("AAPL", 105, (current - 1) * 1000))
+        self.upstreams["streamer.finance.yahoo.com"] = yahoo
+        closing = current - 600
+        result = {"chart": {"result": [{
+            "meta": {
+                "symbol": "AAPL", "currency": "USD", "exchangeTimezoneName": "America/New_York",
+                "dataGranularity": "1m", "regularMarketPrice": 104, "regularMarketTime": closing,
+                "previousClose": 100,
+            },
+            "timestamp": [closing - 60, closing], "indicators": {"quote": [{"close": [103, 103.5]}]},
+        }]}}
+        with (patch("backend.intraday.YfData.get_raw_json", return_value=result) as load,
+              patch("backend.intraday.datetime", wraps=datetime) as chart_clock,
+              self.client() as client, client.websocket_connect(AAPL) as socket):
+            chart_clock.now.return_value = self.now
+            first = socket.receive_json()
+            self.assertEqual((first["kind"], first["session"], first["price"]), ("trade", "afterhours", 105))
+            self.assertIsNone(first["dayChangePct"])
+            self.assertIsNone(first["regularClose"])
+            load.assert_not_called()
+            client.get("/api/v1/instruments/XNAS:AAPL/intraday").raise_for_status()
+            client.portal.call(yahoo.frames.put_nowait, yahoo_quote("AAPL", 106, current * 1000))
+            second = socket.receive_json()
+            self.assertAlmostEqual(second["dayChangePct"], 6)
+            self.assertEqual((second["previousClose"], second["regularClose"]["price"]), (100, 104))
+            load.assert_called_once()
 
     def test_dynamic_listing_subscribes_only_to_its_yahoo_symbol(self):
         yahoo = Upstream(yahoo_quote("BRK-B", 450))

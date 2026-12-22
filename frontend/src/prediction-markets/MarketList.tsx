@@ -5,11 +5,12 @@ import { Link, useLoaderData, useLocation, useNavigate, useNavigation, useNaviga
 import { PageHeading } from '../shared/page-heading';
 import { SearchField } from '../shared/search-field';
 import { StatePanel } from '../shared/states';
-import { useAutoRefresh } from '../shared/useAutoRefresh';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 import { marketDetailPath, marketListPath, marketTopics, selectedTopic } from './contract';
 import type { ListedMarket, MarketTopic } from './contract';
-import type { loadMarketList } from './api';
+import { readMarketList, type loadMarketList } from './api';
 import { FixtureBadge, formatPercent, MarketTime, StatusBadge, tradingLabels } from './display';
+import { pastScheduledEnd, useMarketDeadlines } from './useMarketDeadlines';
 import { searchInputId } from './navigation';
 import './markets.css';
 
@@ -25,9 +26,11 @@ const topicIcons = { all: Waves, finance: ChartNoAxesCombined, economy: Landmark
 const sortLabels: Record<Order, string> = { default: '默认顺序', volume: '24 小时成交量', soon: '即将结束', balanced: '价格接近 50%' };
 const volumeFormat = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 2 });
 
-function sortValue(market: ListedMarket, order: Order) {
+function sortValue(market: ListedMarket, order: Order, now: number) {
   if (order === 'volume' && market.preview?.volume24h != null) return -market.preview.volume24h;
-  if (order === 'soon' && market.tradingStatus === 'open' && market.marketEndUtc) return Date.parse(market.marketEndUtc);
+  if (order === 'soon' && market.tradingStatus === 'open' && market.marketEndUtc && !pastScheduledEnd(market, now)) {
+    return Date.parse(market.marketEndUtc);
+  }
   if (order === 'balanced' && market.preview?.outcomePrices) return Math.abs(market.preview.outcomePrices[0] - .5);
   return Infinity;
 }
@@ -71,9 +74,11 @@ function filterParams({ query, status, order }: ListFilters, topic: MarketTopic)
 }
 
 export function MarketListPage() {
-  const markets = useLoaderData<typeof loadMarketList>();
-  useAutoRefresh(60_000);
+  const initial = useLoaderData<typeof loadMarketList>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const refresh = usePageRefresh(initial, (_, signal) => readMarketList(searchParams, signal), 60_000);
+  const markets = refresh.data;
+  const now = useMarketDeadlines(markets);
   const navigate = useNavigate();
   const navigation = useNavigation();
   const navigationType = useNavigationType();
@@ -115,7 +120,7 @@ export function MarketListPage() {
     closed: matchingMarkets.filter((market) => market.tradingStatus === 'closed').length,
   };
   const visibleMarkets = status === 'all' ? matchingMarkets : matchingMarkets.filter((market) => market.tradingStatus === status);
-  if (order !== 'default') visibleMarkets.sort((a, b) => sortValue(a, order) - sortValue(b, order));
+  if (order !== 'default') visibleMarkets.sort((a, b) => sortValue(a, order, now) - sortValue(b, order, now));
   const hasFilters = query !== '' || status !== 'all' || order !== 'default';
 
   function updateFilters(changes: Partial<ListFilters>) {
@@ -150,11 +155,12 @@ export function MarketListPage() {
   return (
     <div className="market-list">
       <PageHeading title="Polymarket 预测市场" description="查看二元市场的隐含概率、结算规则与兑付结果。">
-        {isFixture ? <FixtureBadge /> : <button className="secondary-button" type="button" disabled={busy}
-          onClick={() => { void revalidator.revalidate(); }} title="列表缓存 60 秒" aria-label="刷新列表">
+        {isFixture ? <FixtureBadge /> : <button className="secondary-button" type="button" disabled={busy || refresh.retrying}
+          onClick={refresh.retry} title="列表缓存 60 秒" aria-label="刷新列表">
           <RefreshCw size={15} aria-hidden="true" /><span>刷新列表</span>
         </button>}
       </PageHeading>
+      <RefreshNotice subject="预测市场列表" refresh={refresh} />
 
       {hasTopics && <nav className="market-topics" aria-label="市场分类">
         {(Object.keys(marketTopics) as MarketTopic[]).map(value => {
@@ -283,6 +289,7 @@ export function MarketListPage() {
                     <td role="cell" className="market-cell-date">
                       <span className="market-field-label" aria-hidden="true">结束时间</span>
                       <MarketTime value={market.marketEndUtc} />
+                      {pastScheduledEnd(market, now) && <small className="market-overdue">已到预定时间</small>}
                     </td>
                   </tr>
                 );

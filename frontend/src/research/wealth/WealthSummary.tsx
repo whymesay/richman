@@ -1,10 +1,11 @@
 import { ArrowUpRight, ShieldCheck, Wallet } from 'lucide-react';
 import { Link } from 'react-router';
-import { FixtureBadge } from '../../shared/display';
+import { FixtureBadge, UtcTime } from '../../shared/display';
 import { TrendLine } from '../../shared/TrendLine';
 import { AmountPrivacy, useHiddenAmounts } from '../AmountPrivacy';
 import { formatNumber, ratio } from '../ui';
-import type { WealthOverview } from './contract';
+import { exclusionReasons } from './contract';
+import type { WealthOverview, WealthValuation } from './contract';
 import './wealth.css';
 
 const mask = '••••••';
@@ -27,7 +28,45 @@ function BalanceTrend({ history, currency }: { history: WealthOverview['history'
   </Link>;
 }
 
-export function WealthSummary({ data, home = false }: { data: WealthOverview; home?: boolean }) {
+function PricingBasis({ current, closing, compact }: {
+  current: WealthValuation; closing: WealthValuation; compact: boolean;
+}) {
+  if (current === closing) return null;
+  const positions = closing.items.filter(item => item.category === 'equity' || item.category === 'crypto');
+  const live = new Map(current.items.map(item => [item.id, item]));
+  const updated = positions.filter(item => live.get(item.id)?.updatedAt !== item.updatedAt);
+  const included = updated.flatMap(item => {
+    const row = live.get(item.id);
+    return row?.value != null && row.updatedAt ? [row.updatedAt] : [];
+  });
+  const newest = included.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  const close = closing.totals?.netWorth;
+  const difference = close != null && current.totals
+    ? (Math.round(current.totals.netWorth * 100) - Math.round(close * 100)) / 100 : null;
+  return <div className="wealth-basis">
+    <div className="finance-meta">
+      <span>{included.length}/{positions.length} 项持仓按新报价估值</span>
+      {newest && <UtcTime value={newest} seconds />}
+    </div>
+    {!compact && <details>
+      <summary>
+        {close == null ? '收盘快照资料不全，查看原因' : <>收盘快照估值 <b>{formatNumber(close)} {current.currency}</b></>}
+        {difference != null && <span>当前差额 {difference > 0 && '+'}{formatNumber(difference)}</span>}
+      </summary>
+      <p>快照按归档收盘价保存。以下为报价已更新或尚缺估值的持仓，金额均为 {current.currency}。</p>
+      <ul aria-label="快照持仓估值">
+        {positions.filter(item => item.excluded || live.get(item.id)?.updatedAt !== item.updatedAt).map(item =>
+          <li key={item.id}>
+            <span>{item.name}{item.updatedAt && <small><UtcTime value={item.updatedAt} /></small>}</span>
+            <span>收盘 {item.excluded ? exclusionReasons[item.excluded] : formatNumber(item.value)}
+              <small>当前 {formatNumber(live.get(item.id)?.value)}</small></span>
+          </li>)}
+      </ul>
+    </details>}
+  </div>;
+}
+
+export function WealthSummary({ data, home = false, closing }: { data: WealthOverview; home?: boolean; closing: WealthValuation }) {
   const hidden = useHiddenAmounts();
   const { current: { totals, currency, items, demo }, history } = data;
   const latest = history.at(-1);
@@ -57,6 +96,7 @@ export function WealthSummary({ data, home = false }: { data: WealthOverview; ho
       </div>
       {!hidden && history.length > 1 && <BalanceTrend history={history} currency={currency} />}
     </div>
+    <PricingBasis key={currency} current={data.current} closing={closing} compact={home || hidden} />
     <dl className="wealth-totals">
       <div><dt>总资产</dt><dd>{hidden ? mask : formatNumber(totals?.assets)}</dd></div>
       <div><dt>总负债</dt><dd>{hidden ? mask : formatNumber(totals?.liabilities)}</dd></div>

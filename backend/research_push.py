@@ -132,6 +132,9 @@ class WebPushService:
     def delete_subscription(self, endpoint: str) -> bool:
         return self.store.delete_push_subscription(endpoint)
 
+    def registration(self, endpoint: str, keys: dict[str, str]) -> tuple[bool, bool]:
+        return self.store.push_registration(endpoint, keys)
+
     def count(self) -> int:
         return self.store.push_subscription_count()
 
@@ -185,38 +188,50 @@ def _fresh_priority(dashboard: Any) -> list[Any]:
             if item.level == "priority" and any(instrument_id in fresh_ids for instrument_id in item.instrumentIds)]
 
 
+def _deliver_autopilot_changes(
+    engine: Any, service: WebPushService, dashboard_factory: Callable[[Any], Any], previous_revision: int | None,
+) -> int | None:
+    """Baseline each preference change and never replay signals from a muted period."""
+    if not service.count():
+        return None
+    revision, saved = service.store.autopilot_preferences()
+    if saved and not saved.get("notifyBrowser", True):
+        return None
+    dashboard = dashboard_factory(engine)
+    if (dashboard.dataMode != "live" or not dashboard.preferences.notifyBrowser
+            or dashboard.preferences.revision != revision):
+        return None
+    for item in _fresh_priority(dashboard):
+        fingerprint = f"{item.id}:{item.action}"
+        if service.store.push_event_seen(fingerprint):
+            continue
+        if previous_revision != revision:
+            service.store.record_push_event(fingerprint)
+            continue
+        # A slow read can overlap a change to the saved notification preference.
+        if service.store.autopilot_preferences()[0] != revision:
+            return None
+        deliveries = service.send_all({
+            "kind": item.kind,
+            "title": "Richman · 研究提醒",
+            "body": "有新的优先线索，请打开终端复核。",
+            "url": "/autopilot",
+            "notificationId": sha256(fingerprint.encode()).hexdigest(),
+        })
+        if any(delivery.sent for delivery in deliveries):
+            service.store.record_push_event(fingerprint)
+    return revision
+
+
 async def autopilot_push_loop(engine: Any, service: WebPushService, dashboard_factory: Callable[[Any], Any]) -> None:
     """Send newly observed live autopilot actions while the backend stays running."""
     import asyncio
     from fastapi.concurrency import run_in_threadpool
 
-    initialized = False
+    revision = None
     while True:
         try:
-            if service.count() > 0:
-                dashboard = await run_in_threadpool(dashboard_factory, engine)
-                if dashboard.dataMode == "live":
-                    priority = _fresh_priority(dashboard)
-                    for item in priority:
-                        fingerprint = f"{item.id}:{item.action}"
-                        seen = service.store.push_event_seen(fingerprint)
-                        if not initialized:
-                            if not seen:
-                                service.store.record_push_event(fingerprint)
-                            continue
-                        if seen:
-                            continue
-                        payload = {
-                            "kind": item.kind,
-                            "title": item.title,
-                            "body": item.detail,
-                            "url": "/autopilot",
-                            "notificationId": item.id,
-                        }
-                        deliveries = await run_in_threadpool(service.send_all, payload)
-                        if any(delivery.sent for delivery in deliveries):
-                            service.store.record_push_event(fingerprint)
-                    initialized = True
+            revision = await run_in_threadpool(_deliver_autopilot_changes, engine, service, dashboard_factory, revision)
         except asyncio.CancelledError:
             raise
         except Exception:

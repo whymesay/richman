@@ -1,6 +1,5 @@
 from datetime import timedelta
 from unittest import TestCase
-from unittest.mock import patch
 
 from backend.research_agent import Investigation, collect
 from backend.research_grid_demand import watch
@@ -122,17 +121,14 @@ class ContextTest(TestCase):
         self.assertIsNone(incident("RESOLVED: " + self.title))
 
     def test_cloud_selects_newest_update_of_same_incident(self):
-        import json
-        entry = dict(title=self.title, url="https://status.cloud.google.com/incidents/xyz",
-                     published=(NOW - 4*HOUR).isoformat(), updated=(NOW - HOUR).isoformat())
-        changed = dict(entry, title="RESOLVED: " + self.title, updated=NOW.isoformat())
-        with (patch("backend.research_radar_feeds.ready", return_value=True),
-              patch("backend.research_radar_feeds.shutil.which", return_value="node"),
-              patch("backend.research_radar_feeds.subprocess.run") as run):
-            run.return_value.stdout = json.dumps([entry, changed]).encode()
-            run.return_value.returncode = 0
-            items = parse_titles("cloud", b"<feed><entry/></feed>", NOW)
-            self.assertEqual(len(items), 1)
-            self.assertTrue(items[0].updatedOnly)
-            self.assertTrue(resolved(items[0].title))
-            self.assertEqual(items[0].at, NOW)
+        def incident_entry(title, updated):
+            return f"""<entry><title>{title}</title><link href="/incidents/xyz"/>
+                <published>{(NOW - 4*HOUR).isoformat()}</published>
+                <updated>{updated.isoformat()}</updated></entry>"""
+        feed = (f"<feed>{incident_entry(self.title, NOW-HOUR)}"
+                f"{incident_entry('RESOLVED: ' + self.title, NOW)}</feed>")
+        items = parse_titles("cloud", feed.encode(), NOW)
+        self.assertEqual(len(items), 1)
+        self.assertTrue(items[0].updatedOnly)
+        self.assertTrue(resolved(items[0].title))
+        self.assertEqual(items[0].at, NOW)

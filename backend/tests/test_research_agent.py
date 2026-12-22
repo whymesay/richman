@@ -278,7 +278,7 @@ class InvestigationTest(TestCase):
         self.assertEqual(self.check(), "ready")
         from types import SimpleNamespace
         from backend.research_radar_api import dashboard
-        engine = SimpleNamespace(public_store=self.store, now=lambda: self.now, radar_enabled=True, local_impact_available=False,
+        engine = SimpleNamespace(public_store=self.store, now=lambda: self.now, radar_enabled=True, aihot_enabled=False, local_impact_available=False,
                                  integrations=SimpleNamespace(values={"RICHMAN_RADAR_ENABLED": "1"}))
         with patch.dict(os.environ, {"RICHMAN_DATA_MODE": "live"}):
             case, = dashboard(engine, queue="opportunity").events
@@ -392,7 +392,7 @@ class InvestigationTest(TestCase):
 
         self.invoke.side_effect = research
         self.assertEqual(self.check(), "ready")
-        engine = SimpleNamespace(public_store=self.store, now=lambda: self.now, radar_enabled=True, local_impact_available=False,
+        engine = SimpleNamespace(public_store=self.store, now=lambda: self.now, radar_enabled=True, aihot_enabled=False, local_impact_available=False,
                                  integrations=SimpleNamespace(values={"RICHMAN_RADAR_ENABLED": "1"}))
         with patch.dict(os.environ, {"RICHMAN_DATA_MODE": "live"}), self.store.connect() as db:
             task, = missions(db, self.now)

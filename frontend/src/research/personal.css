@@ -147,3 +147,7 @@
   .portfolio-positions .ui-table tr > :is(td, th):first-child { min-width: 5.25rem; }
   .portfolio-positions .icon-control { width: 40px; height: var(--control-height); }
 }
+
+.portfolio-asof strong { font-size: .86rem; font-weight: 600; margin-inline-end: 6px; font-variant-numeric: tabular-nums; }
+.portfolio-positions .record-contribution time { display: block; margin-top: 3px; }
+.portfolio-positions .position-move { display: block; font-size: .75rem; font-weight: 500; margin-top: 4px; }

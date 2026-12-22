@@ -1,4 +1,0 @@
-    { id: "federal-reserve", pattern: /federal reserve|\bfomc\b|美联储/i },
-    { id: "us-eia", pattern: /energy information administration|\beia\b|能源信息署/i },
-    { id: "micron", pattern: /micron technology|\bmicron\b|美光/i },
-    { id: "pjm", pattern: /\bpjm\b/i },

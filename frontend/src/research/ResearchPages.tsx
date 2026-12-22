@@ -1,3 +1,5 @@
+import { QuoteDisplaySetting } from '../shared/QuoteDisplay';
+import { formatPrice } from '../shared/price';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
@@ -11,13 +13,12 @@ import type { MarketDetail } from '../prediction-markets/contract';
 import { DateInput } from '../shared/date-field';
 import { UtcTime, safeSourceUrl } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
-import { useAutoRefresh } from '../shared/useAutoRefresh';
 import { WatchlistPanel } from './WatchlistPanel';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
 import type { Instrument } from '../stocks/contract';
 import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
-import { agentTaskEventsPath, cancelAgentTask, loadAgentMonitor, readResearch, readTasks, retryAgentTask, syncCpi, writeResearch } from './api';
+import { readMacroPage, readResearch, readTasks, syncCpi, writeResearch } from './api';
 import { WorkspaceDates } from './WorkspaceDates';
 import { AnswerList } from './AnswerHistory';
 import { MacroCalendar, MacroDetailsButton, MacroExplorer } from './MacroExplorer';
@@ -29,20 +30,22 @@ import './workspace.css';
 import { FeedRoutes } from './FeedRoutes';
 import { EventFeed } from './EventFeed';
 import type {
-  AgentTaskMonitor, AgentTaskResult, CalendarSubscription, CounterEvidenceDecision, CpiSync, Evidence, FinancialEvent, Hypothesis, MacroSeries,
+  CalendarSubscription, CounterEvidenceDecision, CpiSync, Evidence, FinancialEvent, Hypothesis, MacroSeries,
   Monitor, MonitorDraft, Period,
   Report, Stance, Thesis, ThesisDraft, ThesisEvidence, ThesisStatus, Trigger, WorkspaceResult,
 } from './contract';
 import { fredProvider, getMacroSource, hasMacroProvider, macroSeries, macroStatusLabel, macroUnit } from './macroSources';
 import { citedInstruments, claimPath, correlationDraft, dispositionLabel, eventDraftPath, reportPath, thesisPath } from './researchActions';
-import type { EvidenceLinkFor } from './ui';
+import { AgentQueuePanel, AgentTaskAnswer } from './AgentTasks';
+import { MonitorPreview } from './MonitorPreview';
+import { useWorkspaceEvidence } from './WorkspaceEvidence';
 import {
   ArchiveForm, ArchivePager, ArchivedClaim, Claims, CounterEvidenceActions, DataTable, EvidenceLinks,
-  EvidenceRow, Feedback, InstrumentOptions, LocalTime, MethodLabel, NewResearchNotice, Panel, SourcesTable,
+  Feedback, InstrumentOptions, MethodLabel, NewResearchNotice, Panel, SourcesTable,
   ThesisReviewDetails, archiveClearPath, formatNumber, periodLabel, sourceLabel, thesisLabel, triggerLabel,
   useResearchAction,
 } from './ui';
-import { useVisibleResearch } from './useVisibleResearch';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 
 const splitLines = (value: string) => value.split(/[\n,，]/).map((line) => line.trim()).filter(Boolean);
 const statusOptions = Object.entries(thesisLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>);
@@ -60,6 +63,7 @@ const runReason: Record<string, string> = {
   probability_market_closed: '合约已关闭或到期',
   probability_unavailable: '暂无合格盘口',
   no_new_signal: '本轮暂无新信号', run_interrupted: '服务中断', research_failed: '研究执行失败',
+  outside_market_session: '已错过交易时段，跳过本次检查',
 };
 const deliveryLabel = { pending: '待发送', sent: '已送达', retry: '待重试' };
 
@@ -68,7 +72,9 @@ export function IntelligencePage() {
   const [query] = useSearchParams();
   const filtered = [...query].some(([name, value]) => name !== 'limit' && name !== 'cursor' && Boolean(value));
   const countLabel = `本页 ${events.length} 条`;
-  return <><PageHeading title="情报中心" description="按发布时间排列。点击标题查看原文，展开事件核对证据与影响。" />
+  return <><PageHeading title="情报中心" description="按发布时间排列。点击标题查看原文，展开事件核对证据与影响。">
+    <Link className="secondary-button" to="/intelligence/news"><Newspaper size={16} aria-hidden="true" />新闻档案</Link>
+  </PageHeading>
     <div className="research-grid intelligence-layout">
       <Panel title="筛选情报">
         <ArchiveForm instruments={instruments} theses={theses} monitors={monitors} eventFilters />
@@ -263,7 +269,7 @@ export function ThesisPage() {
           actions={<Link className="secondary-button" to="/intelligence">前往情报中心</Link>} />}
         {!!selected?.counterEvidenceDecisions?.length && <CounterEvidenceHistory thesis={selected} />}
         {revisions.length > 0 && <Panel title="修订时间线"><ol className="research-list">{revisions.map((version) => <li className="research-list-item" key={version.revision}>
-          <details className="research-details"><summary>版本 {version.revision} · <LocalTime value={version.updatedAt} /> · {thesisLabel[version.status]}</summary>
+          <details className="research-details"><summary>版本 {version.revision} · <UtcTime value={version.updatedAt} /> · {thesisLabel[version.status]}</summary>
             <p>{version.updateNote ?? version.description}</p>
             <ul className="research-claims">{version.hypotheses.map((hypothesis, index) => <li key={index}>{hypothesis.text} · {thesisLabel[hypothesis.status]}
               {hypothesis.nextCheck && ` · ${hypothesis.nextCheck}`}</li>)}</ul>
@@ -284,7 +290,12 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
   const task = useResearchAction();
   const tracking = draft.polymarketTracking;
   const [trigger, setTrigger] = useState(draft.trigger);
+  const [period, setPeriod] = useState(draft.period);
+  const [interval, setIntervalText] = useState(String(draft.intervalMinutes));
+  const [enabled, setEnabled] = useState(draft.enabled);
+  const repeated = ['interval', 'probability', 'signal', 'intraday'].includes(trigger);
   const [mode, setMode] = useState(tracking?.mode ?? 'adjacent');
+  const limit = tracking && mode === 'rolling_hour' ? 60 : trigger === 'intraday' ? 390 : 10080;
   const [withAssociation, setWithAssociation] = useState(draft.instruments.length > 0);
   const [outcome, setOutcome] = useState(draft.probabilityOutcome);
   const [loadedOutcomes, setLoadedOutcomes] = useState<string[] | null>(null);
@@ -309,7 +320,7 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
     const data = new FormData(event.currentTarget);
     const request: MonitorDraft = {
       name: String(data.get('name')), prompt: String(data.get('taskPrompt') ?? '').trim() || null,
-      trigger, period: String(data.get('period')) as Period,
+      trigger, period,
       intervalMinutes: Number(data.get('intervalMinutes') ?? draft.intervalMinutes), instruments: data.getAll('instruments').map(String),
       conditionId: String(data.get('conditionId') ?? '').trim() || null,
       probabilityOutcome: trigger === 'probability' ? outcome : 'Yes',
@@ -330,16 +341,23 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
   return <form className="research-form" onSubmit={save} onChange={task.clearProblem}>
     <div className="research-fields">
       <label className="research-field"><span>任务名称</span><input name="name" required maxLength={240} defaultValue={draft.name} /></label>
-      <label className="research-field"><span>触发方式</span><select value={trigger} disabled={!!tracking} onChange={(event) => setTrigger(event.target.value as Trigger)}>
+      <label className="research-field"><span>触发方式</span><select value={trigger} disabled={!!tracking} onChange={(event) => {
+        const value = event.target.value as Trigger;
+        setTrigger(value);
+        if (value === 'intraday' || value === 'premarket' || value === 'close' || value === 'weekly') setPeriod(value);
+      }}>
         {Object.entries(triggerLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-      <label className="research-field"><span>报告类型</span><select name="period" defaultValue={draft.period}>{Object.entries(periodLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-      {['interval', 'probability', 'signal'].includes(trigger) && <label className="research-field"><span>检查间隔（分钟）</span>
-        <input name="intervalMinutes" type="number" min={15} max={tracking && mode === 'rolling_hour' ? 60 : 10080} defaultValue={draft.intervalMinutes} required />
+      <label className="research-field"><span>报告类型</span><select name="period" value={period} onChange={event => setPeriod(event.target.value as Period)}>
+        {Object.entries(periodLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+      {repeated && <label className="research-field"><span>检查间隔（分钟）</span>
+        <input name="intervalMinutes" type="number" min={15} max={limit} value={interval} onChange={event => setIntervalText(event.target.value)} required />
       </label>}
       {!tracking && <label className="research-field"><span>标的（可多选）</span><select name="instruments" multiple size={4} defaultValue={draft.instruments}><InstrumentOptions items={instruments} /></select></label>}
       <label className="research-field"><span>关联主题</span><select name="thesisId" defaultValue={draft.thesisId ?? ''}><option value="">未关联</option>
         {theses.map((thesis) => <option key={thesis.id} value={thesis.id}>{thesis.title}</option>)}</select></label>
     </div>
+    {trigger !== 'probability' && <MonitorPreview key={trigger + interval} trigger={trigger}
+      minutes={repeated ? Number(interval) : draft.intervalMinutes} enabled={enabled} />}
     <label className="research-field"><span>跟踪要求</span><textarea name="taskPrompt" maxLength={240} defaultValue={draft.prompt ?? ''} /></label>
     {trigger === 'probability' && <fieldset className="research-fieldset"><legend>预测市场观察</legend>
       <label className="research-field"><span>Polymarket 条件 ID</span><input name="conditionId" pattern="0x[0-9a-fA-F]{64}" required
@@ -371,7 +389,7 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
         </div>
       </div>
     </fieldset>}
-    <div className="research-actions"><label><input type="checkbox" name="enabled" defaultChecked={draft.enabled} /> 启用自动执行</label>
+    <div className="research-actions"><label><input type="checkbox" name="enabled" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> 启用自动执行</label>
       <label><input type="checkbox" name="notify" defaultChecked={draft.notify} /> 有信号时发送通知</label></div>
     <div className="research-actions"><button type="submit" className="research-primary" aria-busy={task.busy} disabled={task.busy}>
       {task.busy ? '正在保存任务…' : draft.sourceClaim && !('id' in draft) ? '确认保存监控' : '保存任务'}</button>
@@ -379,63 +397,10 @@ function MonitorEditor({ draft, instruments, theses, market, onSaved, onCancel }
   </form>;
 }
 
-function AgentQueuePanel({ initial }: { initial: AgentTaskMonitor }) {
-  const [monitor, setMonitor] = useState(initial);
-  const [adminToken, setAdminToken] = useState('');
-  const [retrying, setRetrying] = useState<string | null>(null);
-  const [retryError, setRetryError] = useState<string | null>(null);
-  useEffect(() => setMonitor(initial), [initial]);
-  useEffect(() => {
-    if (!monitor.metrics.queued && !monitor.metrics.running) return;
-    const timer = window.setInterval(() => {
-      void loadAgentMonitor().then(setMonitor).catch(() => undefined);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [monitor.metrics.queued, monitor.metrics.running]);
-  async function retry(id: string) {
-    setRetrying(id);
-    setRetryError(null);
-    try {
-      const task = await retryAgentTask(id, adminToken);
-      setMonitor((current) => ({ ...current, tasks: current.tasks.map((item) => item.id === id ? task : item) }));
-    } catch (error) {
-      setRetryError(error instanceof Error && error.message === 'agent_admin_required'
-        ? '管理员令牌不正确。' : '任务重新排队失败。');
-    } finally {
-      setRetrying(null);
-    }
-  }
-  const metrics = monitor.metrics;
-  const statusLabel: Record<AgentTaskResult['status'], string> = {
-    queued: '排队中', running: '执行中', completed: '已完成', failed: '失败', needs_review: '待复核', cancelled: '已取消',
-  };
-  return <Panel title="自主分析队列" action={<span className="research-tag" data-tone={metrics.running ? undefined : 'quiet'}>
-    {metrics.running} / {metrics.concurrency} 执行中
-  </span>}>
-    <div className="research-meta agent-queue-metrics">
-      <span>排队 {metrics.queued}</span><span>失败 {metrics.failed}</span><span>待复核 {metrics.needsReview}</span>
-      <span>完成 {metrics.completed}</span><span>工作进程 {metrics.activeWorkers}</span>
-      {metrics.oldestQueuedAt && <span>最早排队 <UtcTime value={metrics.oldestQueuedAt} /></span>}
-      {metrics.nextRetryAt && <span>下次重试 <UtcTime value={metrics.nextRetryAt} /></span>}
-    </div>
-    {retryError && <Notice tone="warning">{retryError}</Notice>}
-    <label className="research-field agent-admin-token"><span>管理员令牌（可选）</span>
-      <input type="password" value={adminToken} onChange={(event) => setAdminToken(event.currentTarget.value)} placeholder="仅在服务端配置 RICHMAN_AGENT_ADMIN_TOKEN 时填写" />
-    </label>
-    {monitor.tasks.length ? <ul className="research-list">{monitor.tasks.slice(0, 8).map((task) => <li className="research-list-item" key={task.id}>
-      <div className="research-row-title"><strong>{task.question}</strong><span className="research-tag">{statusLabel[task.status]}</span></div>
-      <p className="research-meta"><span>优先级 {task.priority}</span><span>尝试 {task.attempts}</span><span>工具 {task.toolCalls}</span><span><UtcTime value={task.createdAt} /></span></p>
-      {(task.status === 'failed' || task.status === 'needs_review' || task.status === 'cancelled') &&
-        <button className="secondary-button" type="button" disabled={retrying === task.id} onClick={() => void retry(task.id)}>
-          {retrying === task.id ? '正在重新排队…' : '管理员重试'}
-        </button>}
-    </li>)}</ul> : <StatePanel layout="compact" title="暂无自主分析任务" />}
-  </Panel>;
-}
-
 export function AgentsPage() {
   const { tasks: initial, instruments, theses, settings, source, market, agentMonitor } = useLoaderData<typeof loadMonitors>();
   const [draft, setDraft] = useState<MonitorDraft | Monitor | null>(null);
+  const editor = useRef<HTMLDivElement>(null);
   const [version, setVersion] = useState(0);
   const [saved, setSaved] = useState(false);
   const navigate = useNavigate();
@@ -450,7 +415,8 @@ export function AgentsPage() {
   const action = useResearchAction();
   const [runId, setRunId] = useState<string | null>(null);
   const planning = action.busy && runId === null;
-  const { monitors, runs } = useVisibleResearch(initial, (_current, options) => readTasks(options), action.busy);
+  const refresh = usePageRefresh(initial, (_, signal) => readTasks({ signal, cache: 'no-store' }), action.busy ? 0 : 5_000);
+  const { monitors, runs } = refresh.data;
   const monitorNames = new Map(monitors.map(({ id, name }) => [id, name]));
   const latestReportId = runs.find((run) => run.status === 'completed')?.id;
   const initialReportId = initial.runs.find((run) => run.status === 'completed')?.id;
@@ -459,12 +425,19 @@ export function AgentsPage() {
     setDraft(item);
     setVersion((counter) => counter + 1);
   }
+  useEffect(() => {
+    if (!draft) return;
+    editor.current?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
+    editor.current?.scrollIntoView({ block: 'start' });
+  }, [draft, version]);
   return <><PageHeading title="自动研究任务" description="配置跟踪条件，查看执行记录和关联报告。">
     <Link className="research-ghost-link" to="/alerts">提醒中心</Link>
     <span className="research-tag" data-tone={settings.automatic ? undefined : 'quiet'}>
       后台调度{settings.automatic ? '运行中' : '已暂停 · 仍可手动运行'}
     </span>
+    <Link className="text-link" to="/settings?section=features">调度设置</Link>
   </PageHeading>
+    <RefreshNotice subject="研究任务" refresh={refresh} />
     <NewResearchNotice reportId={latestReportId} initialId={initialReportId} />
     <Feedback {...action} /><Feedback message={saved ? '自动研究任务已保存。' : undefined} />
     <AgentQueuePanel initial={agentMonitor} />
@@ -495,7 +468,7 @@ export function AgentsPage() {
           <button className="research-primary" type="submit" aria-busy={planning} disabled={action.busy}>
             {planning ? '正在生成配置…' : '生成任务配置'}</button></form>
         {planning && !draft && <LoadingSkeleton variant="panel" label="正在生成任务草稿…" />}
-        {draft && <div className="research-subsection"><h3>{'id' in draft ? '编辑配置' : '确认配置'}</h3>
+        {draft && <div className="research-subsection monitor-draft" ref={editor}><h3>{'id' in draft ? '编辑配置' : '确认配置'}</h3>
           <MonitorEditor key={version} draft={draft} instruments={instruments} theses={theses} onCancel={() => setDraft(null)}
             onSaved={() => { setDraft(null); setSaved(true); }} />
         </div>}
@@ -509,18 +482,25 @@ export function AgentsPage() {
           return <li className="research-list-item" key={monitor.id}>
             <div className="research-row-title"><h3>{monitor.name}</h3>
               <span className="research-tag" data-tone={monitor.enabled ? undefined : 'quiet'}>{monitor.enabled ? '已启用' : expired ? '已到期' : '已暂停'}</span></div>
-            <p className="research-meta"><span>{triggerLabel[monitor.trigger]}</span>
-              {monitor.enabled && <span>下次例行 <LocalTime value={monitor.nextRunAt} /></span>}
+            <p className="research-meta"><span>{triggerLabel[monitor.trigger]}
+              {monitor.trigger === 'interval' && ' · 全天'}
+              {['interval', 'intraday', 'signal'].includes(monitor.trigger) && ` · 每 ${monitor.intervalMinutes} 分钟`}</span>
+              <span>{periodLabel[monitor.period]}报告</span>
+              {monitor.enabled && settings.automatic && <span>下次例行 <UtcTime value={monitor.nextRunAt} /></span>}
+              {monitor.enabled && !settings.automatic && <span>等待开启后台调度</span>}
               {monitor.sourceClaim && <Link className="text-link" to={claimPath(monitor.sourceClaim)}>原研究结论</Link>}
               {monitor.trigger === 'probability' && monitor.conditionId && <Link className="text-link" to={marketDetailPath(monitor.conditionId)}>
                 查看合约 · {monitor.probabilityOutcome}
               </Link>}</p>
             {tracking && <p className="research-meta"><span>{probabilityModeLabel[tracking.mode ?? 'adjacent']}</span>
               {deadline && <span>截止 <UtcTime value={deadline} /></span>}</p>}
-            {monitor.lastSuccessAt && <p className="research-meta"><span>最近成功 <LocalTime value={monitor.lastSuccessAt} /></span></p>}
+            {monitor.lastSuccessAt && <p className="research-meta"><span>最近成功 <UtcTime value={monitor.lastSuccessAt} /></span></p>}
             {monitor.lastError && <p className="research-meta"><span>{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次</span>
-              {monitor.nextRetryAt && <span>下次重试 <LocalTime value={monitor.nextRetryAt} /></span>}</p>}
+              {monitor.nextRetryAt && <span>下次重试 <UtcTime value={monitor.nextRetryAt} /></span>}</p>}
             <div className="research-actions research-row-actions"><button className="secondary-button" type="button" aria-label={`编辑 ${monitor.name}`} disabled={!!sourceDraft || planning} onClick={() => startEdit(monitor)}>编辑</button>
+              {monitor.id === 'sys-intraday' && monitor.trigger === 'interval' &&
+                <button className="text-link" type="button" disabled={!!sourceDraft || planning}
+                  onClick={() => startEdit({ ...monitor, trigger: 'intraday' })}>预览仅盘中执行</button>}
               <button className="secondary-button" type="button" aria-label={`${running ? '正在运行' : '立即运行'} ${monitor.name}`}
                 aria-busy={running} disabled={action.busy || expired} onClick={() => void action.execute(async () => {
                 setRunId(monitor.id);
@@ -532,7 +512,7 @@ export function AgentsPage() {
     </div>
     <div className="research-following"><Panel title="最近执行" action={<Link className="text-link" to="/history">研究历史 ↗</Link>}>
       {runs.length ? <DataTable labels={['时间', '任务', '类型', '执行状态', '详情', '通知']} caption="自动和手动研究运行">
-        {runs.map((run) => <tr key={run.id}><th scope="row"><LocalTime value={run.startedAt} /></th>
+        {runs.map((run) => <tr key={run.id}><th scope="row"><UtcTime value={run.startedAt} /></th>
           <td>{run.taskId ? monitorNames.get(run.taskId) ?? '—' : '手动研究'}</td>
           <td>{periodLabel[run.period]}{run.retryAttempt > 0 && ` · 重试 ${run.retryAttempt}`}</td>
           <td><span className="research-tag" data-tone={run.status === 'failed' ? 'danger' : run.status === 'skipped' ? 'quiet' : undefined}>
@@ -541,7 +521,7 @@ export function AgentsPage() {
           <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : runReason[run.reason ?? ''] ?? '—'}</td>
           <td>{run.deliveries.length ? <ul className="research-list">{run.deliveries.map((delivery) => <li key={`${delivery.signalId}:${delivery.channelId}`}>
             {delivery.channel} · {deliveryLabel[delivery.status]}
-            {delivery.status === 'retry' && delivery.nextAttemptAt && <> · <LocalTime value={delivery.nextAttemptAt} /></>}
+            {delivery.status === 'retry' && delivery.nextAttemptAt && <> · <UtcTime value={delivery.nextAttemptAt} /></>}
           </li>)}</ul> : '—'}</td></tr>)}
       </DataTable> : <StatePanel layout="compact" title="暂无执行记录" />}
     </Panel></div>
@@ -549,8 +529,9 @@ export function AgentsPage() {
 }
 
 export function MacroPage() {
-  const { source, settings } = useLoaderData<typeof loadMacro>();
-  useAutoRefresh(5 * 60_000);
+  const initial = useLoaderData<typeof loadMacro>();
+  const refresh = usePageRefresh(initial, (_, signal) => readMacroPage(signal), 5 * 60_000);
+  const { source, settings } = refresh.data;
   const [vintage, setVintage] = useState<MacroSeries | null>(null);
   const [vintageDate, setVintageDate] = useState('');
   const task = useResearchAction();
@@ -594,6 +575,7 @@ export function MacroPage() {
     {configured && <RefreshReport initial={!hasPlot} />}
   </PageHeading>
     <div className="research-stack">
+      <RefreshNotice subject="宏观数据" refresh={refresh} />
       {hasPlot ? <>
         <MacroExplorer source={source} />
         <details className="macro-details"><MacroDetailsButton />{observationsTable}</details>
@@ -643,7 +625,7 @@ export function WorkspacePage() {
   const draft = result || agentTask ? '' : correlationDraft(query);
   const [question, setQuestion] = useState(draft);
   const [mode, setMode] = useState<'workspace' | 'agent'>(agentTask ? 'agent' : 'workspace');
-  const [template, setTemplate] = useState<'cross_asset' | null>(agentTask?.template ?? null);
+  const [template, setTemplate] = useState<'cross_asset' | null>(null);
   const [priority, setPriority] = useState(agentTask?.priority ?? 50);
   useEffect(() => { if (!result && !agentTask) setQuestion(draft); }, [draft, result, agentTask]);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -654,9 +636,7 @@ export function WorkspacePage() {
     {(result || agentTask) && <button type="button" className="research-primary" onClick={() => input.current?.focus()}>
       <Plus size={16} aria-hidden="true" />继续提问
     </button>}
-    <Link className="research-ghost-link" to="/workspace/claude/board">投研速览</Link>
-    <Link className="research-ghost-link" to="/workspace/claude"><Bot size={16} aria-hidden="true" />Claude 公开数据研判</Link>
-    <Link className="research-ghost-link" to="/workspace/claude/review">研判复核</Link>
+    <Link className="research-ghost-link" to="/agents#analysis-queue">自主分析队列</Link>
     <Link className="research-ghost-link" to={{ pathname: '/workspace/history', search: state?.answerSearch ?? '' }}>
       <History size={16} aria-hidden="true" />AI 研究历史
     </Link>
@@ -669,7 +649,7 @@ export function WorkspacePage() {
           <Form className="research-form workspace-composer" method="post">
             <div className="workspace-mode-switch" role="group" aria-label="研究模式">
               <button type="button" className={mode === 'workspace' ? 'button-quiet is-active' : 'button-quiet'}
-                aria-pressed={mode === 'workspace'} onClick={() => setMode('workspace')} disabled={busy}>规则研究</button>
+                aria-pressed={mode === 'workspace'} onClick={() => { setMode('workspace'); setTemplate(null); }} disabled={busy}>规则研究</button>
               <button type="button" className={mode === 'agent' ? 'button-quiet is-active' : 'button-quiet'}
                 aria-pressed={mode === 'agent'} onClick={() => setMode('agent')} disabled={busy}>自主分析</button>
             </div>
@@ -680,6 +660,10 @@ export function WorkspacePage() {
                 <option value="80">高</option><option value="50">普通</option><option value="20">低</option>
               </select>
             </label>}
+            {mode === 'agent' && <p className="research-muted">
+              {template && <>已选跨资产共振模板　<button type="button" disabled={busy} className="text-link" onClick={() => setTemplate(null)}>移除模板</button><br /></>}
+              自主分析会使用已配置的研究模型，可能产生费用。请勿输入凭据或个人资金。<Link to="/settings?section=models" className="text-link">模型设置</Link>
+            </p>}
             <div className="workspace-input">
               <textarea aria-label="研究问题" ref={input} name="question" rows={3} required maxLength={240}
                 value={question} onChange={(event) => setQuestion(event.currentTarget.value)}
@@ -703,6 +687,7 @@ export function WorkspacePage() {
                   setQuestion(prompt);
                   setTemplate(templateId ?? null);
                   if (templateId) setMode('agent');
+                  else if (template) setMode('workspace');
                   input.current?.focus();
                 }}>
                 <Icon size={16} aria-hidden="true" />{label}<ArrowUpRight size={15} aria-hidden="true" />
@@ -711,6 +696,11 @@ export function WorkspacePage() {
             </div>
           </Form>
           <Feedback problem={feedback?.problem} />
+          <nav className="workspace-related" aria-label="公开数据研究">
+            <Link className="text-link" to="/workspace/claude/board">投研速览</Link>
+            <Link className="text-link" to="/workspace/claude"><Bot size={16} aria-hidden="true" />Claude 公开数据研判</Link>
+            <Link className="text-link" to="/workspace/claude/review">研判复核</Link>
+          </nav>
           <details className="research-details">
             <summary>用 Claude Code 研究离线样例</summary>
             <p className="research-note">在项目根目录运行 <code>bash scripts/claude_sample.sh</code>。需要本机安装 Claude Code 和后端依赖。只读 MCP 会生成独立的临时样例库。</p>
@@ -730,74 +720,6 @@ export function WorkspacePage() {
         </Panel>)}
     </div>
   </>;
-}
-
-const agentTaskStatusLabel: Record<AgentTaskResult['status'], string> = {
-  queued: '排队中', running: '执行中', completed: '已完成', failed: '执行失败', needs_review: '待人工复核', cancelled: '已取消',
-};
-
-function AgentTaskClaims({ title, claims, evidence }: {
-  title: string; claims: NonNullable<AgentTaskResult['reading']>['summary']; evidence: Evidence[];
-}) {
-  const titles = new Map(evidence.map(item => [item.id, item.title]));
-  return <section className="research-subsection"><h3>{title}</h3>
-    {claims.length ? <ul className="research-claims">{claims.map((claim, index) => <li key={index}>
-      {claim.text}<span className="research-citations" aria-label="引用证据">
-      {claim.evidenceIds.map(id => <a className="research-tag" href={`#agent-evidence-${encodeURIComponent(id)}`}
-        title={titles.get(id) ?? id} key={id}>{id}</a>)}
-      </span>
-    </li>)}</ul> : <p className="research-muted">暂无结论。</p>}
-  </section>;
-}
-
-function AgentTaskAnswer({ result }: { result: AgentTaskResult }) {
-  const [task, setTask] = useState(result);
-  const [cancelling, setCancelling] = useState(false);
-  useEffect(() => {
-    setTask(result);
-    if (result.status !== 'queued' && result.status !== 'running') return;
-    const stream = new EventSource(agentTaskEventsPath(result.id));
-    stream.onmessage = event => {
-      const next = JSON.parse(event.data) as AgentTaskResult;
-      setTask(next);
-      if (next.status !== 'queued' && next.status !== 'running') stream.close();
-    };
-    return () => stream.close();
-  }, [result.id]);
-  const reading = task.reading;
-  const active = task.status === 'queued' || task.status === 'running';
-  async function cancel() {
-    setCancelling(true);
-    try { setTask(await cancelAgentTask(task.id)); } finally { setCancelling(false); }
-  }
-  return <Panel title={reading?.headline ?? '自主分析任务'} action={<span className="workspace-task-actions">
-    <span className="research-tag">{agentTaskStatusLabel[task.status]}</span>
-    {active && <button type="button" className="button-quiet" onClick={() => void cancel()} disabled={cancelling}>
-      {cancelling ? '正在取消…' : '取消任务'}
-    </button>}
-  </span>}>
-    <div className="research-origin"><p>{task.question}</p>
-      <p className="research-meta"><span>模型 {task.model ?? '—'}</span><span>轮次 {task.rounds}</span><span>工具调用 {task.toolCalls}</span><span>保存于 <UtcTime value={task.createdAt} /></span></p>
-    </div>
-    {reading && <>
-      <AgentTaskClaims title="核心判断" claims={reading.summary} evidence={task.evidence} />
-      <AgentTaskClaims title="风险与反例" claims={reading.risks} evidence={task.evidence} />
-      <AgentTaskClaims title="下一步核查" claims={reading.nextChecks} evidence={task.evidence} />
-      <AgentTaskClaims title="待验证判断" claims={reading.pendingJudgments ?? []} evidence={task.evidence} />
-    </>}
-    <section className="research-subsection"><h3>工具轨迹</h3>
-      {task.steps.length ? <ol className="research-list">{task.steps.map((step, index) => <li className="research-list-item" key={`${step.round}-${step.tool}-${index}`}>
-        <strong>第 {step.round} 轮 · {step.tool}</strong><p className="research-muted">{step.status === 'ok' ? '成功' : `失败 · ${step.error ?? '未知错误'}`} · {step.durationMs} ms
-          {step.evidenceIds.length > 0 && ` · ${step.evidenceIds.length} 条证据`}</p>
-      </li>)}</ol> : <p className="research-muted">模型尚未调用工具。</p>}
-    </section>
-    {task.evidence.length > 0 && <section className="research-subsection"><h3>证据目录</h3><ul className="research-list">
-      {task.evidence.map(item => <li className="research-list-item" id={`agent-evidence-${encodeURIComponent(item.id)}`} key={item.id}><strong>{item.title}</strong>
-        <p className="research-muted">{item.id} · {item.source}{item.value !== null ? ` · ${formatNumber(item.value)} ${item.unit ?? ''}` : ''}</p>
-      </li>)}
-    </ul></section>}
-    {task.limitations.length > 0 && <p className="research-note">局限 · {task.limitations.join('；')}</p>}
-  </Panel>;
 }
 
 const workspaceTemplates = [
@@ -841,37 +763,7 @@ function WorkspacePlanDetails({ plan, headline }: { plan: NonNullable<WorkspaceR
 }
 
 function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const drawer = useRef<HTMLDialogElement>(null);
-  const drawerBody = useRef<HTMLDivElement>(null);
-  const closeButton = useRef<HTMLButtonElement>(null);
-  const evidenceId = new URLSearchParams(location.hash.slice(1)).get('evidence');
-  const selected = evidenceId === null ? undefined : result.evidence.find(({ id }) => id === evidenceId);
-  const openedFromAnswer = location.state?.workspaceEvidence === result.id;
-  const evidenceLink: EvidenceLinkFor = (id) => ({
-    to: { search: location.search, hash: `#evidence=${encodeURIComponent(id)}` },
-    replace: evidenceId !== null, preventScrollReset: true,
-    state: { workspaceEvidence: evidenceId === null || openedFromAnswer ? result.id : null },
-  });
-
-  useEffect(() => {
-    const panel = drawer.current;
-    if (!panel) return;
-    if (evidenceId === null) {
-      panel.close();
-      return;
-    }
-    if (!panel.open) panel.showModal();
-    drawerBody.current?.scrollTo(0, 0);
-    closeButton.current?.focus();
-  }, [evidenceId]);
-
-  function closeEvidence() {
-    if (openedFromAnswer) void navigate(-1);
-    else void navigate({ search: location.search }, { replace: true, preventScrollReset: true });
-  }
-
+  const { evidenceLink, dialog } = useWorkspaceEvidence(result);
   const evidenceTitles = new Map(result.evidence.map(({ id, title }) => [id, title]));
   return <>
     <Panel title={result.reading.headline} action={<MethodLabel method={result.method} />}>
@@ -890,9 +782,9 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
             {finding.earningsWindows.map((row) => <tr key={row.evidenceId}>
               <th scope="row"><Link className="text-link" {...evidenceLink(row.evidenceId)}>
                 {evidenceTitles.get(row.evidenceId) ?? '查看公告'}</Link></th>
-              <td>{row.sessionDates[0]} · {formatNumber(row.baselineClose)}</td>
+              <td>{row.sessionDates[0]} · {formatPrice(row.baselineClose)}</td>
               <td>{row.sessionDates[1]}</td>
-              <td>{row.sessionDates.at(-1)} · {formatNumber(row.endClose)}</td>
+              <td>{row.sessionDates.at(-1)} · {formatPrice(row.endClose)}</td>
               <td>{row.returnRatio === null ? `缺少 ${row.missingSessions.join('、')} 日线` : `${(row.returnRatio * 100).toFixed(2)}%`}</td>
             </tr>)}
           </DataTable>}
@@ -909,17 +801,7 @@ function WorkspaceAnswer({ result }: { result: WorkspaceResult }) {
       {result.limitations.map((item) => <p key={item} className="research-muted">{item}</p>)}
       {result.reportId && <Link className="text-link" to={`/history/${result.reportId}`}>基础研究报告 ↗</Link>}
     </Panel>
-    <dialog ref={drawer} className="ui-dialog" data-placement="end" aria-labelledby="workspace-evidence-title"
-      onCancel={(event) => { event.preventDefault(); closeEvidence(); }}>
-      <header className="ui-dialog-head">
-        <h2 id="workspace-evidence-title">引用证据</h2>
-        <button ref={closeButton} className="secondary-button" type="button" onClick={closeEvidence}>返回问答</button>
-      </header>
-      <div className="ui-dialog-body" ref={drawerBody}>
-        {selected ? <ul className="research-list"><EvidenceRow item={selected} evidence={result.evidence} evidenceLink={evidenceLink} /></ul>
-          : <StatePanel layout="compact" kind="missing" title="找不到本次问答的证据" />}
-      </div>
-    </dialog>
+    {dialog}
   </>;
 }
 
@@ -943,7 +825,7 @@ export function SourcesPage() {
       <Panel title="当前数据源配置">
         <dl className="research-facts research-source-config">
           <div><dt>{fredProvider}</dt><dd>{configured ? settings.credentials.includes('fred') ? '使用已保存的密钥' : '公开历史版本，无需密钥' : settings.credentials.includes('fred') ? '已保存凭据，来源未启用。' :
-            <>未配置。请在<Link className="text-link" to="/settings">系统设置</Link>填写 FRED 密钥。</>}</dd></div>
+            <>未配置。请在<Link className="text-link" to="/settings?provider=fred#api-credentials">系统设置</Link>填写 FRED 密钥。</>}</dd></div>
           {otherSources.length > 0 && <div><dt>其他已启用来源</dt><dd>{otherSources.join('、')}</dd></div>}
           <div><dt>研究标的</dt><dd>{settings.instruments.join('、') || '暂无关注标的'}</dd></div>
         </dl>
@@ -1086,6 +968,7 @@ export function SettingsPage() {
         </Link>)}
       </nav>
       <div className="research-stack">
+        {section === 'features' && settings.dataMode === 'live' && <QuoteDisplaySetting />}
         {section === 'credentials' ? <Panel title="API 凭据" headingId="api-credentials"
           action={<span className="research-tag">已配置 {settings.credentials.length} 家</span>}>
           <p className="research-note">公开行情无需密钥。密钥保存在本机，页面不会回显。后台采集也会使用供应商额度。</p>

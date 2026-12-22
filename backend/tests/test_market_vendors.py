@@ -113,6 +113,58 @@ class MarketVendorTest(TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()
 
+    def test_board_loads_only_requested_prices_and_keeps_daily_history_without_a_report(self):
+        environ.update(RICHMAN_DATA_MODE="live")
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            def row():
+                result = client.get("/api/v1/instruments/board?assetClass=equity").raise_for_status().json()
+                return next(r for r in result["rows"] if r["instrumentId"] == AAPL)
+
+            self.assertEqual(row()["closeHistory"], [])
+            self.assertEqual(self.calls, [])
+            path = f"/api/v1/instruments/{AAPL}/daily"
+            result = client.get(path).raise_for_status().json()
+            self.assertEqual((result["sessionDate"], result["return20Pct"]), ("2026-11-27", 0))
+            self.assertEqual(len(result["closeHistory"]), 21)
+            self.assertEqual(row(), result)
+            self.assertEqual(self.calls, [("yfinance", "prices", "AAPL")])
+            self.assertIsNone(client.app.state.research.store.latest())
+            client.app.state.research.now = lambda: NOW + timedelta(days=4)
+            self.assertEqual(row()["status"], "stale")
+            self.assertEqual(row()["sessionDate"], "2026-11-27")
+            client.app.state.research.now = lambda: NOW - timedelta(days=2)
+            self.assertEqual(row()["closeHistory"], [])
+            self.assertEqual(client.get("/api/v1/instruments/unknown/daily").json()["detail"], "instrument_not_found")
+            self.assertEqual(len(self.calls), 1)
+
+    def test_detail_seeds_the_directory_and_a_provider_change_clears_its_temporary_prices(self):
+        environ.update(RICHMAN_DATA_MODE="live")
+        with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+            self.overview(client)
+            calls = list(self.calls)
+            def prices():
+                result = client.get("/api/v1/instruments/board?assetClass=equity").raise_for_status().json()
+                return next(r["closeHistory"] for r in result["rows"] if r["instrumentId"] == AAPL)
+            self.assertEqual(len(prices()), 21)
+            self.credentials.set("alpha_vantage", ApiCredential("new-credential"))
+            self.assertEqual(prices(), [])
+            self.assertEqual(self.calls, calls)
+            self.assertIsNone(client.app.state.research.store.latest())
+
+    def test_board_prices_include_crypto_and_never_start_massive_news(self):
+        environ.update(RICHMAN_DATA_MODE="live", RICHMAN_EQUITY_VENDORS="yfinance,massive",
+                       RICHMAN_NEWS_VENDORS="", RICHMAN_CRYPTO_VENDORS="alpha_vantage")
+        self.credentials.set("massive", ApiCredential("test-key"))
+        with patch("urllib3.PoolManager.request", side_effect=AssertionError("unexpected news lookup")) as request:
+            with TestClient(create_app_from_env(credentials=self.credentials)) as client:
+                self.assertEqual(client.get(f"/api/v1/instruments/{AAPL}/daily").json()["source"], "yfinance")
+                btc = client.get(f"/api/v1/instruments/{BTC}/daily").raise_for_status().json()
+                self.assertEqual((btc["sessionDate"], btc["currency"], len(btc["closeHistory"])), ("2026-11-26", "USD", 21))
+                rows = client.get("/api/v1/instruments/board?assetClass=crypto").json()["rows"]
+                self.assertEqual(next(r for r in rows if r["instrumentId"] == BTC), btc)
+                self.assertEqual(self.calls, [("yfinance", "prices", "AAPL"), ("alpha_vantage", "DIGITAL_CURRENCY_DAILY", "BTC")])
+                request.assert_not_called()
+
     def test_live_profile_keeps_unavailable_markets_empty(self):
         environ.update(RICHMAN_DATA_MODE="live", RICHMAN_EQUITY_VENDORS="", RICHMAN_NEWS_VENDORS="",
                        RICHMAN_CRYPTO_VENDORS="massive")

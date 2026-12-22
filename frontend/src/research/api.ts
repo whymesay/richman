@@ -1,12 +1,14 @@
+import { clearRecentPrices } from '../stocks/recentQuotes';
+import type { ArticleReference } from '../shared/newsArchive';
 import { redirect } from 'react-router';
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
-import { loadInstruments } from '../stocks/api';
+import { loadInstruments, readInstruments } from '../stocks/api';
 import type {
-  AnswerPage, ArchivedChart, Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, EarningsCalendar, EarningsSurpriseStudy,
+  AddressReview, AnswerPage, ArchivedChart, ArticleDetail, ArticlePage, Claim, CounterEvidenceDecision, CpiStudy, CpiStudyRequest, CpiSync, EarningsCalendar, EarningsSurpriseStudy,
   Evidence, FeedOrderEdit, FinancialEvent, FxCurrency, FxReference, Lab, MacroData, MarketSession, Monitor, Period, Portfolio, Position, PositionImportPreview, PredictionRecord, Report, ReportClaimRef, ReportSummary,
-  AgentTaskMonitor, AgentTaskResult, IntegrationEdit, Integrations, ResearchStatus, RiskReview, Run, Screener, Settings, Thesis, WorkspaceResult,
-  AutopilotDashboard, AutopilotPreferences, AutopilotPushCleanupResult, AutopilotPushConfig, AutopilotPushSendResult,
+  AgentTaskMonitor, AgentTaskResult, IntegrationEdit, Integrations, MonitorSchedule, ResearchStatus, RetrySummary, RiskReview, Run, Screener, Settings, Thesis, Trigger, WorkspaceResult,
+  AutopilotDashboard, AutopilotPreferences, AutopilotPushCleanupResult, AutopilotPushConfig, AutopilotPushRegistration, AutopilotPushSendResult,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
@@ -38,7 +40,23 @@ export async function writeResearch<T>(path: string, body?: unknown, method = 'P
   return response.status === 204 ? undefined as T : response.json();
 }
 
-export const loadSettings = ({ request }: LoaderFunctionArgs) => readResearch<Settings>('/settings', request);
+export const readSettings = (signal: AbortSignal) => readResearch<Settings>('/settings', { signal, cache: 'no-store' });
+export const loadSettings = ({ request }: LoaderFunctionArgs) => readSettings(request.signal);
+export async function readQuoteMode(signal: AbortSignal) {
+  const { dataMode } = await readSettings(signal);
+  if (dataMode !== 'live' && dataMode !== 'demo') throw new Response(null, { status: 502 });
+  return { dataMode };
+}
+
+// The ledger or instrument list remains useful if the settings service is temporarily down.
+export async function withQuoteMode<T>(page: Promise<T>, signal: AbortSignal, enabled = true) {
+  const [data, mode] = await Promise.all([
+    page, enabled ? readQuoteMode(AbortSignal.any([signal, AbortSignal.timeout(6000)])).catch(() => null) : null,
+  ]);
+  signal.throwIfAborted();
+  return { data, mode };
+}
+
 export const readMarketSession = (signal: AbortSignal) => readResearch<MarketSession>('/session', { signal, cache: 'no-store' });
 export const readFx = (quote: FxCurrency, signal: AbortSignal) =>
   readResearch<FxReference>(`/fx?${new URLSearchParams({ quote })}`, { signal, cache: 'no-store' });
@@ -50,9 +68,9 @@ export const previewPositionImport = (csv: string, signal: AbortSignal) =>
 export const savePositionImport = (csv: string, revision: number) =>
   writeResearch<Position[]>(`/portfolio/import?revision=${revision}`, { csv });
 export const saveFeedOrder = (feed: string, edit: FeedOrderEdit) =>
-  writeResearch<void>(`/settings/feeds/${encodeURIComponent(feed)}`, edit, 'PUT');
+  writeResearch<void>(`/settings/feeds/${encodeURIComponent(feed)}`, edit, 'PUT').then(clearRecentPrices);
 export const saveIntegrations = (edit: IntegrationEdit) =>
-  writeResearch<void>('/settings/integrations', edit, 'PUT');
+  writeResearch<void>('/settings/integrations', edit, 'PUT').then(clearRecentPrices);
 export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
   const [settings, instruments, integrations] = await Promise.all([
     loadSettings(args), loadInstruments(args), readResearch<Integrations>('/settings/integrations', args.request),
@@ -60,9 +78,16 @@ export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
   return { settings, instruments, integrations };
 }
 export const workspacePath = '/workspace';
+export const taskAnswerPath = (id: string) => `${workspacePath}?agentTask=${encodeURIComponent(id)}`;
 export const agentTaskPath = (id: string) => `/agent/tasks/${encodeURIComponent(id)}`;
 export const agentTaskEventsPath = (id: string) => `${researchApi}${agentTaskPath(id)}/events`;
-export const cancelAgentTask = (id: string) => writeResearch<AgentTaskResult>(`${agentTaskPath(id)}/cancel`);
+export async function readAgentTask(id: string, signal: AbortSignal) {
+  const task = await readResearch<AgentTaskResult>(agentTaskPath(id), { signal, cache: 'no-store' });
+  if (task.id !== id) throw new Response(null, { status: 502 });
+  return task;
+}
+export const cancelAgentTask = (id: string, signal?: AbortSignal) =>
+  writeResearch<AgentTaskResult>(`${agentTaskPath(id)}/cancel`, undefined, 'POST', signal);
 export async function retryAgentTask(id: string, adminToken = ''): Promise<AgentTaskResult> {
   const response = await fetch(`${researchApi}${agentTaskPath(id)}/retry`, {
     method: 'POST', headers: { Accept: 'application/json', ...(adminToken ? { 'X-Richman-Admin': adminToken } : {}) },
@@ -77,7 +102,7 @@ export const loadAgentMonitor = (signal?: AbortSignal) => readResearch<AgentTask
 export async function loadWorkspace({ params, request }: LoaderFunctionArgs) {
   const agentTaskId = new URL(request.url).searchParams.get('agentTask');
   if (agentTaskId) {
-    const agentTask = await readResearch<AgentTaskResult>(agentTaskPath(agentTaskId), request);
+    const agentTask = await readAgentTask(agentTaskId, request.signal);
     return { result: null, agentTask, recent: [] };
   }
   if (params.answerId) {
@@ -115,7 +140,7 @@ export async function submitWorkspace({ request }: ActionFunctionArgs) {
         ...(Number.isInteger(priorityValue) && priorityValue >= 0 && priorityValue <= 100 ? { priority: priorityValue } : {}),
         ...(form.get('template') === 'cross_asset' ? { template: 'cross_asset' } : {}),
       }, 'POST', request.signal);
-      return redirect(`${workspacePath}?agentTask=${encodeURIComponent(task.id)}`);
+      return redirect(taskAnswerPath(task.id));
     } catch (error) {
       return { problem: error instanceof Error && error.message === 'agent_unavailable'
         ? '自主分析需要先配置本地研究模型。' : '自主分析任务执行失败，请重试。' };
@@ -144,6 +169,7 @@ async function loadArchive<T>(path: '/history' | '/events', args: LoaderFunction
 }
 
 export const loadHistory = (args: LoaderFunctionArgs) => loadArchive<ReportSummary>('/history', args);
+export const readModelHistory = (signal: AbortSignal) => readResearch<ReportSummary[]>('/history?limit=5', { signal, cache: 'no-store' });
 const readReport = (id: string, request: Request) => readResearch<Report>(reportPath(id), request);
 export const loadReport = ({ params, request }: LoaderFunctionArgs) => readReport(params.reportId ?? '', request);
 export async function loadEvidence({ params, request }: LoaderFunctionArgs) {
@@ -201,19 +227,23 @@ async function loadCounterEvidenceDraft(request: Request, query: URLSearchParams
   const decision: CounterEvidenceDecision = { source: { reportId, hypothesisIndex, matchIndex }, disposition };
   return { decision, report, hypothesis, match, label: dispositionLabel[disposition] };
 }
-export async function loadMacro(args: LoaderFunctionArgs) {
+export const loadMacro = ({ request }: LoaderFunctionArgs) => readMacroPage(request.signal);
+
+export async function readMacroPage(signal: AbortSignal) {
   const [source, settings] = await Promise.all([
-    readResearch<MacroData>('/macro', args.request), loadSettings(args).catch(() => null),
+    readResearch<MacroData>('/macro', { signal, cache: 'no-store' }), readSettings(signal).catch(() => null),
   ]);
   return { source, settings };
 }
-function periodQuery(period: Period | null) {
+export type ReportScope = Period | 'auto' | null;
+
+function periodQuery(period: ReportScope) {
   return period ? `?period=${encodeURIComponent(period)}` : '';
 }
 
-export const readOverview = (period: Period | null, options?: ResearchReadOptions) =>
+export const readOverview = (period: ReportScope, options?: ResearchReadOptions) =>
   readResearch<Report | null>(`/overview${periodQuery(period)}`, options);
-export const readResearchStatus = (period: Period | null, options: ResearchReadOptions) =>
+export const readResearchStatus = (period: ReportScope, options: ResearchReadOptions) =>
   readResearch<ResearchStatus>(`/status${periodQuery(period)}`, options);
 
 export async function loadRadar({ request }: LoaderFunctionArgs) {
@@ -237,7 +267,9 @@ export function loadRisk({ request }: LoaderFunctionArgs) {
 }
 
 export function loadScreener({ request }: LoaderFunctionArgs) {
-  return readScreener(new URL(request.url).searchParams.get('reportId'), request);
+  const url = new URL(request.url);
+  const reportId = url.searchParams.get('reportId');
+  return withQuoteMode(readScreener(reportId, request), request.signal, reportId === null);
 }
 
 export const readRiskCalendar = (start: string, end: string, signal: AbortSignal) =>
@@ -257,7 +289,7 @@ export const readEarningsStudy = (query: URLSearchParams, signal: AbortSignal) =
   readResearch<EarningsSurpriseStudy>(`/earnings/study?${query}`, { signal, cache: 'no-store' });
 
 export async function loadOverview(args: LoaderFunctionArgs) {
-  const period = new URL(args.request.url).searchParams.get('period') as Period | null;
+  const period = (new URL(args.request.url).searchParams.get('period') ?? 'auto') as ReportScope;
   const [report, settings, status] = await Promise.all([
     readOverview(period, args.request), loadSettings(args),
     readResearchStatus(period, { signal: args.request.signal, cache: 'no-store' }).catch(() => null),
@@ -265,12 +297,15 @@ export async function loadOverview(args: LoaderFunctionArgs) {
   return { report, settings, runningPeriod: status?.runningPeriod ?? null };
 }
 
-export const loadAutopilot = ({ request }: LoaderFunctionArgs) =>
-  readResearch<AutopilotDashboard>('/autopilot', { signal: request.signal, cache: 'no-store' });
+export const readAutopilot = (signal: AbortSignal) =>
+  readResearch<AutopilotDashboard>('/autopilot', { signal, cache: 'no-store' });
+export const loadAutopilot = ({ request }: LoaderFunctionArgs) => readAutopilot(request.signal);
 export const saveAutopilotPreferences = (preferences: AutopilotPreferences, signal?: AbortSignal) =>
   writeResearch<AutopilotPreferences>('/autopilot/preferences', preferences, 'PUT', signal);
 export const loadAutopilotPushConfig = (signal?: AbortSignal) =>
   readResearch<AutopilotPushConfig>('/autopilot/push/config', { signal, cache: 'no-store' });
+export const checkAutopilotPushSubscription = (subscription: PushSubscriptionJSON, signal?: AbortSignal) =>
+  writeResearch<AutopilotPushRegistration>('/autopilot/push/subscription/status', subscription, 'POST', signal);
 export const saveAutopilotPushSubscription = (subscription: PushSubscriptionJSON, signal?: AbortSignal) =>
   writeResearch<AutopilotPushConfig>('/autopilot/push/subscription', subscription, 'PUT', signal);
 export const removeAutopilotPushSubscription = (subscription: PushSubscriptionJSON, signal?: AbortSignal) =>
@@ -299,6 +334,11 @@ export async function loadTheses(args: LoaderFunctionArgs) {
   return { theses, instruments, latest, selected, revisions, events, eventDraft, counterDraft };
 }
 
+export function previewSchedule(trigger: Exclude<Trigger, 'probability'>, minutes: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ trigger, intervalMinutes: String(minutes) });
+  return readResearch<MonitorSchedule>(`/monitors/schedule?${query}`, { signal, cache: 'no-store' });
+}
+
 export async function readTasks(options: ResearchReadOptions) {
   const [monitors, runs] = await Promise.all([
     readResearch<Monitor[]>('/monitors', options), readResearch<Run[]>('/runs', options),
@@ -312,7 +352,8 @@ export async function loadMonitors(args: LoaderFunctionArgs) {
   const conditionId = query.get('conditionId');
   const [tasks, instruments, theses, settings, source, market, agentMonitor] = await Promise.all([
     readTasks(request), loadInstruments(args), readResearch<Thesis[]>('/theses', request), loadSettings(args), loadClaimDraft(request),
-    conditionId && !query.has('reportId') ? readMarketDetail(conditionId, request.signal) : null, loadAgentMonitor(request.signal),
+    conditionId && !query.has('reportId') ? readMarketDetail(conditionId, request.signal) : null,
+    loadAgentMonitor(request.signal).catch(() => null),
   ]);
   return { tasks, instruments, theses, settings, source, market, agentMonitor };
 }
@@ -337,9 +378,40 @@ export async function loadPrediction({ params, request }: LoaderFunctionArgs) {
   return { record, source, evidence: report?.evidence ?? [] };
 }
 
-export async function loadPortfolio(args: LoaderFunctionArgs) {
+export const loadPortfolio = ({ request }: LoaderFunctionArgs) => withQuoteMode(readPortfolioPage(request.signal), request.signal);
+
+export async function readPortfolioPage(signal: AbortSignal) {
   const [portfolio, instruments, theses] = await Promise.all([
-    readPortfolio(args.request.signal), loadInstruments(args), readResearch<Thesis[]>('/theses', args.request),
+    readPortfolio(signal), readInstruments(signal), readResearch<Thesis[]>('/theses', { signal, cache: 'no-store' }),
   ]);
   return { portfolio, instruments, theses };
 }
+
+export function readNewsPage(params: URLSearchParams, options: ResearchReadOptions) {
+  return readResearch<ArticlePage>(`/news?${params}`, options);
+}
+
+export const loadNewsArchive = ({ request }: LoaderFunctionArgs) => readNewsArchive(new URL(request.url).searchParams, request.signal);
+
+export async function readNewsArchive(query: URLSearchParams, signal: AbortSignal) {
+  const params = new URLSearchParams(query);
+  const options = { signal, cache: 'no-store' } as const;
+  const id = params.get('id');
+  const version = params.get('version');
+  params.delete('id');
+  params.delete('version');
+  for (const [name, value] of [...params]) if (!value) params.delete(name);
+  const [page, article] = await Promise.all([
+    readNewsPage(params, options),
+    id ? readResearch<ArticleDetail>(`/news/${encodeURIComponent(id)}${version ? '?version=' + encodeURIComponent(version) : ''}`, options) : null,
+  ]);
+  if (id && (article?.id !== id || (version && article.version !== version))) throw new Response(null, { status: 502 });
+  return { page, article };
+}
+
+export const retryArticle = (id: string) => writeResearch<void>(`/news/${encodeURIComponent(id)}/retry`, {});
+const articleBatch = (items: ArticleReference[]) => ({ items: items.map(({ id, version }) => ({ id, version })) });
+export const checkNewsAddresses = (items: ArticleReference[], signal: AbortSignal) =>
+  writeResearch<AddressReview>('/news/check-addresses', articleBatch(items), 'POST', signal);
+export const retryFailedArticles = (items: ArticleReference[]) =>
+  writeResearch<RetrySummary>('/news/retry', articleBatch(items));

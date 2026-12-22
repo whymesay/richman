@@ -1,10 +1,9 @@
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from os import environ
 from pathlib import Path
-from threading import Lock
 
 from exchange_calendars import get_calendar
 from pydantic import ValidationError
@@ -12,12 +11,14 @@ from pydantic import ValidationError
 from .aihot import AIHotNews
 from .alpaca_stocks import AlpacaUsEquityProvider, _coverage
 from .equity_session_cache import EquitySessionCache
+from .intraday import CLOCK_SKEW, SessionCache, SessionData, extended_quote, yahoo_session
 from .market import (
-    EQUITY_BAR_DELAY, HISTORY_SESSIONS, EquityCatalog, MarketData, MarketDataProvider, last_completed_equity_session, recent_news,
+    EQUITY_BAR_DELAY, HISTORY_SESSIONS, LIVE_QUOTE_MAX_AGE, EquityCatalog, MarketData, MarketDataProvider,
+    last_completed_equity_session, recent_news,
 )
 from .massive_stocks import MassiveUsEquityProvider
-from .models import DailyBar, Instrument, News, SourceMeta
-from .quote_vendors import FEED_ERRORS, VENUES, AlphaVantage, Finnhub, PriceRow, yahoo_news, yahoo_prices
+from .models import DailyBar, ExtendedQuote, Instrument, IntradaySeries, LatestQuote, News, SourceMeta
+from .quote_vendors import FEED_ERRORS, VENUES, AlphaVantage, FeedLocks, Finnhub, PriceRow, yahoo_news, yahoo_prices
 from .stock_cache import CachedFeed
 from .vendor_config import vendor_order
 
@@ -41,7 +42,7 @@ class _RemoteEquity:
         self._calendar = get_calendar("XNYS")
         self._history: dict[str, CachedFeed[DailyBar]] = {}
         self._retry_at: dict[str, datetime] = {}
-        self._lock = Lock()
+        self._locks = FeedLocks()
         path = environ.get("RICHMAN_EQUITY_SESSION_CACHE", "").strip()
         try:
             self._cache = EquitySessionCache(Path(path).expanduser(), name, credential) if path else None
@@ -64,7 +65,7 @@ class _RemoteEquity:
     def snapshot(self, instrument_id: str) -> MarketData:
         now = datetime.now(UTC)
         expected = last_completed_equity_session(self._calendar, now)
-        with self._lock:
+        with self._locks.for_key(instrument_id):
             cached = self._history.get(instrument_id)
             bars = cached.rows if cached else []
             if _coverage(bars) != (expected, HISTORY_SESSIONS) and now >= self._retry_at.get(instrument_id, now):
@@ -80,7 +81,8 @@ class _RemoteEquity:
                 else:
                     self._retry_at[instrument_id] = now + _RETRY
                     try:
-                        updated = self._load_bars(instrument, sessions)
+                        with self._locks.upstream:
+                            updated = self._load_bars(instrument, sessions)
                     except FEED_ERRORS:
                         updated = None
                     if updated is not None and _coverage(updated) >= _coverage(bars):
@@ -112,7 +114,38 @@ class _EquityVendors:
         self._default_news = default_news
         self._calendar = get_calendar("XNYS")
         self.intraday_price = alpaca.intraday_price if alpaca else None
-        self.latest_quote = finnhub.latest_quote if finnhub else None
+        self._finnhub = finnhub
+        self._yahoo = SessionCache(yahoo_session) if "yfinance" in order else None
+
+    def intraday_series(self, instrument: Instrument) -> IntradaySeries | None:
+        return self._yahoo.get(instrument).series if self._yahoo else None
+
+    def cached_session(self, instrument: Instrument) -> SessionData:
+        return self._yahoo.peek(instrument) if self._yahoo else SessionData()
+
+    def extended_quote(self, instrument: Instrument) -> ExtendedQuote | None:
+        if not self._yahoo:
+            return None
+        data = self._yahoo.get(instrument)
+        return extended_quote(data, datetime.now(UTC))
+
+    def latest_quote(self, instrument: Instrument) -> LatestQuote | None:
+        latest = None
+        now = datetime.now(UTC)
+        for name in self._names:
+            if name == "finnhub" and self._finnhub:
+                price = self._finnhub.latest_quote(instrument)
+            elif name == "yfinance" and self._yahoo:
+                price = self._yahoo.get(instrument).quote
+            else:
+                continue
+            if price is None or price.asOf > now + CLOCK_SKEW:
+                continue
+            if latest is None or latest.asOf < price.asOf:
+                latest = price
+            if now - price.asOf <= LIVE_QUOTE_MAX_AGE:
+                break
+        return latest
 
     def instruments(self) -> tuple[Instrument, ...]:
         return self._catalog.instruments()
@@ -121,11 +154,11 @@ class _EquityVendors:
         load = self._reads.get(vendor)
         return load(instrument_id) if load is not None else None
 
-    def snapshot(self, instrument_id: str) -> MarketData:
+    def snapshot(self, instrument_id: str, *, include_news: bool = True) -> MarketData:
         best = None
         news = None
         for name, load in self._reads.items():
-            if name == "massive" and self._default_news is not None:
+            if include_news and name == "massive" and self._default_news is not None:
                 news = result = self._default_news.snapshot(instrument_id)
             else:
                 result = load(instrument_id)
@@ -138,42 +171,48 @@ class _EquityVendors:
                     break
         if best is None:
             best = MarketData((), (), _UNAVAILABLE.model_copy(update={"source": self._names[0]}), _UNAVAILABLE)
-        if self._default_news is not None:
+        if include_news and self._default_news is not None:
             if news is None:
                 news = self._default_news.snapshot(instrument_id, include_bars=False)
             best = replace(best, news=news.news, news_meta=news.news_meta)
         return best
 
 
+def price_snapshot(feed: MarketDataProvider, instrument_id: str) -> MarketData:
+    if isinstance(feed, (AlpacaUsEquityProvider, MassiveUsEquityProvider, _EquityVendors)):
+        return feed.snapshot(instrument_id, include_news=False)
+    return feed.snapshot(instrument_id)
+
+
 class NewsVendors:
     def __init__(
         self, order: tuple[str, ...], remote: dict[str, NewsLoader],
-        massive: MassiveUsEquityProvider | None, aihot: AIHotNews | None,
+        massive: MassiveUsEquityProvider | None,
     ):
         self._order = order
         self._remote = remote
         self._massive = massive
-        self._aihot = aihot
         self._cache: dict[tuple[str, str], tuple[datetime, MarketData]] = {}
-        self._lock = Lock()
+        self._locks = FeedLocks()
 
-    def _read(self, name: str, instrument: Instrument, data: MarketData) -> MarketData | None:
+    def _read(self, name: str, instrument: Instrument, data: MarketData, aihot: AIHotNews | None) -> MarketData | None:
         if name == "massive" and self._massive is not None and instrument.assetClass == "equity":
             return self._massive.snapshot(instrument.id, include_bars=False)
-        if name == "aihot" and self._aihot is not None and instrument.id in self._aihot.queries:
-            return self._aihot.apply(instrument.id, data)
+        if name == "aihot" and aihot is not None and instrument.id in aihot.queries:
+            return aihot.apply(instrument.id, data)
         if name == "finnhub" and instrument.assetClass != "equity":
             return None
         if (load := self._remote.get(name)) is None:
             return None
         key = (name, instrument.id)
-        with self._lock:
+        with self._locks.for_key(key):
             now = datetime.now(UTC)
             cached = self._cache.get(key)
             if cached is not None and now < cached[0]:
                 return cached[1]
             try:
-                articles = tuple(load(instrument, now))
+                with self._locks.upstream:
+                    articles = tuple(load(instrument, now))
             except FEED_ERRORS:
                 result = MarketData((), (), _UNAVAILABLE, _UNAVAILABLE.model_copy(update={"source": name}))
                 delay = _RETRY
@@ -184,10 +223,10 @@ class NewsVendors:
             self._cache[key] = (now + delay, result)
             return result
 
-    def apply(self, instrument: Instrument, data: MarketData) -> MarketData:
+    def apply(self, instrument: Instrument, data: MarketData, aihot: AIHotNews | None) -> MarketData:
         best: tuple[Sequence[News], SourceMeta] = (), _UNAVAILABLE.model_copy(update={"source": self._order[0]})
         for name in self._order:
-            result = self._read(name, instrument, data)
+            result = self._read(name, instrument, data, aihot)
             if result is None:
                 continue
             articles = recent_news(result)
@@ -201,7 +240,7 @@ class NewsVendors:
 def equity_and_news_from_env(
     *, alpaca_key_id: str = "", alpaca_secret_key: str = "", massive_key: str = "", alpha_key: str = "",
     finnhub_key: str = "", equity_order: tuple[str, ...] = (), news_order: tuple[str, ...] = (),
-    catalog: EquityCatalog | None = None, config: Mapping[str, str],
+    catalog: EquityCatalog | None = None,
 ) -> tuple[MarketDataProvider | None, NewsVendors | None]:
     catalog = catalog or EquityCatalog()
     equity_order = equity_order or vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS)
@@ -242,4 +281,4 @@ def equity_and_news_from_env(
         remote["alpha_vantage"] = alpha.news
     if finnhub is not None and "finnhub" in news_order:
         remote["finnhub"] = finnhub.news
-    return equity, NewsVendors(news_order, remote, massive, AIHotNews.available(config) if "aihot" in news_order else None)
+    return equity, NewsVendors(news_order, remote, massive)

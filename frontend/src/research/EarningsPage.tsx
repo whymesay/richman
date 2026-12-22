@@ -1,3 +1,4 @@
+import { formatPrice } from '../shared/price';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLoaderData, useNavigation, useSearchParams } from 'react-router';
@@ -13,7 +14,7 @@ import { readEarningsStudy, refreshEarnings } from './api';
 import { calendarStatusLabels, providerLabels } from './earningsLabels';
 import type { loadEarnings } from './api';
 import type { EarningsCalendar, EarningsCalendarRow, EarningsSurpriseStudy } from './contract';
-import { DataTable, Feedback, InstrumentOptions, Panel, formatNumber, labelSymbol, ratio, signed, sourceLabel, useResearchAction } from './ui';
+import { DataTable, Feedback, InstrumentOptions, Panel, labelSymbol, ratio, signed, sourceLabel, useResearchAction } from './ui';
 
 const epsFormat = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 12 });
 const partitionLabels = { training: '较早样本', holdout: '样本外' };
@@ -171,8 +172,8 @@ function StudyResult({ study, start, end }: { study: EarningsSurpriseStudy; star
           <td className="table-number"><SourceReference url={item.event.estimateSourceUrl}>{eps(item.event.estimateEps)}</SourceReference>
             <br /><UtcTime value={item.event.estimateCapturedAt} /></td>
           <td className="table-number">{ratio(item.surpriseRatio)}<br />{item.direction === 'bullish' ? '看涨' : '看跌'}</td>
-          <td><DateValue value={item.entryDate} /><br />{formatNumber(item.entryOpen)}</td>
-          <td><DateValue value={item.endDate} /><br />{formatNumber(item.endClose)}</td>
+          <td><DateValue value={item.entryDate} /><br />{formatPrice(item.entryOpen)}</td>
+          <td><DateValue value={item.endDate} /><br />{formatPrice(item.endClose)}</td>
           <td className="table-number">{ratio(item.returnRatio)}</td>
           <td className="table-number">{ratio(item.feeRatio)}</td>
           <td className="table-number">{ratio(item.netDirectionalReturnRatio)}<br />{item.hit ? '命中' : '未命中'}</td>
@@ -326,7 +327,7 @@ export function EarningsPage() {
         ? <Link className="research-ghost-link" to={statementPath(instrument)}>本公司财报对比</Link>
         : <Link className="research-ghost-link" to={statementPath('XNAS:MSFT')}>查看微软财报</Link>}
       <a className="research-ghost-link" href="#earnings-study">查看预期差回放</a>
-      <Link className="research-ghost-link" to="/settings">来源设置</Link>
+      <Link className="research-ghost-link" to="/settings?provider=finnhub#api-credentials">来源设置</Link>
     </PageHeading>
     <div className="research-stack earnings-page">
       <Panel title="财报日历与预期归档" action={<div className="research-meta">

@@ -155,7 +155,7 @@ export function FeedRoutes({ settings, prioritiesOnly = false }: { settings: Set
       <p className="research-muted route-explain">
         <LockKeyhole size={13} aria-hidden="true" />锁定项由部署配置管理。预测市场顺序重启后端后生效。密钥状态仅表示已保存。
       </p>
-      <p className="research-muted">在<Link className="text-link" to="/settings?section=news">新闻与披露</Link>配置 AIHOT 和 SEC EDGAR。</p>
+      <p className="research-muted">在<Link className="text-link" to="/settings?section=features">功能开关</Link>启用 AIHOT，在<Link className="text-link" to="/settings?section=news">新闻与披露</Link>设置查询词和 SEC EDGAR。</p>
     </section>
     {!prioritiesOnly && <section className="research-panel optional-feeds" aria-labelledby="optional-title">
       <header className="research-panel-heading">

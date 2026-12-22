@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import sqlite3
@@ -8,7 +9,6 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-import httpx
 from fastapi.testclient import TestClient
 
 from backend.app import create_app, create_app_from_env
@@ -104,7 +104,7 @@ class IntegrationsTest(TestCase):
             for key, value in (
                 ("openaiModel", "  "), ("localModelMaxTokens", "1.2"), ("localModelTimeoutSeconds", "inf"),
                 ("localModelUrl", "https://not-trusted.example.org/v1"), ("aihotQueries", '["not a map"]'),
-                ("aihotUrl", "http://user:private-fixture@localhost"), ("researchAppUrl", "///"),
+                ("aihotEnabled", "yes"), ("researchAppUrl", "///"),
                 ("researchAppUrl", "https://richman.test:99999"), ("researchPolymarketCondition", "0x00"),
                 ("researchPolymarketAssociations", json.dumps({CONDITION: {
                     "instruments": ["XNAS:UNKNOWN"], "reason": "unknown", "status": "candidate",
@@ -115,7 +115,7 @@ class IntegrationsTest(TestCase):
                 ("researchRss", '[{"name":"news","url":"https://example.org/feed?token=private-fixture","nature":"report"}]'),
             ):
                 with self.subTest(field=key):
-                    changes = {**MODEL, "aihotUrl": "https://news.example.org", "aihotQueries": '{"XNAS:MU":"Micron"}', key: value}
+                    changes = {**MODEL, "aihotQueries": '{"XNAS:MU":"Micron"}', key: value}
                     result = client.put(PATH, json={"revision": initial["revision"], "changes": changes})
                     self.assertEqual((result.status_code, result.json()), (422, {"detail": f"invalid_{key}"}))
             for changes in ({"arbitrary": "private-fixture"}, {"localModelTrustedHosts": "private-fixture"},
@@ -174,7 +174,7 @@ class IntegrationsTest(TestCase):
             config = client.app.state.research.integrations.values
             self.assertEqual(config.get("RICHMAN_CLAUDE_MODEL"), "saved-model")
             self.assertEqual(config.get("RICHMAN_CLAUDE_PROFILE"), "local_gateway")
-            self.assertIsNone(client.app.state.acp_agent_model)
+            self.assertIsNone(client.app.state.research.acp_agent_model)
             self.assertFalse(agent_enabled(ClaudeConfig.from_settings(config)))
 
     def test_two_writers_storage_failure_and_read_only_archive(self):
@@ -213,32 +213,111 @@ class IntegrationsTest(TestCase):
             self.assertEqual(engine.polymarket_associations, {})
             self.assertEqual(client.get(SETTINGS).json()["instruments"], [*engine.default_assets, "XNAS:AMD"])
 
-    def test_live_news_cache_reloads_on_aihot_changes_and_incomplete_deployment_is_recoverable(self):
-        environ.update(RICHMAN_AIHOT_URL="http://127.0.0.1:3000", RICHMAN_NEWS_VENDORS="aihot")
-        with TestClient(create_app_from_env()) as client, patch("backend.aihot.httpx.get") as get:
+    def test_aihot_requires_settings_and_live_radar(self):
+        environ.update(RICHMAN_AIHOT_URL="http://127.0.0.1:3000", RICHMAN_NEWS_VENDORS="aihot",
+                       RICHMAN_AIHOT_ENABLED="1", RICHMAN_AIHOT_QUERIES='{"XNAS:AAPL":"private-fixture"}')
+        with TestClient(create_app_from_env()) as client:
+            view = self.view(client)
+            self.assertNotIn("aihotUrl", view["fields"])
+            for key in ("aihotEnabled", "aihotQueries"):
+                self.assertEqual(view["fields"][key]["env"], "")
+                self.assertEqual(view["fields"][key]["source"], "default")
+            self.assertEqual(view["fields"]["aihotEnabled"]["value"], "0")
+            self.assertEqual(client.put(PATH, json={"revision": view["revision"],
+                             "changes": {"aihotUrl": "https://example.org"}}).status_code, 422)
+            self.save(client, {"aihotQueries": '{"XNAS:AAPL":"Apple"}', "aihotEnabled": "1", "radarEnabled": "1"})
             self.assertNotIn("AIHOT", client.get(SETTINGS).json()["configured"])
-            client.get(f"{AAPL}/overview").raise_for_status()
-            get.assert_not_called()
-            get.return_value = httpx.Response(200, json={"schemaVersion": 1, "items": []},
-                                              request=httpx.Request("GET", "http://127.0.0.1:3000"))
-            for query in ("Apple", "Apple Inc"):
-                self.save(client, {"aihotQueries": json.dumps({"XNAS:AAPL": query})})
-                client.get(f"{AAPL}/overview").raise_for_status()
-                self.assertEqual(get.call_args.kwargs["params"]["q"], query)
-            self.assertEqual(get.call_count, 2)
-            self.assertIn("AIHOT", client.get(SETTINGS).json()["configured"])
+            self.assertFalse(client.get("/api/v1/research/radar").json()["aihotEnabled"])
+        environ.update(RICHMAN_DATA_MODE="live", RICHMAN_AIHOT_ENABLED="0")
+        with patch("backend.research_radar.run_radar"), TestClient(create_app_from_env()) as client:
+            def check(enabled):
+                dashboard = client.get("/api/v1/research/radar").raise_for_status().json()
+                self.assertEqual(dashboard["aihotEnabled"], enabled)
+                feeds = [s for s in dashboard["feeds"] if s["group"] == "aihot"]
+                self.assertEqual(len(feeds), 5)
+                self.assertTrue(all((s["state"] != "disabled") == enabled for s in feeds))
+                self.assertEqual("AIHOT" in client.get(SETTINGS).json()["configured"], enabled)
 
-    def test_scheduler_and_directory_values_apply_on_restart(self):
+            check(True)
+            self.save(client, {"aihotEnabled": "0"})
+            check(False)
+            self.save(client, {"aihotEnabled": "1", "radarEnabled": "0"})
+            check(False)
+
+    def test_live_switches_start_once_disable_and_survive_restart(self):
         environ.update(RICHMAN_DATA_MODE="live")
-        with patch("backend.research.ResearchEngine._loop"), patch("backend.research.ResearchEngine._earnings_loop"), \
-                patch("backend.research.ResearchEngine._cpi_loop"), TestClient(create_app_from_env()) as client:
-            self.assertFalse(client.app.state.research.automatic)
-            self.save(client, {"researchAuto": "1", "equityDirectory": "0"})
-            self.assertFalse(client.app.state.research.automatic)
+
+        async def idle(*args):
+            await asyncio.Future()
+
+        jobs = [self.enterContext(patch("backend." + job, side_effect=idle)) for job in (
+            "research.ResearchEngine._loop", "research.ResearchEngine._earnings_loop",
+            "research.ResearchEngine._cpi_loop", "company_agent.run", "research_radar.run_radar",
+        )]
+        on = {"researchAuto": "1", "companyAgent": "1", "radarEnabled": "1"}
+        off = dict.fromkeys(on, "0")
+        with TestClient(create_app_from_env()) as client:
+            engine = client.app.state.research
+            self.assertFalse(engine.automatic)
+            for job in jobs:
+                job.assert_not_awaited()
+            self.save(client, on)
+            self.assertTrue(client.get(SETTINGS).json()["automatic"])
+            self.assertTrue(engine.radar_enabled)
+            for job in jobs:
+                job.assert_awaited_once()
+            self.save(client, off)
+            self.assertFalse(engine.automatic)
+            self.assertFalse(engine.radar_enabled)
+            self.save(client, on)
+            self.save(client, {"openaiModel": "saved-model"})
+            for job in jobs:
+                job.assert_awaited_once()
         with TestClient(create_app_from_env()) as client:
             self.assertTrue(client.app.state.research.automatic)
-            self.save(client, {"researchAuto": "0"})
+            for job in jobs:
+                self.assertEqual(job.await_count, 2)
+            self.save(client, off)
         with TestClient(create_app_from_env()) as client:
             self.assertFalse(client.app.state.research.automatic)
-            result = client.get("/api/v1/instruments/directory", params={"q": "TEST"}).raise_for_status().json()
-            self.assertEqual(result["source"], "none")
+            for job in jobs:
+                self.assertEqual(job.await_count, 2)
+
+    def test_directory_switch_controls_search_and_add_without_restart(self):
+        environ.update(RICHMAN_DATA_MODE="live")
+        path = "/api/v1/instruments/directory"
+        with patch("backend.app.EquityDirectory.find", return_value={"source": "nasdaq_trader", "asOf": None,
+                   "matches": []}) as lookup, TestClient(create_app_from_env()) as client:
+            def search():
+                return client.get(path, params={"q": "TEST"}).raise_for_status().json()["source"]
+
+            self.save(client, {"equityDirectory": "0"})
+            self.assertEqual(search(), "none")
+            result = client.post(path, json={"instrumentId": "XNAS:TEST", "name": "Testing"})
+            self.assertEqual((result.status_code, result.json()["detail"]), (409, "instrument_directory_disabled"))
+            lookup.assert_not_called()
+            self.save(client, {"equityDirectory": None})
+            self.assertEqual(search(), "nasdaq_trader")
+            lookup.assert_called_once_with("TEST")
+            self.save(client, {"equityDirectory": "0"})
+        with TestClient(create_app_from_env()) as client:
+            self.assertEqual(search(), "none")
+
+    def test_task_model_uses_current_adapter_settings_without_launching_a_process(self):
+        environ.update(RICHMAN_DATA_MODE="live")
+        with TestClient(create_app_from_env()) as client:
+            current = client.app.state.agent_tasks.model_getter
+            self.assertIsNone(current())
+            self.save(client, {"claudeEnabled": "1", "claudeProfile": "local_gateway", "claudeModel": "saved-model",
+                               "claudeAcpCommand": "test-adapter", "claudeAcpArgs": '--name "two words"'})
+            first = current()
+            self.assertEqual((first.name, first.executable, first.args), ("saved-model", "test-adapter", ("--name", "two words")))
+            self.save(client, {"claudeAcpCommand": "new-adapter"})
+            self.assertEqual(current().executable, "new-adapter")
+            self.assertEqual(first.executable, "test-adapter")
+            self.save(client, MODEL)
+            self.assertEqual(current().name, MODEL["localModel"])
+            self.save(client, {"localModel": None, "localModelUrl": None, "claudeProfile": "direct"})
+            self.assertIsNone(current())
+            self.save(client, {"claudeProfile": "local_gateway", "claudeEnabled": "0"})
+            self.assertIsNone(current())

@@ -26,7 +26,7 @@ AAPL, MU = "XNAS:AAPL", "XNAS:MU"
 class AlertLifecycleTest(IsolatedAsyncioTestCase):
     async def test_shutdown_joins_an_in_progress_earnings_check(self):
         self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "demo"}, clear=True))
-        engine = create_app().state.research
+        engine = create_app(research_automatic=True).state.research
         started, release, finished = asyncio.Event(), Event(), Event()
         loop = asyncio.get_running_loop()
 

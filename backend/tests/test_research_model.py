@@ -113,6 +113,10 @@ class ResearchModelTest(TestCase):
                 self.assertNotEqual(overview["reading"]["headline"], success["reading"]["headline"])
 
             with self.client() as restarted:
+                summaries = restarted.get(f"{ROOT}/history?limit=2").raise_for_status().json()
+                self.assertEqual({entry["id"]: entry["modelDiagnostic"] for entry in summaries},
+                                 {item["id"]: item["modelDiagnostic"] for item in (success, fallback)})
+                self.assertNotIn("model-fixture-key", json.dumps(summaries))
                 for report in (success, fallback):
                     archived = restarted.get(f"{ROOT}/history/{report['id']}").raise_for_status().json()
                     self.assertEqual(archived, report)
@@ -207,6 +211,8 @@ class ResearchModelTest(TestCase):
                     self.assertEqual(client.post(PROBE).raise_for_status().json()["status"], "timeout")
                     report = client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()
                     self.assertEqual((report["method"], report["modelDiagnostic"]["status"]), ("rules", "timeout"))
+                    entry, = client.get(f"{ROOT}/history?limit=1").raise_for_status().json()
+                    self.assertEqual(entry["modelDiagnostic"], report["modelDiagnostic"])
             finally:
                 release.set()
             self.assertEqual(len(server.requests), 2)

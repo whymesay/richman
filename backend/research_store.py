@@ -15,6 +15,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from . import research_macro_archive as cpi_archive
 from .company_records import COMPANY_SCHEMA
+from .news_archive import SCHEMA as NEWS_SCHEMA
 from .models import Instrument, Overview
 from .research_claude import CLAUDE_SCHEMA
 from .research_radar_store import RADAR_SCHEMA
@@ -30,7 +31,7 @@ from . import research_positions as positions_db
 from .research_positions import POSITIONS_SCHEMA
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
 from .research_models import (
-    AnswerPage, AnswerSummary, EvidenceItem, FinancialEvent, MarketMark, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
+    AnswerPage, AnswerSummary, EvidenceItem, FinancialEvent, MarketMark, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
     AgentTaskRequest, AgentTaskResult, ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis,
     StoredFinancialEvent, StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
@@ -402,7 +403,8 @@ class ResearchStore:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
                 db.executescript(SCHEMA + COMPANY_SCHEMA + cpi_archive.SCHEMA + EARNINGS_SCHEMA + POSITIONS_SCHEMA
-                                 + ALERT_SCHEMA + WEALTH_SCHEMA + CASHFLOW_SCHEMA + PUBLIC_SCHEMA + CLAUDE_SCHEMA + RADAR_SCHEMA)
+                                 + ALERT_SCHEMA + WEALTH_SCHEMA + CASHFLOW_SCHEMA + PUBLIC_SCHEMA + CLAUDE_SCHEMA + RADAR_SCHEMA
+                                 + NEWS_SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     if not any(col[1] == "grid_hours" for col in db.execute("PRAGMA table_info(radar_control)")):
@@ -589,6 +591,16 @@ class ResearchStore:
         with self.connect() as db:
             return [loads(row[0]) for row in db.execute("SELECT data FROM autopilot_push_subscription ORDER BY created")]
 
+    def push_registration(self, endpoint: str, keys: dict[str, str]) -> tuple[bool, bool]:
+        """Check this browser without mutating delivery history or exposing other endpoints."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT data, last_error FROM autopilot_push_subscription WHERE endpoint = ?", (endpoint,),
+            ).fetchone()
+        if row is None or loads(row[0]).get("keys") != keys:
+            return False, False
+        return True, row[1] is not None
+
     def push_subscription_count(self) -> int:
         with self.connect() as db:
             return int(db.execute("SELECT count(*) FROM autopilot_push_subscription").fetchone()[0])
@@ -748,7 +760,8 @@ class ResearchStore:
                 _archive_evidence(db, [observation.evidence])
             if report is not None and batch is not None:
                 db.execute("INSERT INTO research_report VALUES (?, ?, ?, ?, ?)",
-                           (report.id, report.period, _iso(report.createdAt), report.model_dump_json(), batch.model_dump_json()))
+                           (report.id, report.period, _iso(report.createdAt),
+                            report.model_dump_json(exclude={"createdPhase"}), batch.model_dump_json()))
                 if quality is not None:
                     db.execute("INSERT INTO research_quality VALUES (?, ?)", (report.id, dumps(quality)))
                 if notifications:
@@ -1117,11 +1130,17 @@ class ResearchStore:
         with self.connect() as db:
             page = _archive_page(db, """
                 SELECT entry.id, entry.created, entry.period, json_extract(entry.data, '$.reading.headline'),
-                       json_extract(entry.data, '$.method'), json_extract(entry.data, '$.taskId')
+                       json_extract(entry.data, '$.method'), json_extract(entry.data, '$.taskId'),
+                       json_extract(entry.data, '$.modelDiagnostic')
                 FROM research_report AS entry
             """, "created", limit, filters, conditions, params)
-        reports = [ReportSummary(id=entry_id, createdAt=created, period=period, headline=headline, method=method, taskId=task)
-                   for entry_id, created, period, headline, method, task in page.items]
+        reports = [
+            ReportSummary(
+                id=entry_id, createdAt=created, period=period, headline=headline, method=method, taskId=task,
+                modelDiagnostic=ModelDiagnostic.model_validate_json(diagnostic) if diagnostic else None,
+            )
+            for entry_id, created, period, headline, method, task, diagnostic in page.items
+        ]
         return ArchivePage(reports, page.previous, page.next)
 
     def runs(self, limit: int = 30) -> list[RunRecord]:
@@ -1169,6 +1188,12 @@ class ResearchStore:
         with self.connect() as db:
             db.execute("BEGIN")
             return self._snapshot(db, instrument_id, _iso(before) if before else None)
+
+    def latest_snapshots(self, instruments: Collection[str]) -> dict[str, Overview]:
+        """Read the newest usable archive per instrument in a single consistent view."""
+        with self.connect() as db:
+            db.execute("BEGIN")
+            return {key: snapshot for key in instruments if (snapshot := self._snapshot(db, key)) is not None}
 
     @staticmethod
     def _snapshot(db: sqlite3.Connection, instrument_id: str, cutoff: str | None = None) -> Overview | None:

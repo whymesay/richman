@@ -1,5 +1,15 @@
 import { expect, test } from '@playwright/test';
 
+test('自选卡片有独立标题，管理入口直接定位到关注标的', async ({ page }) => {
+  await page.goto('/watchlist');
+  const main = page.getByRole('main');
+  const card = main.getByRole('article', { name: 'QQQ', exact: true });
+  await expect(card.getByRole('heading', { name: 'QQQ', level: 2 })).toBeVisible();
+  await main.getByRole('link', { name: '关注与日历', exact: true }).click();
+  await expect(page).toHaveURL('/settings?section=subscriptions');
+  await expect(main.getByRole('heading', { name: '关注标的', exact: true })).toBeVisible();
+});
+
 test('filters a watchlist, opens linked events and pre-fills the alert editor', async ({ page }) => {
   await page.goto('/watchlist');
   const main = page.getByRole('main');

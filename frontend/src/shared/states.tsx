@@ -26,6 +26,12 @@ export function StatePanel({ title, description, actions, kind = 'empty', layout
   </section>;
 }
 
+export function PageLoadFailure() {
+  return <StatePanel kind="error" layout="page" title="页面文件未能加载" announce="assertive"
+    description="服务可能刚刚更新，或网络连接中断。请确认连接后重新加载，当前网址和筛选条件将保留。"
+    actions={<button type="button" className="research-primary" onClick={() => window.location.reload()}>重新加载此页</button>} />;
+}
+
 export function RetryButton({ onRetry, pending = false, disabled = false, label = '重试' }: {
   onRetry: () => void;
   pending?: boolean;

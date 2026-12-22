@@ -1,0 +1,28 @@
+.quote-change-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.quote-change-help > svg { color: var(--muted); }
+.quote-change-help:is(:hover, :focus-visible) > svg { color: var(--accent-ink); }
+.quote-change-dialog.ui-dialog { inline-size: min(25rem, 100% - 28px); padding: 18px; overflow-y: auto; }
+.quote-change-dialog header, .quote-change-dialog dl > div {
+  display: flex; justify-content: space-between; gap: 1rem; align-items: center;
+}
+.quote-change-dialog h2 { font-size: 1rem; overflow-wrap: anywhere; }
+.quote-change-dialog dl { padding-block: .6rem; }
+.quote-change-dialog dl > div { padding-block: 4px; font-size: .85rem; }
+.quote-change-dialog dt { color: var(--muted); flex: none; }
+.quote-change-dialog dl > div { gap: .5rem; }
+.quote-change-dialog .quote-current-close { border-top: 1px solid var(--rule); margin-top: .4rem; }
+.quote-change-dialog dd { font-variant-numeric: tabular-nums; text-align: end; overflow-wrap: anywhere; }
+.quote-change-dialog p { border-top: 1px solid var(--rule); padding-top: .7rem; color: var(--secondary); font-size: .8125rem; line-height: 1.7; }

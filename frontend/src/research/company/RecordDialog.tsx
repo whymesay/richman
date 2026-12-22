@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { archive, history, saveRecord } from './api';
 import { amounts, cases, categories, directions, names, offset, outcomes, periods, relations, statuses, useBook } from './common';
 import type { Draft, Entry, Valuation } from './contract';
+import { ApplyCompanyPrice } from './CompanyPrice';
 import { RecordBody, References, Scenarios } from './RecordBody';
 
 export type DialogState = { mode: 'edit'; kind: Draft['kind']; entry?: Entry; prefill?: Record<string, string> }
@@ -78,14 +79,25 @@ function Editor({ state, close, error }: { state: Extract<DialogState, { mode: '
     return <label className="research-field">{label}（可选）<input type="url" name={name} pattern="https?://.+" maxLength={2083}
       placeholder="https://" defaultValue={String(initial[name] ?? '')} /></label>;
   }
-  return <form className="research-form" onChange={e => {
+  function updatePreview(form: HTMLFormElement) {
     setIssue('');
     if (kind === 'valuation') {
-      const row = fields(e.currentTarget, kind) as Valuation;
+      const row = fields(form, kind) as Valuation;
       setPreview(row.price > 0 && row.eps > 0 && row.discount != null && row.years > 0 && row.years <= 10 &&
         row.cases.every(c => c.growth != null && c.growth >= -95 && c.multiple > 0) ? row : null);
     }
-  }} onSubmit={e => {
+  }
+  function applyPrice(form: HTMLFormElement, price: number, date: string) {
+    const amount = form.elements.namedItem('price');
+    const asOf = form.elements.namedItem('asOf');
+    if (amount instanceof HTMLInputElement && asOf instanceof HTMLInputElement) {
+      amount.value = String(price);
+      asOf.value = date;
+      updatePreview(form);
+      amount.focus();
+    }
+  }
+  return <form className="research-form" onChange={e => updatePreview(e.currentTarget)} onSubmit={e => {
     e.preventDefault();
     const form = e.currentTarget;
     for (const input of form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:required,textarea:required')) {
@@ -151,6 +163,7 @@ function Editor({ state, close, error }: { state: Extract<DialogState, { mode: '
       </>}
       {kind === 'valuation' && <>
         {short('title', '方案名称')}
+        <ApplyCompanyPrice today={today} apply={applyPrice} />
         <div className="co-pair">{day('asOf', '基准日期', today, undefined, today)}
           {number('price', '参考股价（美元）', 0.000001, 1e7)}
           {number('eps', '基期年度稀释 EPS（美元）', 0.000001, 1e6)}

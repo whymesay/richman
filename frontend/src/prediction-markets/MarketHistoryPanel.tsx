@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 import { ChartSpline } from 'lucide-react';
 import { SeriesPlot } from '../research/SeriesPlot';
 import { readMarketHistory } from './api';
@@ -9,31 +10,33 @@ const windows: Record<HistoryInterval, string> = { '1d': '24 小时', '1w': '7 �
 function HistoryCurve({ conditionId, selected, index, interval }: {
   conditionId: string; selected: OutcomeQuote; index: number; interval: HistoryInterval;
 }) {
-  const [series, setSeries] = useState<MarketHistory | null>();
-  const [attempt, setAttempt] = useState(0);
   const { assetId, label } = selected;
-  useEffect(() => {
-    const request = new AbortController();
-    readMarketHistory(conditionId, index, interval, request.signal).then(data => {
-      if (request.signal.aborted) return;
-      if (data.conditionId !== conditionId || data.assetId !== assetId || data.label !== label || data.interval !== interval ||
+  const refresh = usePageRefresh<MarketHistory | undefined>(undefined, async (prior, signal) => {
+    const data = await readMarketHistory(conditionId, index, interval, signal);
+    if (data.conditionId !== conditionId || data.assetId !== assetId || data.label !== label || data.interval !== interval ||
         data.points.some(({ price, observedAt }, i, rows) => !Number.isFinite(price) || price < 0 || price > 1 ||
           !Number.isFinite(Date.parse(observedAt)) || i > 0 && Date.parse(observedAt) <= Date.parse(rows[i - 1].observedAt))) {
-        setSeries(null);
-      } else setSeries(data);
-    }).catch(() => {
-      if (!request.signal.aborted) setSeries(null);
-    });
-    return () => request.abort();
-  }, [conditionId, assetId, label, index, interval, attempt]);
-
-  if (series === undefined) return <p role="status" className="market-panel-note">正在读取历史价格…</p>;
+      throw new Response(null, { status: 502 });
+    }
+    const latest = prior?.points.at(-1);
+    const next = data.points.at(-1);
+    if (latest && (!next || Date.parse(next.observedAt) < Date.parse(latest.observedAt))) {
+      throw new Response(null, { status: 502 });
+    }
+    return data;
+  }, 120_000, `${conditionId}:${assetId}:${interval}`);
+  const series = refresh.data;
+  const bars = useMemo(() => series?.points.map(point => ({ sessionDate: point.observedAt, close: point.price * 100 })) ?? [], [series]);
+  if (!series && (!refresh.failed || refresh.retrying)) return <p role="status" className="market-panel-note">正在读取历史价格…</p>;
   if (!series) return <p role="status" className="market-panel-note">历史价格暂不可用。 <button type="button" className="text-link"
-    onClick={() => { setSeries(undefined); setAttempt(value => value + 1); }}>重试历史价格</button></p>;
-  if (series.points.length < 2) return <p className="market-panel-note">这段时间内的价格记录不足，可切换时间范围。</p>;
-  const bars = series.points.map(point => ({ sessionDate: point.observedAt, close: point.price * 100 }));
+    disabled={refresh.paused} onClick={refresh.retry}>重试历史价格</button></p>;
+  if (bars.length < 2) return <>
+    <RefreshNotice subject="历史价格" refresh={refresh} />
+    <p className="market-panel-note">这段时间内的价格记录不足，可切换时间范围。</p>
+  </>;
   const time = (value: string) => value.slice(5, 16).replace('T', ' ').replace('-', '/');
   return <>
+    <RefreshNotice subject="历史价格" refresh={refresh} />
     <SeriesPlot bars={bars} metric={{ kind: 'probability', name: label }} />
     <p className="market-history-note">
       {time(bars[0].sessionDate)} – {time(bars[bars.length - 1].sessionDate)} UTC · 共 {bars.length} 条记录
@@ -58,7 +61,7 @@ export function MarketHistoryPanel({ market }: { market: MarketDetail }) {
       {(Object.keys(windows) as HistoryInterval[]).map(value => <button key={value} type="button"
         aria-pressed={value === interval} onClick={() => setInterval(value)}>{windows[value]}</button>)}
     </div>
-    <HistoryCurve key={`${selected.assetId}:${interval}`} selected={selected} index={index}
+    <HistoryCurve key={`${market.conditionId}:${selected.assetId}:${interval}`} selected={selected} index={index}
       interval={interval} conditionId={market.conditionId} />
   </section>;
 }

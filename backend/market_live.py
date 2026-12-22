@@ -3,8 +3,7 @@ import json
 from base64 import b64decode
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import aclosing, asynccontextmanager
-from datetime import UTC, date, datetime, timedelta
-from functools import lru_cache
+from datetime import UTC, datetime, timedelta
 from math import isfinite
 from os import getenv
 from urllib.parse import urlencode
@@ -17,8 +16,9 @@ from yfinance.pricing_pb2 import PricingData
 
 from .credentials import ApiCredential, CredentialStore
 from .crypto import CRYPTO_VENDORS
+from .intraday import CLOCK_SKEW, SessionData, streamed_quote
 from .live import FeedInactive, FeedUnavailable
-from .market import NEW_YORK, equity_calendar
+from .market import NEW_YORK, equity_hours
 from .market_vendors import EQUITY_VENDORS
 from .models import Instrument, LatestQuote
 from .vendor_config import vendor_order
@@ -132,7 +132,8 @@ def _offer(queue: asyncio.Queue[LatestQuote | None], quote: LatestQuote | None) 
 
 
 class _SharedCryptoFeed:
-    def __init__(self, base: str, currency: str, sources: tuple[str, ...]):
+    def __init__(self, base: str, currency: str, sources: tuple[str, ...], clock: Callable[[], datetime]):
+        self.clock = clock
         self.latest: LatestQuote | None = None
         self.listeners: set[asyncio.Queue[LatestQuote | None]] = set()
         self.task = asyncio.create_task(self._run(base, currency, sources))
@@ -141,6 +142,8 @@ class _SharedCryptoFeed:
         try:
             async with aclosing(_crypto_ticks(base, currency, sources)) as ticks:
                 async for quote in ticks:
+                    if quote.asOf > self.clock() + CLOCK_SKEW:
+                        continue
                     if self.latest and (quote.asOf < self.latest.asOf or quote == self.latest):
                         continue
                     self.latest = quote
@@ -156,7 +159,8 @@ class _SharedCryptoFeed:
 class CryptoQuotes:
     """Share subscriptions per product and vendor order for the lifetime of active views."""
 
-    def __init__(self):
+    def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
+        self._clock = clock
         self._feeds: dict[tuple[str, str, tuple[str, ...]], _SharedCryptoFeed] = {}
 
     async def updates(self, instrument: Instrument, *, order: tuple[str, ...] = ()) -> AsyncGenerator[LatestQuote, None]:
@@ -168,7 +172,7 @@ class CryptoQuotes:
         key = (instrument.base, instrument.currency, sources)
         feed = self._feeds.get(key)
         if feed is None or feed.task.done():
-            feed = self._feeds[key] = _SharedCryptoFeed(*key)
+            feed = self._feeds[key] = _SharedCryptoFeed(*key, self._clock)
         queue: asyncio.Queue[LatestQuote | None] = asyncio.Queue(maxsize=16)
         feed.listeners.add(queue)
         if feed.latest:
@@ -210,7 +214,11 @@ def _equity_prices(source: str, raw: object) -> Iterator[tuple[str, LatestQuote]
             row = PricingData.FromString(b64decode(encoded, validate=True))
         except (ValueError, DecodeError):
             return
-        change = row.change_percent if isfinite(row.change_percent) else None
+        # Yahoo uses a proto3 scalar here. Its default zero can also mean "not supplied".
+        # The client can reconstruct an unchanged day only from a verified preceding close.
+        if row.currency and row.currency != "USD":
+            return
+        change = row.change_percent if row.change_percent and isfinite(row.change_percent) else None
         if row.id and (quote := _quote(source, row.price, row.time, change)):
             yield row.id, quote
     elif source == "finnhub" and isinstance(raw, dict):
@@ -275,14 +283,6 @@ async def _equity_feed(
                 yield (yahoo_symbols.get(symbol, symbol) if source == "yfinance" else symbol), price
 
 
-@lru_cache(maxsize=8)
-def equity_hours(day: date) -> tuple[datetime, datetime, datetime]:
-    calendar = equity_calendar(day.year)
-    session = calendar.date_to_session(day, direction="next")
-    return (calendar.session_open(session).to_pydatetime(), calendar.session_close(session).to_pydatetime(),
-            calendar.session_open(calendar.next_session(session)).to_pydatetime())
-
-
 def _equity_timeout(now: datetime, last_update: datetime) -> float:
     opens, closes, next_open = equity_hours(now.astimezone(NEW_YORK).date())
     deadline = max(opens, last_update) + EQUITY_QUOTE_SILENCE
@@ -302,7 +302,7 @@ class _SharedEquityFeed:
         try:
             async with aclosing(_equity_feed(source, credential, symbols)) as ticks:
                 async for symbol, quote in ticks:
-                    if symbol not in symbols:
+                    if symbol not in symbols or quote.asOf > clock() + CLOCK_SKEW:
                         continue
                     previous = self.latest.get(symbol)
                     if previous and (quote.asOf < previous.asOf or quote == previous):
@@ -358,7 +358,9 @@ class EquityQuotes:
                 feed.task.cancel()
                 await asyncio.gather(feed.task, return_exceptions=True)
 
-    async def updates(self, symbol: str, *, order: tuple[str, ...] = ()) -> AsyncGenerator[LatestQuote, None]:
+    async def updates(
+        self, symbol: str, *, order: tuple[str, ...] = (), cached_session: Callable[[], SessionData] | None = None,
+    ) -> AsyncGenerator[LatestQuote, None]:
         if symbol not in self._symbols:
             raise FeedInactive
         latest = None
@@ -377,6 +379,9 @@ class EquityQuotes:
                         continue
                     if quote is None:
                         break
+                    quote = streamed_quote(quote, self._clock(), cached_session)
+                    if quote is None:
+                        continue
                     if latest is None or (quote.asOf >= latest.asOf and quote != latest):
                         latest = quote
                         yield quote

@@ -42,16 +42,22 @@ class MarketTest(TestCase):
         self.store = ResearchStore()
         self.addCleanup(self.store.close)
         self.lead = electricity(load_signal(series(end=START), START))
-        self.token = acquire(self.store, END)
-        self.addCleanup(release, self.store, END, self.token)
+        self.token = None
         self.calls = []
         self.raw = {market.URL.format(k): json.dumps(report(k)).encode() for k in ("SOX", "NDX")}
 
-    def sync(self):
+    def lease(self, now=END):
+        if self.token is None:
+            self.token = acquire(self.store, now)
+            self.assertIsNotNone(self.token)
+            self.addCleanup(release, self.store, now, self.token)
+        return self.token
+
+    def sync(self, now=END):
         def provider(req):
             self.calls.append(str(req.url))
             return httpx.Response(200, content=self.raw[str(req.url)])
-        return _refresh_document(self.store, "chips", END, self.token, None, 0, lambda: END,
+        return _refresh_document(self.store, "chips", now, self.lease(now), None, 0, lambda: now,
                                  transport=httpx.MockTransport(provider))
 
     def test_after_and_before_exact_close_holiday_and_publication_delay(self):
@@ -147,7 +153,7 @@ class MarketTest(TestCase):
         tape, levels = self.history_fixture()
         sample = build(tape, levels, END)
         catalog = {"chipTape": market.packet_for(tape, END)}
-        agent = Investigation(self.store, self.token, lambda: END, self.lead.packet, catalog, historical=sample)
+        agent = Investigation(self.store, self.lease(), lambda: END, self.lead.packet, catalog, historical=sample)
         self.assertNotIn(TOPIC, catalog)
         self.assertIn(TOPIC, agent.prompt)
         for action, topic in [("precedents", "chipTape"), ("web_fetch", TOPIC), ("evidence", TOPIC)]:
@@ -207,10 +213,17 @@ class MarketTest(TestCase):
     def test_vendor_sample(self):
         prefix = self.prefix
         self.raw = {market.URL.format(k): Path(prefix + k.lower() + "-yf52.json").read_bytes() for k in ("SOX", "NDX")}
-        self.assertEqual(self.sync(), "ok")
+        # Each saved six-month window ends on its own trading day. Replay after
+        # publication, checking both series against the independent quote metadata.
+        days = {datetime.fromtimestamp(json.loads(body)["chart"]["result"][0]["meta"]["regularMarketTime"],
+                                       market.NEW_YORK).date() for body in self.raw.values()}
+        self.assertEqual(len(days), 1)
+        day = days.pop()
+        published = market.close(day) + market.DELAY
+        self.assertEqual(self.sync(published), "ok")
         with self.store.connect() as db:
-            tape = read_document(db, "chips", END).tape
-            self.assertEqual(tape.rows[-1].day, END.date())
+            tape = read_document(db, "chips", published).tape
+            self.assertEqual(tape.rows[-1].day, day)
             self.assertGreater(len(tape.rows), 100)
 
 

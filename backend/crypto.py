@@ -11,9 +11,10 @@ from massive import RESTClient
 from urllib3.exceptions import HTTPError
 
 from .demo import DEMO_FETCHED_AT, DEMO_SOURCE, sample_history
+from .intraday import SessionCache, SessionData, crypto_session
 from .market import HISTORY_SESSIONS, MarketData
 from .massive_client import MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, massive_client
-from .models import DailyBar, Instrument, SourceMeta
+from .models import DailyBar, Instrument, IntradaySeries, SourceMeta
 from .quote_vendors import FEED_ERRORS, VENUES, AlphaVantage, PriceRow, yahoo_prices
 from .vendor_config import demo_data_enabled, vendor_order
 
@@ -44,6 +45,7 @@ class CryptoSource:
     venue: str
     load: Callable[[Instrument, date, date], Iterable[Candle]]
     minute_close: Callable[[Instrument, datetime], float | None] | None = None
+    intraday: Callable[[Instrument, datetime], Iterable[Candle]] | None = None
 
 
 @dataclass(frozen=True)
@@ -115,7 +117,13 @@ def _exchange_source(name: str) -> CryptoSource:
     if name == "binance":
         exchange.urls["api"]["public"] = "https://data-api.binance.vision/api/v3"
     minute_close = partial(_exchange_minute_close, exchange) if name == "coinbase" else None
-    return CryptoSource(name, venue, partial(_exchange_candles, exchange, page_size, params), minute_close)
+    def intraday(instrument: Instrument, now: datetime) -> Iterable[Candle]:
+        # Include the bar ending at midnight for a same-venue UTC baseline.
+        start = _millis(now.date()) - 5 * MINUTE_MS
+        return exchange.fetch_ohlcv(instrument.symbol, "5m", since=start, limit=289,
+                                    params={"until": int(now.timestamp() * 1000) - 1})
+
+    return CryptoSource(name, venue, partial(_exchange_candles, exchange, page_size, params), minute_close, intraday)
 
 
 def _normalize(candles: Iterable[Candle], start: date, end: date) -> list[DailyBar]:
@@ -167,10 +175,12 @@ class CryptoMarketProvider:
             inst.id: _demo_snapshot(inst) for inst in CRYPTO_INSTRUMENTS if not order and not self._sources[inst.currency]
         } if demo_data_enabled() else {}
         self._clock = clock
+        self._sessions = SessionCache(self._intraday, clock=clock)
         self._history: dict[tuple[str, str], _History] = {}
         self._retry_at: dict[tuple[str, str], datetime] = {}
         self._denied_until: dict[str, datetime] = {}
-        self._lock = Lock()
+        # All operations sharing a CCXT client must respect the same rate limiter.
+        self._locks = {name: Lock() for name in enabled}
 
     @classmethod
     def from_env(cls, *, massive_key: str = "", alpha_key: str = "", order: tuple[str, ...] = ()) -> Self:
@@ -190,6 +200,30 @@ class CryptoMarketProvider:
 
     def has_demo_data(self, instrument_id: str) -> bool:
         return instrument_id in self._demo
+
+    def intraday_series(self, instrument: Instrument) -> IntradaySeries | None:
+        # Skip both yesterday's cached chart and exchange calls until the
+        # first five-minute candle of the new UTC day has closed.
+        now = self._clock().astimezone(UTC)
+        if now.hour == 0 and now.minute < 5:
+            return None
+        series = self._sessions.get(instrument).series
+        # An in-flight response may itself cross midnight.
+        return series if series and series.sessionDate == self._clock().astimezone(UTC).date() else None
+
+    def _intraday(self, instrument: Instrument, now: datetime) -> SessionData:
+        now = now.astimezone(UTC)
+        for source in self._sources[instrument.currency]:
+            with self._locks[source.name]:
+                if not source.intraday or now < self._denied_until.get(source.name, now):
+                    continue
+                try:
+                    series = crypto_session(instrument, source.name, now, source.intraday(instrument, now))
+                except (ccxt.BaseError, HTTPError, *FEED_ERRORS):
+                    continue
+                if series:
+                    return SessionData(series=series)
+        return SessionData()
 
     def _series(self, instrument: Instrument, source: CryptoSource, now: datetime) -> _History | None:
         key = (instrument.id, source.name)
@@ -223,7 +257,8 @@ class CryptoMarketProvider:
         return cached
 
     def _disallow(self, name: str, now: datetime) -> None:
-        self._history = {key: value for key, value in self._history.items() if key[1] != name}
+        for instrument in CRYPTO_INSTRUMENTS:
+            self._history.pop((instrument.id, name), None)
         self._denied_until[name] = now + PERMISSION_BLOCK
 
     def minute_closes(self, instrument_id: str, start: datetime, end: datetime) -> tuple[str, float, float] | None:
@@ -233,11 +268,11 @@ class CryptoMarketProvider:
         if start >= end or any(at.second or at.microsecond for at in (start, end)):
             return None
         instrument = INSTRUMENTS_BY_ID[instrument_id]
-        with self._lock:
-            now = self._clock().astimezone(UTC)
-            if end > now:
-                return None
-            for source in self._sources[instrument.currency]:
+        now = self._clock().astimezone(UTC)
+        if end > now:
+            return None
+        for source in self._sources[instrument.currency]:
+            with self._locks[source.name]:
                 lookup = source.minute_close
                 if lookup is None or now < self._denied_until.get(source.name, now):
                     continue
@@ -261,19 +296,19 @@ class CryptoMarketProvider:
             return self._demo[instrument_id]
         instrument = INSTRUMENTS_BY_ID[instrument_id]
         sources = tuple(source for source in self._sources[instrument.currency] if vendor is None or source.name == vendor)
-        with self._lock:
-            now = self._clock().astimezone(UTC)
-            expected = now.date() - DAY
-            best = None
-            for candidate in sources:
+        now = self._clock().astimezone(UTC)
+        expected = now.date() - DAY
+        best = None
+        for candidate in sources:
+            with self._locks[candidate.name]:
                 history = self._series(instrument, candidate, now)
-                if history is None:
-                    continue
-                if history.latest == expected and len(history.bars) == HISTORY_SESSIONS:
-                    best = history
-                    break
-                if best is None or (history.latest, len(history.bars)) > (best.latest, len(best.bars)):
-                    best = history
+            if history is None:
+                continue
+            if history.latest == expected and len(history.bars) == HISTORY_SESSIONS:
+                best = history
+                break
+            if best is None or (history.latest, len(history.bars)) > (best.latest, len(best.bars)):
+                best = history
         source = best.source if best else next(iter(sources), None)
         status = "unavailable" if best is None else "fresh" if best.latest == expected else "stale"
         return MarketData(

@@ -1,8 +1,9 @@
+import { QuoteDisplayControl, setQuoteDisplay } from '../shared/QuoteDisplay';
 import { useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { AssetIcon, instrumentNames } from '../shared/AssetIcon';
 import { readPreference, remember } from '../shared/preferences';
-import type { Mark, Report } from './contract';
+import type { MarketMark } from './boards/useWatchMarket';
 import { priorityKey } from './dashboardViews';
 import type { Priority } from './dashboardViews';
 import './dashboard-prefs.css';
@@ -11,8 +12,6 @@ const storageKey = 'richman.dashboard.favorites';
 const defaults = ['XNAS:QQQ', 'ARCX:SPY', 'CRYPTO:BTC-USD', 'CRYPTO:ETH-USD'];
 const maxCards = 4;
 const companionKey = 'richman.dashboard.companion';
-const quotesKey = 'richman.dashboard.quotes';
-export const savedQuotes = () => readPreference(quotesKey) !== 'false';
 const priorities: Record<Priority, string> = { market: '市场行情', portfolio: '个人持仓', wealth: '净资产' };
 const cards = { cashflow: '本月收支', fx: '汇率换算' };
 export type Companion = keyof typeof cards;
@@ -30,21 +29,27 @@ export function savedFavorites(): string[] {
   try {
     const ids: unknown = JSON.parse(localStorage.getItem(storageKey) || 'null');
     if (Array.isArray(ids) && ids.length && ids.length <= maxCards && ids.every(id => typeof id === 'string')) {
-      return [...new Set<string>(ids)];
+      // A delayed minute stored in an old report is evidence for the symbol,
+      // not a second instrument to pin to the current quote board.
+      return [...new Set(ids.map((id: string) => id.replace(/:intraday$/, '')))];
     }
   } catch { /* Browser storage is optional. */ }
   return [];
 }
 
-export function visibleFavorites(marks: Mark[], selection: string[]) {
-  const byId = new Map(marks.map(mark => [mark.id, mark]));
+export function pickFavorites<T extends object>(marks: T[], selection: string[], idOf: (row: T) => string): T[] {
+  const byId = new Map(marks.map(mark => [idOf(mark), mark]));
   const candidates = (selection.length ? selection : defaults).flatMap(id => {
     const mark = byId.get(id);
-    return mark ? [mark] : [];
+    return mark !== undefined ? [mark] : [];
   });
   if (selection.length && candidates.length) return candidates;
-  const also = marks.filter(mark => !mark.id.endsWith(':intraday') && !candidates.includes(mark));
-  return [...candidates, ...also, ...marks.filter(mark => mark.id.endsWith(':intraday'))].slice(0, maxCards);
+  const also = marks.filter(mark => !candidates.includes(mark));
+  return [...candidates, ...also].slice(0, maxCards);
+}
+
+export function visibleFavorites(marks: MarketMark[], selection: string[]) {
+  return pickFavorites(marks.filter(mark => !mark.id.endsWith(':intraday')), selection, mark => mark.id);
 }
 
 function cardName(id: string) {
@@ -52,10 +57,10 @@ function cardName(id: string) {
 }
 
 function CardPicker({ marks, picked, change }: {
-  marks: Mark[]; picked: string[]; change: (next: string[]) => void;
+  marks: MarketMark[]; picked: string[]; change: (next: string[]) => void;
 }) {
-  const byId = new Map(marks.map(mark => [mark.id, mark]));
-  const ids = [...picked, ...marks.map(mark => mark.id).filter(id => !picked.includes(id))];
+  const byId = new Map(marks.filter(mark => !mark.id.endsWith(':intraday')).map(mark => [mark.id, mark]));
+  const ids = [...picked, ...[...byId.keys()].filter(id => !picked.includes(id))];
   const [announcement, announce] = useState('');
   function move(index: number, direction: number, control: HTMLButtonElement) {
     const next = index + direction;
@@ -75,7 +80,7 @@ function CardPicker({ marks, picked, change }: {
         const mark = byId.get(id);
         const name = mark?.name ?? cardName(id);
         const chosen = index < picked.length;
-        const subtitle = mark ? instrumentNames[name] : '本期无报价，已保留';
+        const subtitle = !mark ? '本期无报价，已保留' : 'watch' in mark ? '自选行情' : instrumentNames[name];
         return <div className="preference-row" key={id} data-picked={chosen} data-missing={!mark}>
           <button type="button" className="preference-pick" aria-pressed={chosen} aria-label={name}
             aria-description={chosen ? `第 ${index + 1} 位${mark ? '' : '，本期无报价'}` : undefined}
@@ -98,19 +103,18 @@ function CardPicker({ marks, picked, change }: {
   </>;
 }
 
-export function DashboardPrefs({ report, selection, priority, quotes, companion, onSave }: {
-  report: Report | null; selection: string[]; priority: Priority; quotes: boolean | null; companion: Companion | null;
-  onSave: (ids: string[], first: Priority, quotes: boolean, companion: Companion | null) => void;
+export function DashboardPrefs({ marks, selection, priority, quotes, companion, onSave }: {
+  marks: MarketMark[]; selection: string[]; priority: Priority; quotes: boolean | null; companion: Companion | null;
+  onSave: (ids: string[], first: Priority, companion: Companion | null) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<string[] | null>(null);
   const [first, setFirst] = useState<Priority>(priority);
   const [card, setCard] = useState(companion);
-  const [streaming, setStreaming] = useState(quotes ?? false);
-  const marks = report?.marks ?? [];
+  const [streaming, setStreaming] = useState<boolean | null>(null);
   const picked = draft ?? (selection.length ? selection : visibleFavorites(marks, []).map(mark => mark.id));
   function open() {
-    setStreaming(quotes ?? false);
+    setStreaming(null);
     setCard(companion);
     setFirst(priority);
     setDraft(null);
@@ -127,8 +131,8 @@ export function DashboardPrefs({ report, selection, priority, quotes, companion,
     }
     remember(priorityKey, first);
     remember(companionKey, card ?? '');
-    if (quotes !== null) remember(quotesKey, String(streaming));
-    onSave(draft ?? selection, first, streaming, card);
+    if (quotes !== null && streaming !== null) setQuoteDisplay(streaming);
+    onSave(draft ?? selection, first, card);
     dialog.current?.close();
   }
   return <>
@@ -157,12 +161,7 @@ export function DashboardPrefs({ report, selection, priority, quotes, companion,
               aria-pressed={companionFor(first, card) === key} onClick={() => setCard(key)}>{cards[key]}</button>)}
           </div>
         </div>
-        {quotes !== null && <label className="preference-quotes">
-          <span><strong>显示最新报价</strong>
-            <small>另外订阅所选标的的成交价。报告、图表与估值仍采用完整日线。</small></span>
-          <input type="checkbox" aria-label="显示最新报价" role="switch" checked={streaming}
-            onChange={event => setStreaming(event.target.checked)} />
-        </label>}
+        {quotes !== null && <QuoteDisplayControl checked={streaming ?? quotes} onChange={setStreaming} />}
         {marks.length > 0 || picked.length > 0 ? <CardPicker marks={marks} picked={picked} change={setDraft} /> :
           <p>生成研究报告后可选择行情卡片。当前偏好保存在此浏览器。</p>}
       </div>
@@ -171,7 +170,7 @@ export function DashboardPrefs({ report, selection, priority, quotes, companion,
           <RotateCcw size={15} aria-hidden="true" />恢复默认
         </button>
         <button type="button" className="research-primary" onClick={save}>
-          {!marks.length ? '保存看板' : picked.length ? `保存选择（${picked.length}/${maxCards}）` : '保存并使用默认卡片'}
+          {!marks.some(mark => mark.evidenceId) && draft === null ? '保存看板' : picked.length ? `保存选择（${picked.length}/${maxCards}）` : '保存并使用默认卡片'}
         </button>
       </footer>
     </dialog>

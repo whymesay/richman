@@ -22,6 +22,9 @@
 .screener-foot .research-details p + p { margin-block-start: 6px; }
 .screener-readout + .research-muted { margin-block-end: 8px; }
 .screener-table { --table-padding-x: 8px; }
+.screener-source { align-items: center; }
+.screener-price { white-space: nowrap; }
+.screener-price .watch-stamp { justify-content: flex-end; margin-block-start: 3px; }
 .screener-table thead th { white-space: nowrap; }
 .screener-table thead th:has(> .screener-sort) { padding-block: 0; font-family: var(--heading-font); }
 .screener-table thead th[aria-sort] {
@@ -98,7 +101,7 @@
 }
 .screener-benchmark { color: var(--accent); text-decoration: none; }
 .screener-benchmark:hover { text-decoration: underline; text-underline-offset: 3px; }
-.screener-selection, .screener-chips, .screener-selection-actions {
+.screener-selection, .screener-picked, .screener-chips, .screener-selection-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -107,7 +110,7 @@
 .screener-selection {
   position: sticky;
   z-index: 2;
-  inset-block-end: max(12px, env(safe-area-inset-bottom));
+  inset-block-end: var(--terminal-action-bottom);
   justify-content: space-between;
   margin-block-start: 12px;
   padding: 8px 12px;
@@ -117,6 +120,8 @@
   box-shadow: var(--shadow-float);
 }
 .screener-chips { color: var(--secondary); font-size: .8125rem; }
+.screener-picked { max-inline-size: 100%; }
+.screener-picked > button { gap: 0; }
 .screener-chips .button-quiet {
   gap: 4px;
   padding: 4px 8px;
@@ -130,9 +135,14 @@
 .screener-table :is(button, input, a) { scroll-margin-block: 80px 140px; }
 @container (width < 38rem) {
   .screener-selection { padding: 8px; }
-  .screener-chips { gap: 6px; }
+  .screener-picked { display: grid; inline-size: 100%; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .screener-picked > button { min-block-size: 36px; padding-inline: 4px; }
+  .screener-picked > button span, .screener-selection-actions svg { display: none; }
+  .screener-chips { flex-wrap: nowrap; gap: 6px; overflow-x: auto; padding: 3px; }
+  .screener-chips > * { flex: none; white-space: nowrap; }
   .screener-chips .button-quiet { min-block-size: 36px; }
-  .screener-selection-actions { display: grid; grid-template-columns: 1fr 1.3fr; inline-size: 100%; }
+  .screener-selection-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; inline-size: 100%; }
+  .screener-selection-actions > * { padding-inline: 4px; white-space: nowrap; }
 }
 @media (max-height: 480px) {
   .screener-selection { position: static; }

@@ -1,92 +1,79 @@
-from collections.abc import Mapping
+"""Instrument news matched locally against the official subscriptions archive."""
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Annotated, Self
+from hashlib import sha256
+import sqlite3
+from typing import Annotated, TYPE_CHECKING
 
-import httpx
-from pydantic import AliasPath, ConfigDict, Field, HttpUrl, StringConstraints, TypeAdapter, ValidationError, field_validator
+from pydantic import StringConstraints, TypeAdapter, ValidationError
 
-from .market import MarketData
+from .aihot_feeds import FEEDS, clean_url
+from .market import MarketData, NEWS_WINDOW
 from .models import News, SourceMeta
 
+if TYPE_CHECKING:
+    from .research_store import ResearchStore
 
-class _Article(News):
-    model_config = ConfigDict(str_strip_whitespace=True, str_min_length=1)
-    publisher: str = Field(validation_alias=AliasPath("source", "name"))
-    url: HttpUrl = Field(validation_alias=AliasPath("links", "original"))
-
-    @field_validator("id")
-    @classmethod
-    def namespaced_id(cls, value: str) -> str:
-        return f"aihot:{value}"
+_QUERIES = TypeAdapter(dict[str, Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]])
 
 
-class InvalidAIHotUrl(ValueError):
-    pass
+def parse_queries(value: str) -> dict[str, str]:
+    queries = _QUERIES.validate_json(value)
+    if not queries:
+        raise ValueError("empty_aihot_queries")
+    return queries
 
 
 @dataclass(frozen=True)
 class AIHotNews:
-    items_url: str
+    store: "ResearchStore"
     queries: dict[str, str]
-
-    @classmethod
-    def available(cls, config: Mapping[str, str]) -> Self | None:
-        # A partial deployment override must not disable unrelated market data or the settings UI.
-        try:
-            return cls.from_settings(config)
-        except ValueError:
-            return None
-
-    @classmethod
-    def from_settings(cls, config: Mapping[str, str]) -> Self | None:
-        url = config.get("RICHMAN_AIHOT_URL", "").strip()
-        raw_queries = config.get("RICHMAN_AIHOT_QUERIES", "").strip()
-        if not url and not raw_queries:
-            return None
-        try:
-            base_url = HttpUrl(url)
-        except ValidationError:
-            raise InvalidAIHotUrl("RICHMAN_AIHOT_URL must be an HTTP(S) base URL.") from None
-        if (any(part is not None for part in (base_url.username, base_url.password, base_url.query, base_url.fragment))
-                or not url.isprintable() or any(char.isspace() or char == "\\" for char in url)):
-            raise InvalidAIHotUrl("RICHMAN_AIHOT_URL must omit credentials, query parameters and fragments.")
-        try:
-            queries = TypeAdapter(
-                dict[str, Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]],
-            ).validate_json(raw_queries)
-        except ValidationError:
-            raise ValueError("RICHMAN_AIHOT_QUERIES must map instrument IDs to search terms (2–200 characters).") from None
-        if not queries:
-            raise ValueError("RICHMAN_AIHOT_QUERIES must define at least one instrument query.")
-        return cls(f"{str(base_url).rstrip('/')}/api/v1/items", queries)
+    clock: Callable[[], datetime]
 
     def apply(self, instrument_id: str, data: MarketData) -> MarketData:
         query = self.queries.get(instrument_id)
-        if query is None:
+        if not query:
             return data
+        try:
+            news, meta = self._matches(query.casefold(), self.clock().astimezone(UTC))
+        except sqlite3.Error:
+            news = []
+            meta = SourceMeta(source="aihot", fetchedAt=None, through=None, status="unavailable")
+        return replace(data, news=news, news_meta=meta)
+
+    def _matches(self, term: str, now: datetime) -> tuple[list[News], SourceMeta]:
+        from .research_radar_feeds import Digest
 
         fetched_at = None
-        news: list[News] = []
-        try:
-            response = httpx.get(
-                self.items_url, params={"mode": "all", "window": "7d", "by": "published", "limit": 100, "q": query},
-                timeout=5.0, follow_redirects=False, trust_env=False,
-            )
-            response.raise_for_status()
-            payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            payload = None
-
-        if isinstance(payload, dict) and payload.get("schemaVersion") == 1 and isinstance(payload.get("items"), list):
-            fetched_at = datetime.now(UTC)
-            for item in payload["items"]:
+        matched_at = None
+        news = []
+        fresh = False
+        with self.store.connect() as db:
+            for key, fetched, state, due, document in db.execute(
+                "SELECT source,fetched,state,due,document FROM radar_source WHERE fetched IS NOT NULL AND source IN ("
+                + ",".join("?" for _ in FEEDS) + ")", tuple(FEEDS),
+            ):
                 try:
-                    news.append(_Article.model_validate(item))
-                except ValidationError:
+                    stamp = datetime.fromisoformat(fetched)
+                    if not stamp.tzinfo or stamp > now:
+                        continue
+                    doc = Digest.model_validate_json(document)
+                except (TypeError, ValueError):
                     continue
-
-        return replace(data, news=news, news_meta=SourceMeta(
-            source="aihot", fetchedAt=fetched_at, through=None,
-            status="fresh" if fetched_at is not None else "unavailable",
-        ))
+                fetched_at = max(fetched_at or stamp, stamp)
+                for item in doc.headlines:
+                    if (item.updatedOnly or not now - NEWS_WINDOW <= item.at <= stamp
+                            or term not in item.title.casefold() or clean_url(key, item.url) != item.url):
+                        continue
+                    try:
+                        news.append(News(id="aihot:" + sha256(item.url.encode()).hexdigest(), title=item.title,
+                                         publisher=FEEDS[key]["name"], url=item.url, publishedAt=item.at))
+                    except ValidationError:
+                        continue
+                    fresh |= state in ("ok", "unchanged") and bool(due and due > now.isoformat())
+                    matched_at = max(matched_at or stamp, stamp)
+        status = "empty" if fetched_at else "unavailable"
+        if news:
+            status = "fresh" if fresh else "stale"
+        return news, SourceMeta(source="aihot", fetchedAt=matched_at or fetched_at, through=None, status=status)

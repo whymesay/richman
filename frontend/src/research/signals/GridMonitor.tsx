@@ -152,20 +152,49 @@ export function GridMonitor({ quality, pairs, sensitivity, grid, demo, replay, w
 }
 
 const states: Record<string, string> = {
-  conditional: '按异常触发', ok: '正常', unchanged: '未变化', notInstalled: '待安装', regressed: '时间倒退',
+  conditional: '按异常触发', ok: '正常', unchanged: '未变化', disabled: '已关闭', regressed: '时间倒退',
   empty: '待首采', unavailable: '暂不可用', failed: '采集失败', stale: '数据滞后',
   limited: '限流中', refreshing: '采集中', incomplete: '缺少对照', superseded: '已替换',
 };
+
+function SubscriptionStatus({ data }: { data: Dashboard }) {
+  const { enabled, aihotEnabled, demo, usage, policy } = data;
+  if (demo) return null;
+  if (!enabled || !aihotEnabled) return <p>当前未采集官方订阅，历史记录仍可查看。请在
+    <Link className="signal-link" to="/settings?section=features">系统设置 → 功能开关</Link>开启主动预警和 AIHOT 官方订阅。</p>;
+  const feeds = data.feeds.filter(feed => feed.group === 'aihot');
+  const checked = feeds.filter(feed => feed.checkedAt).length;
+  const failures = feeds.filter(feed => feed.state === 'failed' || feed.state === 'limited').length;
+  const pending = feeds.length - checked;
+  const blocked = policy.paused ? '主动预警已暂停，暂不采集新标题。' :
+    !policy.dailyRequests ? '当前仅使用本机缓存，自动请求上限为零。' :
+    usage?.remainingRequests === 0 ? '今日自动采集可用额度已用完，UTC 零点后重新分配。' :
+    usage?.plan?.released === 0 && usage.plan.nextRelease ?
+      <>等待下一批额度，预计 <UtcTime value={usage.plan.nextRelease} /> 开放。</> : null;
+  return <div className="signal-subscriptions" role="group" aria-label="AIHOT 采集进度">
+    <div className="signal-meta">
+      <b>已检查 {checked}/{feeds.length} 个来源</b>
+      {usage && <span>今日剩余自动请求 {usage.remainingRequests} 次</span>}
+    </div>
+    {pending > 0 && <p>{pending} 个来源待首次检查。官方订阅与市场数据共用主动预警的采集额度。</p>}
+    {failures > 0 && <p>{failures} 个来源检查失败或被限流，可在采集状态中核对下次检查时间。</p>}
+    {blocked && <p>{blocked}</p>}
+    <div className="signal-meta">
+      <Link className="signal-link" to="?view=controls">查看采集预算</Link>
+      <Link className="signal-link" to="/intelligence/news?source=aihot">查看 AIHOT 新闻档案</Link>
+    </div>
+  </div>;
+}
 
 export function FeedStatus({ data }: { data: Dashboard }) {
   const sources = Object.fromEntries(data.feeds.map(f => [f.key, f.name]));
   return <div className="signal-feeds">
     <section>
       <ReleaseChecks rows={data.releases} />
-      <h2>AIHOT · 官方订阅</h2>
+      <h2 id="aihot-feeds">AIHOT · 官方订阅</h2>
+      <SubscriptionStatus data={data} />
       <p className="signal-caption">标题仅用于本地筛选。英伟达季报若附完整表格，可在本机核对后提取数值。只有达到重点条件的公开数据才会进入模型队列。</p>
-      {!data.aihotReady && !data.demo && <p>采集器未安装。请在项目根目录运行 <code>.venv/bin/python integrations/aihot/install.py --install</code></p>}
-      {!data.headlines.length && <p className="signal-empty">暂无已验证标题</p>}
+      {!data.headlines.length && (data.demo || data.aihotEnabled) && <p className="signal-caption">暂无已验证标题</p>}
       {data.headlines.map(item => <article key={item.source + item.url}>
         <Original url={item.url}>{item.title}</Original>
         <div className="signal-meta">{sources[item.source]} · {item.updatedOnly ? '更新' : '发布'} <UtcTime value={item.at} /></div>

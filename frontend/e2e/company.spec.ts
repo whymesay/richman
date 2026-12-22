@@ -157,3 +157,91 @@ test('opens an automatic review, traces evidence and separates demo from live se
   await expect(main.getByRole('heading', { name: '自动复盘记录' })).toBeVisible();
   await expect(main.locator('.co-study').first()).toContainText('上下游影响');
 });
+
+test('公司研究独立跟价，估值只在确认后带入本次价格，切换公司不沿用上一个报价', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.clock.install({ time: new Date('2026-12-01T15:00:00Z') });
+  const sockets: import('@playwright/test').WebSocketRoute[] = [];
+  let refreshes = 0;
+  let fail = false;
+  await page.route('**/api/v1/research/companies?*', async route => {
+    refreshes++;
+    if (fail) return route.fulfill({ status: 503 });
+    const data = await (await route.fetch()).json();
+    data.demo = false;
+    data.today = '2026-12-01';
+    Object.assign(data.agent, { enabled: true, tracked: true, state: 'running', globalPause: false });
+    data.agent.settings.paused = false;
+    return route.fulfill({ json: data });
+  });
+  await page.route('**/api/v1/research/session', route => route.fulfill({ json: {
+    isOpen: true, phase: 'intraday', asOf: '2026-12-01T15:00:00Z', lastClose: '2026-11-30T21:00:00Z', nextChangeAt: '2026-12-01T21:00:00Z',
+  } }));
+  await page.route('**/api/v1/research/screener', route => route.fulfill({ json: {
+    rows: [{ instrumentId: 'XNAS:AMD', assetClass: 'equity', currency: 'USD', source: 'yfinance', status: 'fresh',
+      sessionDate: '2026-11-30', closeHistory: [{ sessionDate: '2026-11-30', close: 100 }] }],
+  } }));
+  await page.route('**/api/v1/instruments/*/quote', route => route.fulfill({ body: 'null', contentType: 'application/json' }));
+  await page.routeWebSocket('**/api/v1/live/instruments/*', socket => { sockets.push(socket); });
+  await page.goto('/companies?instrument=XNAS%3AAMD&tab=valuation');
+  const headline = page.getByRole('group', { name: 'AMD 行情' });
+  const picker = page.getByLabel('切换公司');
+  await expect(picker.evaluate(element => element.offsetHeight <= 54 && element.offsetWidth >= 250)).resolves.toBe(true);
+  await expect(headline).toContainText('2026-11-30 收盘');
+  await expect.poll(() => sockets.length).toBe(1);
+  const tick = (index: number, price: number, asOf: string) =>
+    sockets[index].send(JSON.stringify({ source: 'yfinance', price, asOf, dayChangePct: null }));
+  tick(0, 102, '2026-12-01T14:59:59Z');
+  await expect(headline).toContainText('+2.00%');
+  await page.getByRole('button', { name: '新增估值情景' }).click();
+  const dialog = page.getByRole('dialog');
+  const price = dialog.getByLabel('参考股价');
+  const day = dialog.getByLabel('基准日期');
+  await expect(price).toHaveValue('');
+  await day.fill('2026-11-28');
+  await dialog.getByLabel('方案名称').fill('研究假设');
+  await dialog.getByLabel('基期年度').fill('5');
+  await dialog.getByLabel('年折现率').fill('0');
+  await dialog.getByRole('button', { name: '带入股价和交易日' }).click();
+  await expect(day).toHaveValue('2026-12-01');
+  await expect(price).toHaveValue('102');
+  await expect(dialog.getByRole('row', { name: /保守/ })).toContainText('-41.18%');
+  const initial = refreshes;
+  fail = true;
+  await page.clock.fastForward(12_000);
+  tick(0, 118.5, '2026-12-01T15:00:11Z');
+  await expect(dialog).toContainText('118.50');
+  await expect(price).toHaveValue('102');
+  await expect(dialog.getByLabel('方案名称')).toHaveValue('研究假设');
+  await expect(dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).resolves.toBe(true);
+  expect(refreshes).toBe(initial);
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await page.clock.fastForward(11_000);
+  await expect(page.getByText(/公司资料刷新失败/)).toBeVisible();
+  await expect(headline).toContainText('118.50');
+  fail = false;
+  await page.getByRole('button', { name: '重新读取' }).click();
+  await expect(page.getByText(/公司资料刷新失败/)).toHaveCount(0);
+  await page.getByRole('link', { name: '事件时间线' }).click();
+  await expect(page.getByRole('link', { name: '本公司新闻档案' })).toHaveAttribute('href', '/intelligence/news?instrument=XNAS%3AAMD');
+  await page.getByLabel('切换公司').selectOption('XNAS:MSFT');
+  await expect(page).toHaveURL(/instrument=XNAS%3AMSFT/);
+  await expect.poll(() => sockets.length).toBe(2);
+  await expect(page.locator('.co-head')).not.toContainText('118.50');
+  tick(1, 231, '2026-12-01T15:00:22Z');
+  await expect(page.getByRole('group', { name: 'MSFT 行情' })).toContainText('231.00');
+  await expect(page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).resolves.toBe(true);
+});
+
+test('公司研究样例不发起实时报价或请求行情基准', async ({ page }) => {
+  const visits: string[] = [];
+  page.on('request', request => {
+    if (/\/quote(\?|$)|\/research\/screener/.test(request.url())) visits.push(request.url());
+  });
+  page.on('websocket', socket => { if (socket.url().includes('/live/instruments/')) visits.push(socket.url()); });
+  await page.goto('/companies?instrument=XNAS%3AAMD&tab=valuation');
+  await page.getByRole('button', { name: '新增估值情景' }).click();
+  await expect(page.getByRole('dialog').getByLabel('参考股价')).toBeVisible();
+  await expect(page.getByRole('button', { name: '带入股价和交易日' })).toHaveCount(0);
+  expect(visits).toEqual([]);
+});

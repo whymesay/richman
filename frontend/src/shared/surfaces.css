@@ -215,3 +215,7 @@ html:has(.ui-dialog:modal) { overflow: hidden; }
   .ui-dialog, .ui-table-frame, .ui-notice { border-color: CanvasText; }
   :where(.ui-table[data-sticky='first']) tr > :is(th, td):first-child { background: Canvas; }
 }
+
+.page-refresh-notice { margin-block: 8px 14px; }
+.page-refresh-notice .ui-notice-copy { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; }
+.page-refresh-notice button { min-height: 28px; }

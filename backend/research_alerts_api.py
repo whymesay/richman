@@ -5,9 +5,12 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
 
 from .polymarket_source import UpstreamUnavailable
-from .research_alerts import AlertCenter, AlertDraft, AlertRule, AlertSwitch, alerts, remove_alert, save_alert, switch_alert
+from .research_alerts import (
+    AlertCenter, AlertDraft, AlertHit, AlertRule, AlertSwitch, QuoteAlertsDisabled, alerts, remove_alert, save_alert, switch_alert,
+)
 from .research_analysis import MACRO_NAMES
 from .research_api import Engine, Markets
+from .research_quote_alerts import QuoteCheck
 
 
 router = APIRouter(prefix="/api/v1/research/alerts", tags=["Research alerts"])
@@ -15,13 +18,29 @@ router = APIRouter(prefix="/api/v1/research/alerts", tags=["Research alerts"])
 
 @router.get("")
 def alert_center(engine: Engine, cursor: Annotated[int | None, Query(ge=1, lt=2**63)] = None) -> AlertCenter:
-    return alerts(engine.store, engine.automatic, cursor)
+    return alerts(engine.store, engine.automatic, cursor, quote_enabled=engine.quote_alerts.enabled)
+
+
+@router.get("/latest", summary="Get the newest local alert hit ID for the terminal badge")
+def latest_alert(engine: Engine) -> str | None:
+    with engine.store.connect() as db:
+        hit = db.execute("SELECT data FROM research_alert_hit ORDER BY sequence DESC LIMIT 1").fetchone()
+    return AlertHit.model_validate_json(hit[0]).id if hit else None
+
+
+@router.post("/check-quotes")
+async def check_quotes(engine: Engine) -> QuoteCheck:
+    result = await engine.quote_alerts.check()
+    if result is None:
+        raise HTTPException(409, "quote_check_running" if engine.quote_alerts.enabled else "quote_alerts_disabled")
+    return result
 
 
 @router.post("", status_code=201)
 async def create_alert(draft: AlertDraft, engine: Engine, markets: Markets) -> AlertRule:
     invalid = HTTPException(422, "invalid_alert_condition")
     required = {
+        "quote": {"instrumentId", "comparison", "threshold"},
         "price": {"instrumentId", "comparison", "threshold"},
         "volume": {"instrumentId", "comparison", "threshold"},
         "earnings": {"instrumentId", "daysBefore"},
@@ -42,8 +61,11 @@ async def create_alert(draft: AlertDraft, engine: Engine, markets: Markets) -> A
             label = f"{instrument.symbol} · 距确认财报日 ≤ {draft.daysBefore} 天"
         elif threshold <= 0:
             raise invalid
-        elif draft.kind == "price":
-            label = f"{instrument.symbol} · 收盘价 {op} {threshold:,.10g} {instrument.quote or instrument.currency}"
+        elif draft.kind in ("price", "quote"):
+            if draft.kind == "quote" and not engine.quote_alerts.enabled:
+                raise HTTPException(409, "quote_alerts_disabled")
+            reference = "最新价" if draft.kind == "quote" else "收盘价"
+            label = f"{instrument.symbol} · {reference} {op} {threshold:,.10g} {instrument.quote or instrument.currency}"
         else:
             label = f"{instrument.symbol} · 20 期量比 {op} {threshold:,.10g} 倍"
     elif draft.kind == "macro":
@@ -73,7 +95,10 @@ async def create_alert(draft: AlertDraft, engine: Engine, markets: Markets) -> A
 
 @router.patch("/{rule_id}")
 def toggle_alert(rule_id: str, change: AlertSwitch, engine: Engine) -> AlertRule:
-    rule = switch_alert(engine.store, rule_id, change.enabled)
+    try:
+        rule = switch_alert(engine.store, rule_id, change.enabled, allow_quotes=engine.quote_alerts.enabled)
+    except QuoteAlertsDisabled:
+        raise HTTPException(409, "quote_alerts_disabled") from None
     if rule is None:
         raise HTTPException(404, "alert_not_found")
     return rule

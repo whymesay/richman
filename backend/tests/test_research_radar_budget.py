@@ -108,11 +108,12 @@ class BudgetTest(TestCase):
         with self.store.connect() as db:
             change = policy(db).model_copy(update={"dailyRequests": 0, "dailyCalls": 0})
         update_policy(self.store, change)
-        self.assertEqual(_iteration(self.store, lambda: LAST, {}), 60.25)
+        settings = {"RICHMAN_RADAR_ENABLED": "1"}
+        self.assertEqual(_iteration(self.store, lambda: LAST, settings), 60.25)
         early = LAST + timedelta(seconds=59.99)
-        self.assertEqual(_iteration(self.store, lambda: early, {}), 1)
-        self.assertEqual(_iteration(self.store, lambda: LAST + timedelta(seconds=45), {}), 15.25)
-        self.assertEqual(_iteration(self.store, lambda: LAST + timedelta(seconds=60), {}), 60.25)
+        self.assertEqual(_iteration(self.store, lambda: early, settings), 1)
+        self.assertEqual(_iteration(self.store, lambda: LAST + timedelta(seconds=45), settings), 15.25)
+        self.assertEqual(_iteration(self.store, lambda: LAST + timedelta(seconds=60), settings), 60.25)
         self.invoke.assert_not_called()
 
     def test_lease_expiration_revokes_prepared_attempt(self):

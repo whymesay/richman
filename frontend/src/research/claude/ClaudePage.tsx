@@ -318,7 +318,7 @@ function Desk({ view, history, prior, selected }: {
             {company && <>
               <Link className="text-link" to={stockPath(packet.subject)}>查看行情</Link>
               <Link className="text-link" to={'/earnings?' + new URLSearchParams({ instrument: packet.subject })}>财报日历</Link>
-              {view.provider === 'sec' && <Link className="text-link" to="/settings">设置数据源</Link>}
+              {view.provider === 'sec' && <Link className="text-link" to="/settings?section=news">设置 SEC 披露</Link>}
             </>}
             {['curve', 'policy', 'inflation', 'reserves'].includes(packet.focus) && <Link className="text-link" to="/macro">宏观经济</Link>}
             {['policy', 'policyPath', 'positionRates', 'realRates'].includes(packet.focus) && <Link className="text-link" to={path}>查看或同步美债曲线</Link>}

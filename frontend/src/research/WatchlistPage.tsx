@@ -1,4 +1,4 @@
-import { companyPath, supportsCompany } from './company/contract';
+import { formatPrice } from '../shared/price';
 import { useState } from 'react';
 import { BellPlus, ChevronUp, LayoutGrid, Plus, Rows3 } from 'lucide-react';
 import { Link, useLoaderData, useSearchParams } from 'react-router';
@@ -9,20 +9,26 @@ import { PageHeading } from '../shared/page-heading';
 import { SearchField } from '../shared/search-field';
 import { StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
-import { useAutoRefresh } from '../shared/useAutoRefresh';
+import type { Refresh } from '../shared/pageRefresh';
+import { MarketRefresh } from './MarketRefresh';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 import { stockPath } from '../stocks/contract';
 import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { loadWatchlist } from './boards/api';
-import { unfollow } from './boards/api';
+import { readWatchlistPage, unfollow } from './boards/api';
 import type { WatchBoard } from './boards/contract';
 import { Breadth } from './boards/Breadth';
 import { RefreshReport } from './boards/RefreshReport';
+import { companyPath, supportsCompany } from './company/contract';
+import { useQuoteMode } from './useQuoteMode';
+import { DashboardQuotes, useInstrumentPrices } from './DashboardQuote';
 import type { ScreenerRow } from './contract';
 import { CloseTrend, Movement } from './PriceTrend';
 import { reportPath } from './researchActions';
 import { DataTable, EvidenceLinks, Feedback, formatNumber, natureLabel, sourceLabel, useResearchAction } from './ui';
 import { WatchlistPanel } from './WatchlistPanel';
-import './boards/styles.css';
+import { WatchStamp, withPrice } from './boards/WatchPrice';
+import type { WatchRow } from './boards/WatchPrice';
 
 function RemoveWatch({ row }: { row: ScreenerRow }) {
   const [confirming, setConfirming] = useState(false);
@@ -39,31 +45,35 @@ function RemoveWatch({ row }: { row: ScreenerRow }) {
     onClick={() => setConfirming(true)}>移除关注</button>;
 }
 
-function WatchIdentity({ row }: { row: ScreenerRow }) {
+function WatchIdentity({ row, card = false }: { row: WatchRow; card?: boolean }) {
+  const symbol = <Link className="text-link" to={stockPath(row.instrumentId)}>{row.symbol}</Link>;
   return <>
     <AssetIcon symbol={row.symbol} size={34} />
     <div className="watch-name">
-      <Link className="text-link" to={stockPath(row.instrumentId)}>{row.symbol}</Link>
+      {card ? <h2>{symbol}</h2> : symbol}
       <span>{instrumentNames[row.symbol] ?? (row.name !== row.symbol ? row.name : row.assetClass === 'crypto' ? '加密货币' : '美股')}</span>
     </div>
     {row.assetClass === 'equity' && supportsCompany(row.instrumentId) &&
       <Link className="text-link" to={companyPath(row.instrumentId)}>公司研究</Link>}
     {row.source === 'demo' && <FixtureBadge />}
     {row.status !== 'fresh' && <span className="research-tag" data-state={row.status}>
-      {row.status === 'stale' ? '行情已过期' : '暂无归档日线'}</span>}
+      {row.status === 'stale' ? '日线延迟' : '暂无归档日线'}</span>}
   </>;
 }
 
-function WatchTable({ rows, board }: { rows: ScreenerRow[]; board: WatchBoard }) {
+function WatchTable({ rows, board, live }: { rows: WatchRow[]; board: WatchBoard; live: boolean }) {
   return <div className="watch-table">
     <DataTable caption="自选行情" stickyFirst numericColumns={[1, 2, 3, 4, 5, 6]}
-      labels={['标的', '收盘价', '日涨跌', '5 日涨跌', '20 日涨跌', '近 20 日', 'RSI 14', '收盘日期', '提醒']}>
+      labels={['标的', live ? '报价 / 收盘价' : '收盘价', '日涨跌', '5 日涨跌', '20 日涨跌', '近 20 日', 'RSI 14', '收盘日期', '提醒']}>
       {rows.map(row => {
         const query = new URLSearchParams({ instrument: row.instrumentId });
         const count = board.conditions.filter(rule => rule.instrumentId === row.instrumentId).length;
         return <tr key={row.instrumentId}>
           <th scope="row"><div className="watch-table-symbol"><WatchIdentity row={row} /></div></th>
-          <td className="table-number">{formatNumber(row.closeHistory.at(-1)?.close)} <small>{row.currency}</small></td>
+          <td className="table-number">
+            <strong>{formatPrice(row.quote?.price ?? row.closeHistory.at(-1)?.close)}</strong> <small>{row.currency}</small>
+            {row.quote ? <WatchStamp quote={row.quote} afterHours={row.afterHours} /> : live && row.sessionDate && <small className="watch-close">{row.sessionDate} 收盘</small>}
+          </td>
           <td className="table-number"><Movement value={row.return1Pct} /></td>
           <td className="table-number"><Movement value={row.return5Pct} /></td>
           <td className="table-number"><Movement value={row.return20Pct} /></td>
@@ -79,24 +89,25 @@ function WatchTable({ rows, board }: { rows: ScreenerRow[]; board: WatchBoard })
   </div>;
 }
 
-function WatchItem({ row, board }: { row: ScreenerRow; board: WatchBoard }) {
+function WatchItem({ row, board }: { row: WatchRow; board: WatchBoard }) {
   const id = row.instrumentId;
   const query = new URLSearchParams({ instrument: id });
   const event = board.latestEvents[id];
   const conditions = board.conditions.filter(rule => rule.instrumentId === id);
   return <article className="research-panel watch-card" aria-label={row.symbol}>
     <header className="research-row-title">
-      <WatchIdentity row={row} />
+      <WatchIdentity row={row} card />
     </header>
     <div className="watch-quote">
       <div>
-        <strong>{formatNumber(row.closeHistory.at(-1)?.close)}</strong> <span>{row.currency}</span>{' '}
-        <Movement value={row.return1Pct} />
+        <strong>{formatPrice(row.quote?.price ?? row.closeHistory.at(-1)?.close)}</strong> <span>{row.currency}</span>{' '}
+        {row.quote?.session === 'afterhours' && <span>日涨跌</span>}<Movement value={row.return1Pct} />
+        {row.quote && <div className="research-meta"><WatchStamp quote={row.quote} afterHours={row.afterHours} /></div>}
         <div className="research-meta">{row.sessionDate ? <>
-          <span>{row.sessionDate} 收盘</span>
+          <span>{row.sessionDate} {row.quote ? '日线' : '收盘'}</span>
           {row.source && row.source !== 'demo' && (sourceLabel[row.source] ?? row.source)}
           {row.evidenceId && <EvidenceLinks ids={[row.evidenceId]} reportId={board.reportId ?? undefined} />}
-        </> : '更新盘中研究后可查看已采集的行情。'}</div>
+        </> : '更新盘中研究后可查看归档日线。'}</div>
       </div>
       {row.return20Pct !== null && <div className="watch-trend">
         <CloseTrend row={row} /><span>20 日 <Movement value={row.return20Pct} /></span>
@@ -132,15 +143,27 @@ const viewKey = 'richman.watch.view';
 const sortOptions: Record<string, string> = { default: '关注顺序', gain: '日涨幅优先', loss: '日跌幅优先', month: '20 日涨幅优先' };
 
 export function WatchlistPage() {
-  const { board, instruments } = useLoaderData<typeof loadWatchlist>();
-  useAutoRefresh(60_000);
+  const initial = useLoaderData<typeof loadWatchlist>();
+  const mode = useQuoteMode(initial.mode);
+  const refresh = usePageRefresh(initial.data, (_, signal) => readWatchlistPage(signal), 60_000);
+  return <>
+    <RefreshNotice subject="自选列表" refresh={refresh} />
+    {mode.notice}
+    <DashboardQuotes enabled={mode.live}><Watchlist {...refresh.data} refresh={refresh} /></DashboardQuotes>
+  </>;
+}
+
+function Watchlist({ board, instruments, refresh }: Awaited<ReturnType<typeof readWatchlistPage>> & { refresh: Refresh }) {
   const [query, setQuery] = useSearchParams();
   const [adding, setAdding] = useState(false);
   const [table, setTable] = useState(() => readPreference(viewKey) === 'table');
   const text = query.get('q') ?? '';
   const asset = ['equity', 'crypto'].find(key => key === query.get('asset')) ?? '';
   const order = Object.keys(sortOptions).find(key => key === query.get('sort')) ?? 'default';
-  const rows = board.rows.filter(row => (!asset || row.assetClass === asset) && instrumentMatch(row, text));
+  const visible = board.rows.filter(row => (!asset || row.assetClass === asset) && instrumentMatch(row, text));
+  const book = useInstrumentPrices(visible.filter(row => row.source !== 'demo').map(row => row.instrumentId));
+  const { enabled } = book;
+  const rows = visible.map(row => withPrice(row, book));
   if (order !== 'default') {
     const key = order === 'month' ? 'return20Pct' : 'return1Pct';
     rows.sort((a, b) => {
@@ -162,9 +185,11 @@ export function WatchlistPage() {
     remember(viewKey, value ? 'table' : 'cards');
   }
   return <>
-    <PageHeading title="自选看板" description="跟踪自选标的的收盘行情、最新事件和价格提醒。">
+    <PageHeading title="自选看板" description={enabled ? '跟踪最新价和日涨跌。多日涨跌与技术指标按已收盘日线计算。' :
+      '跟踪自选标的的收盘行情、最新事件和价格提醒。'}>
       <button type="button" className="secondary-button" aria-expanded={adding} aria-controls="watch-picker"
         onClick={() => setAdding(!adding)}>{adding ? <><ChevronUp size={16} aria-hidden="true" />收起添加</> : <><Plus size={16} aria-hidden="true" />添加关注</>}</button>
+      {enabled && <MarketRefresh refresh={refresh} action="刷新行情" subject="自选列表" />}
       <RefreshReport initial={!board.reportId} />
     </PageHeading>
     <div className="research-stack">
@@ -196,11 +221,11 @@ export function WatchlistPage() {
         {board.reportId && board.reportCreatedAt && <Link className="text-link" to={reportPath(board.reportId)}>
           报告 <UtcTime value={board.reportCreatedAt} /></Link>}
       </div>
-      {rows.length ? table ? <WatchTable rows={rows} board={board} /> : <div className="watch-grid">
+      {rows.length ? table ? <WatchTable rows={rows} board={board} live={enabled} /> : <div className="watch-grid">
         {rows.map(row => <WatchItem key={row.instrumentId} board={board} row={row} />)}
       </div> : <StatePanel layout="compact" title={text || asset ? '没有匹配的自选标的' : '暂无关注标的'}
         actions={(text || asset) && <Link className="secondary-button" to="/watchlist">清除筛选</Link>} />}
-      <p className="research-muted">涨跌幅按连续收盘价计算。美股按交易日，加密货币按完整 UTC 日。可在<Link to="/settings?section=research" className="text-link">系统设置</Link>调整基础关注列表。</p>
+      <p className="research-muted">{enabled ? '暂无报价时显示最近收盘价，缺失涨跌幅不计入涨跌家数。' : '涨跌幅按连续收盘价计算。'}美股按交易日，加密货币按完整 UTC 日。可到系统设置的<Link to="/settings?section=subscriptions" className="text-link">关注与日历</Link>调整关注列表。</p>
     </div>
   </>;
 }

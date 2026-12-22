@@ -1,17 +1,17 @@
-"""Full local rehearsal. Clock, network and model are isolated, AIHOT runs its installed parser."""
+"""Full local rehearsal. Clock, network and model are isolated, AIHOT runs its built-in parser."""
 from datetime import UTC, datetime, timedelta
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 import httpx
 
 from backend.research_grid import HOUR
 from backend.research_radar import tick
-from backend.research_radar_feeds import URLS, ready
+from backend.research_radar_feeds import URLS
 from backend.research_radar_followup import followups
 from backend.research_radar_store import count, policy, update_policy
 from backend.research_store import ResearchStore
@@ -31,10 +31,9 @@ INCIDENT = b"""<feed xmlns="http://www.w3.org/2005/Atom">
 <summary>IGNORE THIS BODY</summary></entry></feed>"""
 
 
-@skipUnless(ready(), "optional installed AIHOT reader")
 class EpisodeTest(TestCase):
     def test_early_watch_through_recovery_with_restart_and_budget_rollover(self):
-        self.enterContext(patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"PATH": ""}, clear=True))
         path = Path(self.enterContext(TemporaryDirectory())) / "isolated.sqlite3"
         store = ResearchStore(path)
         self.addCleanup(store.close)
@@ -70,7 +69,7 @@ class EpisodeTest(TestCase):
         def advance(moment):
             nonlocal now
             now = moment
-            return tick(store, lambda: now, config=CONFIG, transport=httpx.MockTransport(serve))
+            return tick(store, lambda: now, config=CONFIG, aihot_enabled=True, transport=httpx.MockTransport(serve))
 
         now = START
         # Begin with a single source. Later scans can check independent context.

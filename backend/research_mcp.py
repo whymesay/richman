@@ -52,7 +52,7 @@ def market_research() -> dict[str, Any]:
     if latest is None:
         return {"status": "empty"}
     if _local_data():
-        return latest.model_dump(mode="json")
+        return latest.model_dump(mode="json", exclude={"modelDiagnostic"})
     return {
         "id": latest.id, "period": latest.period, "createdAt": latest.createdAt.isoformat(),
         "marks": [mark.model_dump(mode="json") for mark in latest.marks if mark.source == "demo"],
@@ -76,7 +76,8 @@ def financial_events(query: Annotated[str, Field(max_length=100)] = "") -> list[
 def research_history(limit: Annotated[int, Field(ge=1, le=30)] = 10) -> list[dict[str, Any]]:
     """列出最近的研究报告及其生成时间。"""
     store = _store()
-    return [item.model_dump(mode="json", exclude=None if _local_data() else {"headline", "taskId"})
+    exclude = {"modelDiagnostic"} if _local_data() else {"headline", "taskId", "modelDiagnostic"}
+    return [item.model_dump(mode="json", exclude=exclude)
             for item in store.history(limit)] if store else []
 
 

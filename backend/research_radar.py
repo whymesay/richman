@@ -166,7 +166,7 @@ def _select(db, leads, now, config, *, agent_enabled):
     return selected, reused
 
 
-def _report(store, token, now, config, clock):
+def _report(store, token, now, config, clock, *, aihot_enabled=False):
     agent_enabled = agent.enabled(config)
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -177,7 +177,7 @@ def _report(store, token, now, config, clock):
         from .research_radar_weather import retain
         stations = read_document(db, "weather", now)
         retain(db, stations.temperatures if stations else [], now)
-        leads, endings, batch = screen(store, db, now)
+        leads, endings, batch = screen(store, db, now, aihot_enabled=aihot_enabled)
         if agent_enabled:
             from .research_policy_split import signal as policy_signal
             if policy_lead := policy_signal(batch, now):
@@ -260,7 +260,7 @@ def _report(store, token, now, config, clock):
     return state
 
 
-def tick(store, clock, *, config=None, transport=None):
+def tick(store, clock, *, config=None, transport=None, aihot_enabled=False):
     now = clock().astimezone(UTC)
     current_config = config or ClaudeConfig.from_settings({})
     token = acquire(store, now)
@@ -269,12 +269,13 @@ def tick(store, clock, *, config=None, transport=None):
     error = source = state = reachable = None
     try:
         try:
-            source = refresh_one(store, now, token, clock=clock, transport=transport, config=current_config)
+            source = refresh_one(store, now, token, clock=clock, transport=transport, config=current_config,
+                                 aihot_enabled=aihot_enabled)
         except Exception:
             # A provider failure must not suppress alerts from independent public data.
             error = "refresh"
             LOG.warning("Radar source refresh failed")
-        state = _report(store, token, clock().astimezone(UTC), current_config, clock)
+        state = _report(store, token, clock().astimezone(UTC), current_config, clock, aihot_enabled=aihot_enabled)
         reachable = gateway_reachable(current_config)
         try:
             deliver(store, token, clock().astimezone(UTC))
@@ -291,7 +292,9 @@ def tick(store, clock, *, config=None, transport=None):
 
 
 def _iteration(store, clock, settings):
-    tick(store, clock, config=ClaudeConfig.from_settings(settings))
+    if settings.get("RICHMAN_RADAR_ENABLED") != "1":
+        return 60
+    tick(store, clock, config=ClaudeConfig.from_settings(settings), aihot_enabled=settings.get("aihotEnabled") == "1")
     # A competing process or an early timer wake can leave a short wait on the
     # same lease. Sleeping another fixed minute would miss a whole scan.
     with store.connect() as db:
@@ -302,10 +305,14 @@ def _iteration(store, clock, settings):
     return min(61, max(1, seconds + .25))
 
 
-async def run_radar(store, clock, integrations):
-    while True:
+async def run_radar(store, clock, integrations, archive):
+    def collect():
+        with archive.collecting():
+            return _iteration(store, clock, integrations.values)
+
+    while integrations.values.get("RICHMAN_RADAR_ENABLED") == "1":
         delay = 60
-        worker = asyncio.create_task(run_in_threadpool(_iteration, store, clock, integrations.values))
+        worker = asyncio.create_task(run_in_threadpool(collect))
         try:
             delay = await asyncio.shield(worker)
         except asyncio.CancelledError:

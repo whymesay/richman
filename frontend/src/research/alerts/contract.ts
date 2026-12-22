@@ -1,5 +1,5 @@
-export type AlertKind = 'price' | 'volume' | 'earnings' | 'macro' | 'probability';
-export type AlertStatus = 'pending' | 'waiting' | 'matched' | 'unavailable' | 'stale';
+export type AlertKind = 'quote' | 'price' | 'volume' | 'earnings' | 'macro' | 'probability';
+export type AlertStatus = 'closed' | 'pending' | 'waiting' | 'matched' | 'unavailable' | 'stale';
 export interface AlertDraft {
   name: string;
   kind: AlertKind;
@@ -21,6 +21,7 @@ export interface AlertRule extends AlertDraft {
   lastStatus: AlertStatus;
   lastSource: string | null;
   lastObservation: string | null;
+  lastQuoteAt: string | null;
 }
 export interface AlertHit {
   id: string;
@@ -41,5 +42,14 @@ export interface AlertCenter {
   history: AlertHit[];
   nextCursor: string | null;
   automatic: boolean;
+  quoteAlertsEnabled: boolean;
   macroSeries: Record<string, string>;
+}
+
+export interface QuoteCheck {
+  checked: number;
+  triggered: number;
+  unchanged: number;
+  closed: number;
+  unavailable: number;
 }

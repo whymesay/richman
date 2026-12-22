@@ -699,7 +699,7 @@ export interface Dashboard {
   issue: string | null;
   policy: Policy;
   usage: Usage | null;
-  aihotReady: boolean;
+  aihotEnabled: boolean;
   grid: LoadSignal | null;
   outlook: Outlook[];
   replay: GridReplay | null;

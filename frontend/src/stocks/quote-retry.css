@@ -1,0 +1,3 @@
+.quote-retry, .quote-retry button { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: .78rem; }
+.quote-retry button { min-height: 30px; }
+.quote-retry span:empty { display: none; }

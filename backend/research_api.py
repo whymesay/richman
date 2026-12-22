@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from io import StringIO
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -19,12 +19,14 @@ from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
+from . import news_archive
+from .vendor_config import demo_data_enabled
+from .research_analysis import TOPICS
 from .credentials import ApiCredential, CredentialProvider
 from .exchange_rates import FxCurrency, FxReference
 from .integrations import IntegrationEdit, IntegrationView, InvalidIntegration
-from .market import DISPLAY_SESSIONS, NEW_YORK
-from .market_live import equity_hours
-from .models import ApiError, DailyBar, Overview, SourceMeta, UtcDatetime
+from .market import DISPLAY_SESSIONS, NEW_YORK, MarketPhase, equity_calendar, equity_window
+from .models import ApiError, DailyBar, ExtendedSession, Overview, SourceMeta, UtcDatetime
 from .polymarket import PredictionMarkets, get_prediction_markets
 from .polymarket_source import UpstreamUnavailable
 from .research import ResearchEngine, next_run
@@ -66,6 +68,53 @@ def engine_from(request: Request) -> ResearchEngine:
 
 Engine = Annotated[ResearchEngine, Depends(engine_from)]
 Markets = Annotated[PredictionMarkets, Depends(get_prediction_markets)]
+
+
+@router.get("/news")
+def archived_news(engine: Engine, response: Response, q: Annotated[str, Query(max_length=150)] = "",
+                  instrument: Annotated[str, Query(max_length=80)] = "",
+                  source: Annotated[str, Query(max_length=120)] = "", topic: str = "",
+                  start: date | None = None, end: date | None = None, state: news_archive.State | None = None,
+                  offset: Annotated[int, Query(ge=0, le=100000000)] = 0) -> news_archive.ArticlePage:
+    if (start and end and start > end) or (topic and topic not in TOPICS) or "\x00" in q:
+        raise HTTPException(422, detail="invalid_news_filter")
+    response.headers["Cache-Control"] = "no-store"
+    return news_archive.search(engine.news_archive, q, instrument, source, topic, start, end, state, offset)
+
+
+@router.post("/news/check-addresses", summary="Recheck failed article hosts using local DNS without fetching content")
+def check_news_addresses(engine: Engine, batch: news_archive.RetryPage) -> news_archive.AddressReview:
+    try:
+        return engine.news_archive.check_addresses(batch)
+    except news_archive.Paused:
+        raise HTTPException(409, detail="news_address_check_unavailable") from None
+
+
+@router.post("/news/retry", summary="Queue failed metadata-only articles from one page, in display order")
+def retry_news_page(engine: Engine, batch: news_archive.RetryPage) -> news_archive.RetrySummary:
+    try:
+        return engine.news_archive.retry_page(batch)
+    except news_archive.Paused:
+        raise HTTPException(409, detail="news_retry_unavailable") from None
+
+
+@router.get("/news/{article_id}")
+def archived_article(engine: Engine, response: Response, article_id: str,
+                     version: Annotated[str | None, Query(pattern=r"^[1-9][0-9]{0,18}$")] = None) -> news_archive.ArticleDetail:
+    response.headers["Cache-Control"] = "no-store"
+    item = news_archive.detail(engine.news_archive, article_id, version)
+    if not item:
+        raise HTTPException(404, detail="news_version_not_found")
+    return item
+
+
+@router.post("/news/{article_id}/retry", status_code=204)
+def retry_article(engine: Engine, article_id: str) -> None:
+    try:
+        if not engine.news_archive.retry(article_id):
+            raise HTTPException(404, detail="news_article_not_found")
+    except news_archive.Paused:
+        raise HTTPException(409, detail="news_retry_unavailable") from None
 
 
 def task_manager_from(request: Request) -> ResearchTaskManager:
@@ -146,38 +195,62 @@ class ResearchStatus(BaseModel):
     markStatuses: dict[str, MarkStatus]
 
 
+ReportScope = ResearchPeriod | Literal["auto"]
+
+
+def _report_period(period: ReportScope | None, now: datetime) -> ResearchPeriod | None:
+    # Only the live dashboard opts into the exchange clock. Unfiltered archive readers still see the latest run.
+    if period == "auto":
+        return None if demo_data_enabled() else equity_window(now).phase
+    return period
+
+
 @router.get("/status")
-def research_status(engine: Engine, period: ResearchPeriod | None = None) -> ResearchStatus:
+def research_status(engine: Engine, period: ReportScope | None = None) -> ResearchStatus:
     now = engine.now().astimezone(UTC)
-    report_id, marks, running_period = engine.store.latest_report_status(period, now)
+    report_id, marks, running_period = engine.store.latest_report_status(_report_period(period, now), now)
     statuses = {mark.id: current for mark in marks if (current := current_mark_status(mark, now)) is not None}
     return ResearchStatus(reportId=report_id, runningPeriod=running_period, freshnessCheckedAt=now, markStatuses=statuses)
 
 
 @router.get("/overview")
-def overview(engine: Engine, period: ResearchPeriod | None = None) -> ResearchReport | None:
-    report = engine.store.latest(period)
+def overview(engine: Engine, period: ReportScope | None = None) -> ResearchReport | None:
+    now = engine.now().astimezone(UTC)
+    report = engine.store.latest(_report_period(period, now))
     if report is None:
         return None
-    now = engine.now().astimezone(UTC)
     marks = [mark.model_copy(update={"currentStatus": current_mark_status(mark, now)}) for mark in report.marks]
     return report.model_copy(update={"marks": marks, "freshnessCheckedAt": now})
 
 
 class MarketSession(BaseModel):
+    dataMode: Literal["live", "demo"]
     asOf: UtcDatetime
+    phase: MarketPhase
+    extended: ExtendedSession | None
     isOpen: bool
     opensAt: UtcDatetime
     closesAt: UtcDatetime
     nextOpen: UtcDatetime
+    nextChangeAt: UtcDatetime
+    lastClose: UtcDatetime
+    previousSessionClose: UtcDatetime
 
 
 @router.get("/session", summary="US equity regular trading session and next open")
 def market_session(engine: Engine) -> MarketSession:
     now = engine.now().astimezone(UTC)
-    opens, closes, following = equity_hours(now.astimezone(NEW_YORK).date())
-    return MarketSession(asOf=now, isOpen=opens <= now < closes, opensAt=opens, closesAt=closes,
-                         nextOpen=opens if now < opens else following)
+    window = equity_window(now)
+    opens, closes = window.opens, window.closes
+    calendar = equity_calendar(opens.year)
+    previous = calendar.previous_session(opens.date().isoformat())
+    previous_close = calendar.session_close(previous).to_pydatetime()
+    return MarketSession(
+        dataMode="demo" if demo_data_enabled() else "live",
+        asOf=now, phase=window.phase, extended=window.extended, isOpen=window.phase == "intraday",
+        opensAt=opens, closesAt=closes, lastClose=previous_close if now < closes else closes,
+        previousSessionClose=previous_close, nextOpen=window.next_open, nextChangeAt=window.next_change,
+    )
 
 
 @router.get("/fx", summary="Reference rates per US dollar, for display only")
@@ -381,7 +454,35 @@ def plan_monitor(request: PlanInput, engine: Engine) -> MonitorDraft:
     return engine.plan(request.prompt)
 
 
+class MonitorSchedule(BaseModel):
+    automatic: bool
+    asOf: UtcDatetime
+    upcoming: list[UtcDatetime]
+
+
+def _verify_interval(draft: MonitorDraft) -> None:
+    if draft.trigger == "intraday" and draft.intervalMinutes > 390:
+        raise HTTPException(422, "intraday_interval_too_long")
+
+
+@router.get("/monitors/schedule", summary="Preview three scheduled checks without creating a task")
+def monitor_schedule(
+    engine: Engine, trigger: Literal["interval", "premarket", "intraday", "close", "weekly", "signal"],
+    intervalMinutes: Annotated[int, Query(ge=15, le=10_080)] = 240,
+) -> MonitorSchedule:
+    draft = MonitorDraft(name="preview", trigger=trigger, intervalMinutes=intervalMinutes)
+    _verify_interval(draft)
+    now = engine.now()
+    upcoming = []
+    cursor = now
+    for _ in range(3):
+        cursor = next_run(draft, cursor)
+        upcoming.append(cursor)
+    return MonitorSchedule(automatic=engine.automatic, asOf=now, upcoming=upcoming)
+
+
 def _verify_monitor(draft: MonitorDraft, engine: ResearchEngine) -> None:
+    _verify_interval(draft)
     for instrument in draft.instruments:
         _instrument(engine, instrument)
     if draft.thesisId:

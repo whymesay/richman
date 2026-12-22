@@ -66,3 +66,54 @@ test('does not substitute the latest signals for a missing report', async ({ pag
   await page.goto('/radar?reportId=missing');
   await expect(page.getByRole('heading', { name: '找不到研究记录' })).toBeVisible();
 });
+
+test('从首页定位本期的一条信号，按标的和类型组合筛选并保留报告证据与对比范围', async ({ page }) => {
+  const archive = report('archive:12', 'close', 'QQQ 波动');
+  const day = {
+    category: 'equity', value: 100, unit: 'USD', move: 1, moveUnit: 'percent', asOf: null, date: '2026-12-01',
+    source: 'demo', status: 'fresh', currentStatus: null, liquidity: null, quality: null, evidenceId: 'price-1',
+  } as const;
+  archive.marks = [{ ...day, id: 'XNAS:QQQ', name: 'QQQ' }, { ...day, id: 'ARCX:SPY', name: 'SPY' }];
+  archive.signals.push(
+    { ...archive.signals[0], id: 'price:2', title: 'SPY 波动', instruments: ['ARCX:SPY'] },
+    { ...archive.signals[0], id: 'pair', title: '两只 ETF 方向分化', instruments: ['ARCX:SPY', 'XNAS:QQQ'], kind: 'relative' },
+    { ...archive.signals[0], id: 'orphan', title: '缺少观测记录', instruments: ['OTHER:UNKNOWN'], kind: 'event' },
+  );
+  await page.route('**/api/v1/research/overview*', route => route.fulfill({ json: archive }));
+  await page.route('**/api/v1/research/status*', route => route.fulfill({ json: { reportId: archive.id, markStatuses: {} } }));
+  let reads = 0;
+  await page.route('**/api/v1/research/history/archive%3A12', route => {
+    reads++;
+    return route.fulfill({ json: archive });
+  });
+  await page.goto('/?view=market&period=close');
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: '展开收盘复盘' }).click();
+  await main.getByRole('region', { name: '收盘复盘' }).getByRole('link', { name: 'SPY 波动' }).click();
+  const archiveURL = '/radar?reportId=archive%3A12';
+  await expect(page).toHaveURL(archiveURL + '&signal=price%3A2');
+  await expect(main.getByRole('heading', { name: 'SPY 波动' })).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'QQQ 波动' })).toHaveCount(0);
+  await expect(main.getByRole('link', { name: /SPY 行情/ })).toHaveAttribute('href', '/stocks/ARCX%3ASPY');
+  await expect(main.getByRole('link', { name: /证据 1/ })).toHaveAttribute('href', '/history/evidence/price-1?reportId=archive%3A12');
+  await main.getByLabel('关联标的').selectOption('XNAS:QQQ');
+  await expect(page).toHaveURL(archiveURL + '&instrument=XNAS%3AQQQ');
+  await expect(main.getByText('2 / 4 条信号')).toBeVisible();
+  await main.getByLabel('信号类型').selectOption('relative');
+  await expect(main.getByRole('link', { name: /对比本期走势/ })).toHaveAttribute('href',
+    '/screener/compare?compare=ARCX%3ASPY%2CXNAS%3AQQQ&reportId=archive%3A12');
+  await expect(main.getByText('1 / 4 条信号')).toBeVisible();
+  await main.getByRole('button', { name: '查看全部信号' }).click();
+  await expect(page).toHaveURL(archiveURL);
+  await expect(main.getByText('4 / 4 条信号')).toBeVisible();
+  await expect(main.getByRole('link', { name: /UNKNOWN/ })).toHaveCount(0);
+  expect(reads).toBe(1);
+  await page.goBack();
+  await expect(main.getByLabel('关联标的')).toHaveValue('XNAS:QQQ');
+  await expect(main.getByLabel('信号类型')).toHaveValue('relative');
+  await page.goto(archiveURL + '&signal=gone');
+  await expect(main.getByText('本期没有这条信号')).toBeVisible();
+  await expect(main.getByText('SPY 波动')).toHaveCount(0);
+  await main.getByRole('button', { name: '查看全部信号' }).click();
+  await expect(page).toHaveURL(archiveURL);
+});

@@ -1,9 +1,11 @@
+import { formatPrice } from '../shared/price';
 import { readPreference, remember } from '../shared/preferences';
 import { useEffect, useId, useState } from 'react';
 import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, ChevronDown, Plus, ReceiptText, RefreshCw, Wallet } from 'lucide-react';
 import { Link } from 'react-router';
 import { AssetIcon } from '../shared/AssetIcon';
 import { FixtureBadge } from '../shared/display';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 import { StatePanel } from '../shared/states';
 import { stockPath } from '../stocks/contract';
 import { AmountPrivacy, useHiddenAmounts } from './AmountPrivacy';
@@ -13,6 +15,12 @@ import { readWealth } from './wealth/api';
 import { WealthSummary } from './wealth/WealthSummary';
 import type { WealthOverview } from './wealth/contract';
 import { readFx, readPortfolio } from './api';
+import { DashboardQuote, useDashboardQuotes, isDailyMarket } from './DashboardQuote';
+import { combinedMovement, valuePosition } from './liveValuation';
+import { EstimateGain, validPositionNumber } from './PositionPreview';
+import type { MarketMark } from './boards/useWatchMarket';
+import type { HoldingQuote } from './liveValuation';
+import { useLivePortfolio, useLiveWealth } from './useLiveValuation';
 import type { FxCurrency, FxReference, Portfolio, Report } from './contract';
 import { TrendLine } from '../shared/TrendLine';
 import { formatNumber, labelSymbol, ratio, signed, sourceLabel } from './ui';
@@ -47,7 +55,7 @@ function useExchangeRate(enabled = true) {
       request = controller;
       setFailed(false);
       try {
-        const rate = await readFx(quote, controller.signal);
+        const rate = await readFx(quote, AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]));
         if (controller.signal.aborted) return;
         const last = rate.points.at(-1);
         if (rate.base !== 'USD' || rate.quote !== quote || rate.status === 'unavailable' ||
@@ -56,23 +64,29 @@ function useExchangeRate(enabled = true) {
         timer = window.setTimeout(load, rate.status === 'fresh' ? 15 * 60_000 : 5 * 60_000);
       } catch {
         if (controller.signal.aborted) return;
-        setData(undefined);
+        setData(old => old?.quote === quote ? { ...old, status: 'stale' } : undefined);
         setFailed(true);
         timer = window.setTimeout(load, 60_000);
       }
     }
     void load();
     document.addEventListener('visibilitychange', load);
+    window.addEventListener('online', load);
     return () => {
       request?.abort();
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', load);
+      window.removeEventListener('online', load);
     };
   }, [quote, attempt, enabled]);
 
   function select(next: FxCurrency) {
     remember(currencyKey, next);
-    setQuote(next);
+    if (quote !== next) {
+      setData(undefined);
+      setFailed(false);
+      setQuote(next);
+    }
   }
 
   return { quote, select, data: enabled && data?.quote === quote ? data : undefined, failed, retry: () => setAttempt(n => n + 1) };
@@ -123,7 +137,7 @@ function FxPanel({ fx }: { fx: Fx }) {
       <h2 id={id}>汇率换算</h2>
       <span className="finance-meta">
         {data?.source === 'demo' && <FixtureBadge />}
-        {data?.status === 'stale' && <span className="finance-warning">已过期</span>}
+        {data?.status === 'stale' && <span className="finance-warning">历史参考</span>}
         {data && data.source !== 'demo' && <span>{sourceLabel[data.source]}</span>}
         {last && <time dateTime={last.day}>{last.day}</time>}
       </span>
@@ -131,9 +145,10 @@ function FxPanel({ fx }: { fx: Fx }) {
     <div className="fx-reference">
       <div>
         <span>{currencies[quote]}参考汇率</span>
-        {failed ? <div role="status" className="fx-failure">汇率暂不可用
+        {(!failed || rate) && <strong>{rate ? `1 ${from} ≈ ${rate.toFixed(digits)} ${to}` : '正在读取汇率…'}</strong>}
+        {failed && <div role="status" className="fx-failure">{rate ? '汇率刷新失败，沿用上次参考值' : '汇率暂不可用'}
           <button type="button" className="text-link" onClick={fx.retry}><RefreshCw size={13} aria-hidden="true" />重试</button>
-        </div> : <strong>{rate ? `1 ${from} ≈ ${rate.toFixed(digits)} ${to}` : '正在读取汇率…'}</strong>}
+        </div>}
       </div>
       {plot && plot.length > 1 && <div className="fx-spark" title={`${plot[0].sessionDate} 至 ${last?.day} · 参考汇率`}>
         <TrendLine bars={plot} />
@@ -166,16 +181,17 @@ export function CurrencyPanel() {
   return <FxPanel fx={fx} />;
 }
 
-function PositionEstimate({ report, rate }: { report: Report; rate?: FxReference }) {
+function PositionEstimate({ marks, rate }: { marks: MarketMark[]; rate?: FxReference }) {
   const hidden = useHiddenAmounts();
   const [choice, setChoice] = useState('');
   const [units, setUnits] = useState('1');
+  const [cost, setCost] = useState<{ id: string; input: string }>();
   const id = useId();
-  const options = report.marks.filter(mark => (mark.category === 'equity' || mark.category === 'crypto')
-    && !mark.id.endsWith(':intraday') && mark.value > 0);
+  const quotes = useDashboardQuotes();
+  const options = marks.filter(isDailyMarket);
   const mark = options.find(item => item.id === choice) ?? options[0];
   const quantity = validNumber(units);
-  const valid = quantity != null && quantity >= 1e-12;
+  const valid = validPositionNumber(quantity);
   if (hidden) return <section className="research-panel finance-panel">
     <header className="research-panel-heading"><div className="heading-line">
       <h2>持仓试算</h2><AmountPrivacy scope="试算" />
@@ -188,7 +204,13 @@ function PositionEstimate({ report, rate }: { report: Report; rate?: FxReference
   </section>;
   const sample = mark.source === 'demo';
   const status = mark.currentStatus ?? mark.status;
-  const amount = valid ? mark.value * quantity : null;
+  const reading = quotes.get(mark.id);
+  const price = reading?.price ?? mark.value;
+  const input = cost?.id === mark.id ? cost.input : '';
+  const entryPrice = validNumber(input);
+  const invalidCost = input !== '' && !validPositionNumber(entryPrice);
+  const value = valid && price != null && price > 0 ? valuePosition(quantity, entryPrice, price) : null;
+  const amount = value?.marketValue ?? null;
   return <section className="research-panel finance-panel position-estimate" aria-labelledby={id}>
     <header className="research-panel-heading">
       <div className="heading-line"><h2 id={id}>持仓试算</h2><AmountPrivacy scope="试算" /></div>
@@ -200,7 +222,7 @@ function PositionEstimate({ report, rate }: { report: Report; rate?: FxReference
           <AssetIcon symbol={mark.name} size={25} />
           <strong>{mark.name}</strong><ChevronDown size={15} aria-hidden="true" />
           <select aria-label="试算标的" value={mark.id} onChange={event => setChoice(event.target.value)}>
-            {options.map(item => <option key={item.id} value={item.id}>{item.name} · {formatNumber(item.value)} {item.unit}</option>)}
+            {options.map(item => <option key={item.id} value={item.id}>{item.name} · {formatPrice(quotes.get(item.id)?.price ?? item.value)} {item.unit}</option>)}
           </select>
         </label>
         <label className="estimate-quantity">
@@ -208,22 +230,32 @@ function PositionEstimate({ report, rate }: { report: Report; rate?: FxReference
             placeholder="数量" aria-invalid={units !== '' && !valid} onChange={event => setUnits(event.target.value.trim())} />
           <span>{mark.category === 'crypto' ? mark.name.split('/')[0] : '股'}</span>
         </label>
+        <label className="estimate-quantity">
+          <input type="text" inputMode="decimal" maxLength={26} autoComplete="off" aria-label="试算单位成本" value={input}
+            placeholder="单位成本（选填）" aria-invalid={invalidCost}
+            onChange={event => setCost({ id: mark.id, input: event.target.value.trim() })} />
+          <span>{mark.unit}</span>
+        </label>
       </div>
       <div className="estimate-result">
         <span className="finance-meta">估算市值 {sample && <FixtureBadge />}</span>
         <output aria-label="试算市值" className="finance-number">
-          {amount != null ? formatNumber(amount) : '—'} <small>{mark.unit}</small>
+          {formatPrice(amount)} <small>{mark.unit}</small>
         </output>
         {amount != null && approximate(amount, mark.unit, sample, rate)}
+        {value && !invalidCost && <EstimateGain value={value} currency={mark.unit} />}
+        {invalidCost && <span className="finance-warning" role="alert">请输入有效的正数成本。</span>}
         {units !== '' && !valid && <span className="finance-warning" role="alert">请输入有效的正数数量。</span>}
       </div>
     </div>
     <div className="estimate-footer">
-      <p className="finance-meta">{mark.date} 收盘 · {formatNumber(mark.value)} {mark.unit}
-        {status !== 'fresh' && !sample && <span className="finance-warning">{sourceLabel[status]}</span>}
+      <p className="finance-meta">
+        {reading ? <DashboardQuote reading={reading} /> : mark.date ? `${mark.date} 收盘` : '暂无价格'}
+        <span>{formatPrice(price)} {mark.unit}</span>
+        {!reading && status !== 'fresh' && !sample && <span className="finance-warning">{sourceLabel[status]}</span>}
       </p>
-      {valid ? <Link className="secondary-button" to="/portfolio#position-editor"
-        state={{ positionDraft: { instrumentId: mark.id, quantity } }}><Plus size={14} aria-hidden="true" />带入录入页</Link>
+      {valid && !invalidCost ? <Link className="secondary-button" to="/portfolio#position-editor"
+        state={{ positionDraft: { instrumentId: mark.id, quantity, entryPrice } }}><Plus size={14} aria-hidden="true" />带入录入页</Link>
         : <Link className="secondary-button" to="/portfolio#position-editor">录入持仓</Link>}
     </div>
   </section>;
@@ -273,7 +305,9 @@ function Allocation({ group, hidden }: { group: Valuation; hidden: boolean }) {
   </div>;
 }
 
-function PortfolioGlance({ portfolio, rate, home }: { portfolio: Portfolio; rate?: FxReference; home: boolean }) {
+function PortfolioGlance({ portfolio, rate, home, applied }: {
+  portfolio: Portfolio; rate?: FxReference; home: boolean; applied: ReadonlyMap<string, HoldingQuote>;
+}) {
   const id = useId();
   const [selection, setSelection] = useState('');
   const hidden = useHiddenAmounts();
@@ -292,6 +326,8 @@ function PortfolioGlance({ portfolio, rate, home }: { portfolio: Portfolio; rate
   const covered = ranked.filter(item => item.unrealizedPnl !== null);
   const pnl = covered.length === ranked.length ? covered.reduce((total, item) => total + item.unrealizedPnl!, 0) : null;
   const cost = pnl != null ? summary.marketValue - pnl : null;
+  const move = !hidden && !sample && !analysis.missingPositionCount && combinedMovement(ranked, applied);
+  const quoted = ranked.filter(row => applied.has(row.instrumentId)).length;
   const first = summary.oldestPriceAt.slice(0, 10);
   const last = summary.latestPriceAt.slice(0, 10);
 
@@ -322,59 +358,51 @@ function PortfolioGlance({ portfolio, rate, home }: { portfolio: Portfolio; rate
               {pnl > 0 && '+'}{formatNumber(pnl)}{cost && cost > 0 ? `（${signed(pnl / cost * 100)}）` : null}
             </span>}
         </div>
+        {move && <div className="glance-move" title={`按当前数量与 ${move.from.slice(0, 16).replace('T', ' ')} UTC 收盘价比较，不计期间交易和费用`}>
+          <span>{ranked.every(row => applied.get(row.instrumentId)?.session === 'afterhours') ? '盘后变动' : '较前收变动'}</span>
+          <span className="research-delta" data-direction={move.change ? move.change > 0 ? 'up' : 'down' : undefined}>
+            {move.change > 0 && '+'}{formatNumber(move.change)}（{signed(move.change / move.base * 100)}）
+          </span>
+        </div>}
       </div>
       <Allocation group={group} hidden={hidden} />
     </div>
     <footer className="finance-meta">
-      <span>报价日期 {first}{last !== first && ` 至 ${last}`} UTC</span>
+      {quoted ? <span>{quoted}/{ranked.length} 项按最新报价估值 · {summary.latestPriceAt.slice(11, 19)} UTC</span>
+        : <span>报价日期 {first}{last !== first && ` 至 ${last}`} UTC</span>}
       {summary.stalePositionCount > 0 && <span className="finance-warning">含 {summary.stalePositionCount} 项过期行情</span>}
       {analysis.missingPositionCount > 0 && <span className="finance-warning">{analysis.missingPositionCount} 项待估值</span>}
     </footer>
   </section>;
 }
 
-export function FinancePanels({ portfolio }: { portfolio: Portfolio }) {
+function HomePortfolio({ ledger, rate }: { ledger: Portfolio; rate?: FxReference }) {
+  const { portfolio, applied } = useLivePortfolio(ledger);
+  return <PortfolioGlance portfolio={portfolio} applied={applied} rate={rate} home />;
+}
+
+function HomeWealth({ archive }: { archive: WealthOverview }) {
+  const data = useLiveWealth(archive);
+  return <WealthSummary data={data} closing={archive.current} home />;
+}
+
+export function FinancePanels({ portfolio, applied }: { portfolio: Portfolio; applied: ReadonlyMap<string, HoldingQuote> }) {
   const fx = useExchangeRate();
   return <div className="finance-panels">
-    <PortfolioGlance portfolio={portfolio} rate={fx.data} home={false} />
+    <PortfolioGlance portfolio={portfolio} applied={applied} rate={fx.data} home={false} />
     <FxPanel fx={fx} />
   </div>;
 }
 
 function useHomeData<T>(read: (signal: AbortSignal) => Promise<T>, reportId: string, enabled = true) {
-  const [data, setData] = useState<T | null>();
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (!enabled) return;
-    let request: AbortController | undefined;
-    let nextRefresh: number | undefined;
-    function refresh() {
-      request?.abort();
-      window.clearTimeout(nextRefresh);
-      if (document.hidden) return;
-      const controller = new AbortController();
-      request = controller;
-      nextRefresh = window.setTimeout(refresh, 60_000);
-      read(controller.signal).then(value => {
-        if (!controller.signal.aborted) setData(value);
-      }).catch(() => {
-        if (!controller.signal.aborted) setData(null);
-      });
-    }
-    refresh();
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      request?.abort();
-      window.clearTimeout(nextRefresh);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, [reportId, attempt, read, enabled]);
-  return { data, retry: () => { setData(undefined); setAttempt(n => n + 1); } };
+  const refresh = usePageRefresh<T | undefined>(undefined, (_, signal) => read(signal), enabled ? 60_000 : 0, reportId);
+  return { ...refresh, data: refresh.data ?? (refresh.failed ? null : undefined) };
 }
 
 export function CashflowGlance({ reportId = '' }: { reportId?: string }) {
   const hidden = useHiddenAmounts();
-  const { data, retry } = useHomeData(readCashflowSummary, reportId, !hidden);
+  const refresh = useHomeData(readCashflowSummary, reportId, !hidden);
+  const { data, retry } = refresh;
   const link = data ? `/cashflow?month=${data.month}&currency=${data.currency}` : '/cashflow';
   const percent = data?.budget ? data.expenses / data.budget : null;
   return <section className="research-panel finance-panel home-cashflow" aria-label="本月收支">
@@ -387,6 +415,7 @@ export function CashflowGlance({ reportId = '' }: { reportId?: string }) {
       </div>
       <Link className="text-link" to={link}>查看账本<ArrowUpRight size={14} aria-hidden="true" /></Link>
     </header>
+    {!hidden && data && <RefreshNotice subject="收支汇总" refresh={refresh} />}
     {hidden ? <p className="research-muted">收支和预算已隐藏。</p>
       : data === undefined ? <p className="research-muted" role="status">正在汇总收支…</p>
       : data === null ? <StatePanel title="暂时无法读取收支" layout="compact" actions={
@@ -419,11 +448,12 @@ export function CashflowGlance({ reportId = '' }: { reportId?: string }) {
   </section>;
 }
 
-export function HomeFinance({ report, wealth = false, cashflow = false, ledgerVersion = 0 }: {
-  report?: Report; wealth?: boolean; cashflow?: boolean; ledgerVersion?: number;
+export function HomeFinance({ report, marks = report?.marks ?? [], wealth = false, cashflow = false, ledgerVersion = 0 }: {
+  report?: Report; marks?: MarketMark[]; wealth?: boolean; cashflow?: boolean; ledgerVersion?: number;
 }) {
   const fx = useExchangeRate(!cashflow);
-  const { data, retry } = useHomeData<Portfolio | WealthOverview>(wealth ? readWealth : readPortfolio, report?.id ?? '');
+  const refresh = useHomeData<Portfolio | WealthOverview>(wealth ? readWealth : readPortfolio, report?.id ?? '');
+  const { data, retry } = refresh;
   const label = wealth ? '净资产' : '持仓';
 
   function summary() {
@@ -435,7 +465,7 @@ export function HomeFinance({ report, wealth = false, cashflow = false, ledgerVe
         onClick={retry}>重试</button>} />
     </div>;
     if ('current' in data) {
-      if (data.current.items.length) return <WealthSummary data={data} home />;
+      if (data.current.items.length) return <HomeWealth archive={data} />;
       return <section className="research-panel finance-panel home-wealth-start">
         <header className="research-panel-heading">
           <div className="heading-line"><Wallet size={17} aria-hidden="true" /><h2>净资产 · {data.current.currency}</h2></div>
@@ -443,23 +473,26 @@ export function HomeFinance({ report, wealth = false, cashflow = false, ledgerVe
         </header>
         <div className="finance-start">
           <h3>从一个账户开始</h3>
-          <p>添加现金、存款或负债，持仓将按最近收盘价自动计入。</p>
+          <p>添加现金、存款或负债，持仓将按可用报价自动计入。</p>
           <div><Link className="secondary-button" to="/wealth"><Plus size={15} aria-hidden="true" />添加第一笔余额</Link>
             <Link className="text-link" to="/portfolio#position-import">导入持仓<ArrowUpRight size={14} aria-hidden="true" /></Link>
           </div>
         </div>
       </section>;
     }
-    if (data.positions.length) return <PortfolioGlance portfolio={data} rate={fx.data} home />;
-    if (report) return <PositionEstimate report={report} rate={fx.data} />;
+    if (data.positions.length) return <HomePortfolio ledger={data} rate={fx.data} />;
+    if (marks.length) return <PositionEstimate marks={marks} rate={fx.data} />;
     return <section className="research-panel finance-panel">
       <StatePanel title="记录第一项持仓" description="录入持有数量和成本，或从 CSV 导入。行情更新后会计算持仓市值。"
         layout="compact" actions={<Link className="secondary-button" to="/portfolio">录入持仓<ArrowUpRight size={14} aria-hidden="true" /></Link>} />
     </section>;
   }
 
-  return <div className="finance-panels">
-    {summary()}
-    {cashflow ? <CashflowGlance reportId={`${report?.id ?? ''}-${ledgerVersion}`} /> : <FxPanel fx={fx} />}
-  </div>;
+  return <>
+    {data && <RefreshNotice subject={label + '账本'} refresh={refresh} />}
+    <div className="finance-panels">
+      {summary()}
+      {cashflow ? <CashflowGlance reportId={`${report?.id ?? ''}-${ledgerVersion}`} /> : <FxPanel fx={fx} />}
+    </div>
+  </>;
 }

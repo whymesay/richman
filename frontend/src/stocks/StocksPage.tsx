@@ -1,33 +1,33 @@
+import { QuoteDisplayNotice, useQuoteDisplay } from '../shared/QuoteDisplay';
 import { companyPath, supportsCompany } from '../research/company/contract';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
-import { ArrowDown, ArrowLeft, ArrowUpRight, Sparkles } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ChartNoAxesCombined, Sparkles } from 'lucide-react';
 import {
-  Link, Navigate, Outlet, isRouteErrorResponse, useLoaderData, useMatches, useNavigate, useNavigation, useOutletContext,
-  useRevalidator, useRouteError,
+  Link, Outlet, useLoaderData, useLocation, useMatches, useNavigate, useNavigation,
+  useRevalidator, useSearchParams,
 } from 'react-router';
-import { UtcTime } from '../shared/display';
+import { useMarketSession } from '../shared/SessionClock';
 import { PageHeading } from '../shared/page-heading';
-import { RetryButton, StatePanel } from '../shared/states';
+import { RetryButton } from '../shared/states';
 import { TabList } from '../shared/tabs';
-import type { LiveStatus } from '../shared/useLiveFeed';
-import { newerQuote } from './latestQuote';
-import { instrumentLivePath } from './api';
+import { quoteAfter } from './latestQuote';
 import type { InstrumentDetail, loadInstruments } from './api';
 import { barsInRange } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
-import { cryptoPath, stockPath } from './contract';
-import type { Evidence, Instrument, LatestQuote, Overview } from './contract';
+import { chartParam, cryptoPath, stockPath, stocksPath } from './contract';
+import type { Evidence } from './contract';
+import { comparePair, comparisonUrl, directoryUrl } from './boardNavigation';
 import { InstrumentPicker } from './InstrumentPicker';
 import { StockShortcuts } from './StockShortcuts';
 import { StockBrief, useStockBrief } from './StockBrief';
 import { StockDaily, StockQuote } from './StockDaily';
-import { useAutoRefresh } from '../shared/useAutoRefresh';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
+import { readInstruments, readStockDetail } from './api';
 import { useInstrumentQuote } from './useInstrumentQuote';
-import { SourceNote, barTarget, briefTarget, indicatorTarget, newsHref } from './display';
+import { StockNewsPanel } from './StockNewsPanel';
+import { barTarget, briefTarget, indicatorTarget } from './display';
 import './stocks.css';
 
-const sentiments = { positive: '正面', negative: '负面', neutral: '中性' };
 const researchTabs = [
   { name: 'news', label: '新闻', id: 'stock-news-tab', target: 'stock-news-panel' },
   { name: 'brief', label: 'Agent 解读', id: 'stock-brief-tab', target: briefTarget },
@@ -35,80 +35,53 @@ const researchTabs = [
 type ResearchPanel = typeof researchTabs[number]['name'];
 
 export function StockLayout() {
-  const instruments = useLoaderData<typeof loadInstruments>();
+  const initial = useLoaderData<typeof loadInstruments>();
   const matches = useMatches();
   const activeInstrument = matches.at(-1)?.params.instrumentId;
-  useAutoRefresh(5 * 60_000, !activeInstrument);
+  const catalog = usePageRefresh(initial, (_, signal) => readInstruments(signal), activeInstrument ? 0 : 5 * 60_000);
+  const instruments = catalog.data;
   const crypto = matches.some(({ pathname }) => pathname === cryptoPath);
   const navigation = useNavigation();
   const navigate = useNavigate();
+  const [query] = useSearchParams();
+  const { state, search } = useLocation();
+  const directory = crypto ? cryptoPath : stocksPath;
+  const filters = !activeInstrument ? search : state?.directory === directory && typeof state.filters === 'string' ? state.filters : '';
+  const post = useMarketSession()?.extended === 'afterhours' && query.get('period') === 'post' && !crypto;
+  const comparing = !activeInstrument && query.has('compare');
+  const pair = !activeInstrument && !comparing && comparePair(instruments, crypto, undefined, query);
+  const backLabel = crypto ? '返回加密货币行情' : '返回美股行情';
   const pickerInstruments = crypto ? instruments.filter(({ assetClass }) => assetClass === 'crypto') : instruments;
   const selected = pickerInstruments.find(({ id }) => stockPath(id) === navigation.location?.pathname)
     ?? pickerInstruments.find(({ id }) => id === activeInstrument);
 
   return (
     <>
-      <PageHeading title={crypto ? '加密货币' : '行情研究'}>
+      <PageHeading title={comparing ? crypto ? '加密货币对比' : '美股对比' : crypto ? '加密货币' : activeInstrument ? '行情研究' : '美股行情'}
+        leading={activeInstrument && <Link to={{ pathname: directory, search: filters }} className="icon-control stock-page-back"
+          aria-label={backLabel} title={backLabel} onClick={event => {
+            if (!state?.fromDirectory || state.directory !== directory || event.button !== 0 ||
+                event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+            event.preventDefault();
+            void navigate(-1);
+          }}><ArrowLeft size={18} aria-hidden="true" /></Link>}>
         {selected && selected.id === activeInstrument && <StockShortcuts key={selected.id} instrument={selected} />}
-        {pickerInstruments.length > 0 && (
-          <InstrumentPicker instruments={pickerInstruments} discovery={!crypto} selected={selected} onSelect={({ id }) => void navigate(stockPath(id))} />
+        {comparing && <Link className="secondary-button stock-list-return" to={directoryUrl(directory, query)}>
+          <ArrowLeft size={16} aria-hidden />{query.get('view') === 'heat' ? '返回热力图' : '返回列表'}
+        </Link>}
+        {pair && <Link to={comparisonUrl(pair, post ? 'afterhours' : undefined, query)}
+          className="secondary-button stock-compare" aria-label="对比走势" title="对比走势">
+          <ChartNoAxesCombined size={16} aria-hidden /><span>对比走势</span></Link>}
+        {!comparing && pickerInstruments.length > 0 && (
+          <InstrumentPicker instruments={pickerInstruments} discovery={!crypto} selected={selected}
+            onSelect={({ id }) => void navigate(stockPath(id, chartParam(query)), {
+              state: { directory, filters, fromDirectory: !activeInstrument },
+            })} />
         )}
       </PageHeading>
+      <RefreshNotice subject="标的目录" refresh={catalog} />
       <Outlet context={instruments} />
     </>
-  );
-}
-
-export function StockLanding() {
-  const instruments = useOutletContext<Instrument[]>();
-  const crypto = useMatches().some(({ pathname }) => pathname === cryptoPath);
-  const first = instruments.find(({ assetClass }) => (assetClass === 'crypto') === crypto);
-  return first
-    ? <Navigate to={stockPath(first.id)} replace />
-    : <StatePanel title="暂无可选标的" layout="panel" />;
-}
-
-export function StockRouteError({ detail = false }: { detail?: boolean }) {
-  const error = useRouteError();
-  const revalidator = useRevalidator();
-  const missing = detail && isRouteErrorResponse(error) && error.status === 404;
-  return <StatePanel kind={missing ? 'missing' : 'error'} layout={detail ? 'panel' : 'page'}
-    title={missing ? '找不到该标的' : detail ? '无法加载概览' : '无法加载标的列表'}
-    description={missing ? '请从列表中选择其他标的。' : '请确认本地后端已启动，再重试。'}
-    actions={!missing && <RetryButton onRetry={() => void revalidator.revalidate()} pending={revalidator.state !== 'idle'} />} />;
-}
-
-function StockNewsPanel({ instrument, news, newsMeta, retryAction }: Pick<Overview, 'instrument' | 'news' | 'newsMeta'> & { retryAction: ReactNode }) {
-  const isCrypto = instrument.assetClass === 'crypto';
-  const hasNoNewsFeed = isCrypto && news.length === 0 && newsMeta.status === 'empty' && !newsMeta.fetchedAt;
-  const unavailable = newsMeta.status === 'unavailable';
-
-  return (
-    <section className="stock-news" aria-labelledby="stock-news-title">
-      <div className="stock-panel-heading">
-        <h2 id="stock-news-title">{isCrypto ? '相关新闻' : '个股新闻'}</h2>
-        {!hasNoNewsFeed && <span className="stock-chart-unit">近 7 天</span>}
-      </div>
-      {!hasNoNewsFeed && <SourceNote meta={newsMeta} />}
-      {news.length > 0 ? (
-        <ul className="stock-news-list" role="list">
-          {news.map((article) => {
-            const href = newsHref(article);
-            return (
-              <li key={article.id}>
-                <h3>
-                  {href ? <a className="text-link" href={href} target="_blank" rel="noreferrer">{article.title} <ArrowUpRight size={14} aria-hidden="true" /></a> : article.title}
-                </h3>
-                <p className="stock-news-byline">{article.publisher} · <UtcTime value={article.publishedAt} /></p>
-                {article.providerSentiment && <p className="stock-news-sentiment" data-sentiment={article.providerSentiment}>来源情绪 {sentiments[article.providerSentiment]}</p>}
-              </li>
-            );
-          })}
-        </ul>
-      ) : <StatePanel layout="compact" kind={unavailable ? 'error' : 'empty'}
-        title={hasNoNewsFeed ? '该交易对暂未接入新闻' : unavailable ? '新闻暂不可用' : '近 7 天暂无新闻'}
-        actions={unavailable ? retryAction : undefined} />}
-    </section>
   );
 }
 
@@ -118,22 +91,33 @@ function focusAndScroll(target: HTMLElement | null, block: ScrollLogicalPosition
   target.scrollIntoView({ block });
 }
 
-function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refreshed, setRefreshed }: {
-  overview: Overview;
-  quote: LatestQuote | null;
-  liveStatus: LiveStatus | null;
-  panel: ResearchPanel;
-  onSelectPanel: (panel: ResearchPanel) => void;
-  refreshed: boolean;
-  setRefreshed: (refreshed: boolean) => void;
-}) {
+function InstrumentResearch({ overview }: InstrumentDetail) {
+  const display = useQuoteDisplay();
+  const live = overview.marketMeta.source !== 'demo';
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+  const session = useMarketSession();
+  const equity = overview.instrument.assetClass !== 'crypto';
+  const lastClose = equity && session && !session.isOpen ? session.lastClose : undefined;
+  const extended = equity ? session?.extended ?? undefined : undefined;
+  const settled = !extended && lastClose && overview.bars.at(-1)?.sessionDate === lastClose.slice(0, 10);
+  const enabled = live && display && visible && (!equity || !!session) && !settled;
+  const { data, status, polled, delayed, retry } = useInstrumentQuote({ instrumentId: overview.instrument.id, enabled, lastClose, extended, reset: !display });
+  const quote = enabled ? quoteAfter(data, overview.marketMeta.through, overview.bars.at(-1)?.sessionDate) : null;
+  const [panel, setPanel] = useState<ResearchPanel>('news');
+  const [refreshed, setRefreshed] = useState(false);
   const switching = useNavigation().state !== 'idle';
   const revalidator = useRevalidator();
-  const { instrument, bars, indicators, marketMeta, news, newsMeta } = overview;
+  const { instrument, bars, indicators, marketMeta } = overview;
   const quoteCurrency = instrument.quote ?? instrument.currency;
   const [view, setView] = useState<DailyView>({ range: '3m' });
   const [hoverDate, setHoverDate] = useState<string | null>(null);
-  const [citation, setCitation] = useState<{ targetId: string; source: HTMLButtonElement } | null>(null);
+  const [selection, setCitation] = useState<{ snapshotId: string; targetId: string; source: HTMLButtonElement } | null>(null);
+  const citation = selection?.snapshotId === overview.snapshotId ? selection : null;
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   const researchPanel = useRef<HTMLElement>(null);
   const briefPanel = useRef<HTMLDivElement>(null);
@@ -158,21 +142,21 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
 
   function selectRange(range: ChartRange) {
     setHoverDate(null);
-    const date = barsInRange(bars, range).some(({ sessionDate }) => sessionDate === selectedBar?.sessionDate)
-      ? selectedBar?.sessionDate : undefined;
+    const date = barsInRange(bars, range).some(({ sessionDate }) => sessionDate === view.date) ? view.date : undefined;
     setView({ range, date });
   }
 
   function selectDate(date: string) {
     setHoverDate(null);
-    setView({ range: rangeBars.some(({ sessionDate }) => sessionDate === date) ? view.range : 'all', date });
+    setView({ range: rangeBars.some(({ sessionDate }) => sessionDate === date) ? view.range : 'all',
+      date: date === bars.at(-1)?.sessionDate ? undefined : date });
   }
 
   function selectEvidence(evidence: Exclude<Evidence, { kind: 'news' }>, source: HTMLButtonElement) {
     const date = evidence.sessionDate;
     setHoverDate(null);
     setView({ range: rangeBars.some(({ sessionDate }) => sessionDate === date) ? view.range : 'all', date });
-    setCitation({ targetId: evidence.kind === 'bar' ? barTarget : indicatorTarget(evidence.metric), source });
+    setCitation({ snapshotId: overview.snapshotId, targetId: evidence.kind === 'bar' ? barTarget : indicatorTarget(evidence.metric), source });
   }
 
   function returnToCitation() {
@@ -183,13 +167,13 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
 
   function selectPanel(next: ResearchPanel) {
     if (next === 'news') setCitation(null);
-    onSelectPanel(next);
+    setPanel(next);
   }
 
   function openBrief() {
     setCitation(null);
     setRefreshed(false);
-    onSelectPanel('brief');
+    setPanel('brief');
     void brief.generate();
     requestAnimationFrame(() => focusAndScroll(briefPanel.current, 'nearest'));
   }
@@ -210,16 +194,18 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
 
   return (
     <div className="stock-overview">
+      {live && !display && <QuoteDisplayNotice />}
       <StockQuote
         instrument={instrument}
         marketMeta={marketMeta}
         quoteCurrency={quoteCurrency}
         quote={quote}
-        liveStatus={liveStatus}
-        reading={reading}
-        previewing={reading?.sessionDate !== selectedBar?.sessionDate}
-        values={reading ? indicatorsByDate.get(reading.sessionDate) : undefined}
-        citationReturn={citationReturn}
+        delayed={!!quote && delayed}
+        liveStatus={enabled ? status : null}
+        retry={enabled && (!quote || delayed || (extended && !quote.session)) ? retry : undefined}
+        polled={polled}
+        bars={bars}
+        closeMove={indicatorsByDate.get(bars.at(-1)?.sessionDate ?? '')?.dayChangePct ?? null}
         action={(
           <div className="stock-quote-actions">
             {instrument.assetClass !== 'crypto' && supportsCompany(instrument.id) &&
@@ -240,7 +226,7 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
         <StockDaily
           bars={rangeBars}
           chartBars={bars}
-          quote={quote}
+          quote={delayed ? null : quote}
           indicators={indicatorsByDate}
           instrument={instrument}
           marketMeta={marketMeta}
@@ -258,7 +244,7 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
           <h2 id="stock-research-title" className="sr-only">研究面板</h2>
           <TabList label="研究面板" tabs={researchTabs} selected={panel} onSelect={selectPanel} />
           <div id={researchTabs[0].target} role="tabpanel" aria-labelledby={researchTabs[0].id} hidden={panel !== 'news'} tabIndex={0}>
-            <StockNewsPanel instrument={instrument} news={news} newsMeta={newsMeta} retryAction={retryAction} />
+            <StockNewsPanel active={panel === 'news'} overview={overview} retryAction={retryAction} />
           </div>
           <div id={briefTarget} ref={briefPanel} role="tabpanel" aria-labelledby={researchTabs[1].id} hidden={panel !== 'brief'} tabIndex={0}>
             <StockBrief overview={overview} state={brief.state} switching={switching} refreshing={brief.refreshing} refreshed={refreshed}
@@ -270,32 +256,18 @@ function StockOverview({ overview, quote, liveStatus, panel, onSelectPanel, refr
   );
 }
 
-function InstrumentResearch({ overview, latestQuote }: InstrumentDetail) {
-  // Quotes belong to the instrument and can outlive a refresh of its daily snapshot.
-  const path = overview.marketMeta.source === 'demo' ? null : instrumentLivePath(overview.instrument.id);
-  const [initialQuote, setInitialQuote] = useState<LatestQuote | null>(null);
-  useEffect(() => {
-    if (!latestQuote) return;
-    let active = true;
-    void latestQuote.then((result) => {
-      if (active) setInitialQuote((previous) => newerQuote(previous, result));
-    });
-    return () => { active = false; };
-  }, [latestQuote]);
-  const { data: quote, status } = useInstrumentQuote({ instrumentId: overview.instrument.id, path, initial: initialQuote });
-  const [panel, setPanel] = useState<ResearchPanel>('news');
-  // 数据刷新会重新挂载 StockOverview，刷新反馈跟随当前标的。
-  const [refreshed, setRefreshed] = useState(false);
-  return (
-    <StockOverview key={overview.snapshotId} overview={overview} quote={quote} liveStatus={path ? status : null}
-      panel={panel} onSelectPanel={setPanel}
-      refreshed={refreshed} setRefreshed={setRefreshed} />
-  );
-}
-
 export function StockDetailPage() {
-  const detail = useLoaderData<InstrumentDetail>();
-  const { instrument, marketMeta } = detail.overview;
-  useAutoRefresh(60_000, marketMeta.source !== 'demo');
-  return <InstrumentResearch key={`${instrument.id}:${marketMeta.source === 'demo'}`} {...detail} />;
+  const initial = useLoaderData<InstrumentDetail>();
+  const refresh = usePageRefresh(initial, async (current, signal) => {
+    const next = await readStockDetail(current.overview.instrument.id, signal);
+    const before = current.overview.bars.at(-1);
+    const after = next.overview.bars.at(-1);
+    if (before && (!after || after.sessionDate < before.sessionDate)) throw new Error('old_daily_series');
+    return next;
+  }, initial.overview.marketMeta.source === 'demo' ? 0 : 60_000);
+  const { instrument, marketMeta } = refresh.data.overview;
+  return <>
+    <RefreshNotice subject="日线与新闻" refresh={refresh} />
+    <InstrumentResearch key={`${instrument.id}:${marketMeta.source === 'demo'}`} {...refresh.data} />
+  </>;
 }

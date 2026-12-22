@@ -51,7 +51,7 @@ test('inspects archived prices by date and switches instruments without replacin
   await trend.getByRole('combobox', { name: '走势标的' }).selectOption('CRYPTO:BTC-USD');
   await expect(trend.getByRole('slider', { name: '查看 BTC/USD 每日收盘价' })).toHaveAttribute('aria-valuenow', '5');
   await expect(trend.getByRole('link', { name: '查看日 K' })).toHaveAttribute('href', '/crypto/CRYPTO%3ABTC-USD');
-  await expect(page).toHaveURL(/\/\?period=weekly$/);
+  await expect(page).toHaveURL('/?period=weekly&chart=line&days=5&instrument=CRYPTO%3ABTC-USD');
   expect(requests.map(url => new URL(url).searchParams.get('reportId'))).toEqual([report, report]);
 });
 

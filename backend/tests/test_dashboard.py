@@ -54,6 +54,108 @@ class DashboardApiTest(TestCase):
                 self.assertEqual((row["isOpen"], row["nextOpen"]), (is_open, next_open))
                 if instant.startswith("2026-11"):
                     self.assertEqual(row["closesAt"], "2026-11-27T18:00:00Z")
+                    self.assertEqual(row["previousSessionClose"], "2026-11-25T21:00:00Z")
+                    self.assertEqual(row["lastClose"], "2026-11-25T21:00:00Z" if instant < "2026-11-27T18:00"
+                                     else "2026-11-27T18:00:00Z")
+                self.assertLessEqual(datetime.fromisoformat(row["lastClose"]), self.now)
+                self.assertLess(row["previousSessionClose"], row["opensAt"])
+                self.assertLessEqual(row["previousSessionClose"], row["lastClose"])
+
+    def test_clock_distinguishes_an_exchange_session_from_availability_of_live_charts(self):
+        demo = self.client.get(f"{ROOT}/session").raise_for_status().json()
+        with patch("backend.research_api.demo_data_enabled", return_value=False):
+            live = self.client.get(f"{ROOT}/session").raise_for_status().json()
+        self.assertEqual(demo["dataMode"], "demo")
+        self.assertEqual(live, {**demo, "dataMode": "live"})
+
+    def test_next_change_covers_extended_hours_holidays_early_close_and_dst(self):
+        for instant, extended, next_change in (
+            ("2026-12-03T08:59:59", None, "2026-12-03T09:00:00Z"),
+            ("2026-12-03T09:00:00", "premarket", "2026-12-03T14:30:00Z"),
+            ("2026-12-03T14:30:00", None, "2026-12-03T21:00:00Z"),
+            ("2026-12-03T21:00:00", "afterhours", "2026-12-04T01:00:00Z"),
+            ("2026-12-04T01:00:00", None, "2026-12-04T09:00:00Z"),
+            ("2026-11-27T17:59:59", None, "2026-11-27T18:00:00Z"),
+            ("2026-11-27T18:00:00", "afterhours", "2026-11-28T01:00:00Z"),
+            ("2026-11-28T01:00:00", None, "2026-11-30T09:00:00Z"),
+            ("2026-03-07T23:10:00", None, "2026-03-09T08:00:00Z"),
+            ("2026-12-31T22:00:00", "afterhours", "2027-01-01T01:00:00Z"),
+            ("2027-01-01T02:00:00", None, "2027-01-04T09:00:00Z"),
+        ):
+            with self.subTest(instant=instant):
+                self.now = datetime.fromisoformat(instant).replace(tzinfo=UTC)
+                data = self.client.get(f"{ROOT}/session").raise_for_status().json()
+                self.assertEqual((data["extended"], data["nextChangeAt"]), (extended, next_change))
+
+    def test_dashboard_follows_the_exchange_not_the_publication_order(self):
+        reports = {}
+        for period in ("intraday", "close", "premarket", "weekly"):
+            reports[period] = self.client.post(f"{ROOT}/run", json={"period": period}).raise_for_status().json()["id"]
+            self.now += timedelta(seconds=1)
+        # The offline fixture retains its latest report and the regular archive query keeps its meaning.
+        self.assertEqual(self.client.get(f"{ROOT}/overview?period=auto").json()["id"], reports["weekly"])
+        self.engine.overview = Mock(side_effect=AssertionError("Reading market time must not run research"))
+        with patch("backend.research_api.demo_data_enabled", return_value=False):
+            for instant, phase in (
+                ("2026-12-03T08:59", "close"), ("2026-12-03T09:00", "premarket"),
+                ("2026-12-03T14:29", "premarket"), ("2026-12-03T14:30", "intraday"),
+                ("2026-12-03T21:00", "close"), ("2026-12-05T14:30", "close"),
+                ("2026-12-24T17:59", "intraday"), ("2026-12-24T18:00", "close"),
+                ("2026-12-25T13:00", "close"), ("2027-03-15T08:00", "premarket"),
+                ("2027-03-15T13:30", "intraday"),
+            ):
+                with self.subTest(instant=instant):
+                    self.now = datetime.fromisoformat(instant).replace(tzinfo=UTC)
+                    session = self.client.get(f"{ROOT}/session").raise_for_status().json()
+                    self.assertEqual(session["phase"], phase)
+                    after = instant in ("2026-12-03T21:00", "2026-12-24T18:00")
+                    self.assertEqual(session["extended"], "afterhours" if after else "premarket" if phase == "premarket" else None)
+                    report = self.client.get(f"{ROOT}/overview?period=auto").raise_for_status().json()
+                    status = self.client.get(f"{ROOT}/status?period=auto").raise_for_status().json()
+                    self.assertEqual((report["id"], status["reportId"]), (reports[phase], reports[phase]))
+            self.assertEqual(self.client.get(f"{ROOT}/overview").json()["id"], reports["weekly"])
+            self.assertEqual(self.client.get(f"{ROOT}/status?period=premarket").json()["reportId"], reports["premarket"])
+        self.assertEqual(self.client.post(f"{ROOT}/run", json={"period": "auto"}).status_code, 422)
+
+    def test_dashboard_does_not_substitute_another_report_when_the_current_session_is_absent(self):
+        self.client.post(f"{ROOT}/run", json={"period": "intraday"}).raise_for_status()
+        with patch("backend.research_api.demo_data_enabled", return_value=False):
+            self.assertIsNone(self.client.get(f"{ROOT}/overview?period=auto").raise_for_status().json())
+            self.assertIsNone(self.client.get(f"{ROOT}/status?period=auto").raise_for_status().json()["reportId"])
+
+    def test_market_board_covers_the_catalog_using_only_local_samples(self):
+        self.engine.overview = Mock(side_effect=AssertionError("A market page must not load news"))
+        for market, tracked in (("equity", QQQ), ("crypto", BTC)):
+            result = self.client.get("/api/v1/instruments/board", params={"assetClass": market}).raise_for_status().json()
+            self.assertEqual((result["assetClass"], result["dataMode"], result["watched"]), (market, "demo", [tracked]))
+            expected = [item.id for item in self.engine.instruments.values() if item.assetClass == market]
+            self.assertEqual([row["instrumentId"] for row in result["rows"]], expected)
+            for row in result["rows"]:
+                self.assertEqual((row["source"], len(row["closeHistory"])), ("demo", 21))
+                self.assertIsNotNone(row["return1Pct"])
+                self.assertIsNotNone(row["return20Pct"])
+        self.assertIsNone(self.engine.store.latest())
+        self.assertEqual(self.client.get("/api/v1/instruments/board?assetClass=invalid").status_code, 422)
+
+    def test_market_board_reuses_last_available_archive_without_live_collection_or_sample_fallback(self):
+        stamp = datetime(2026, 12, 2, 21, tzinfo=UTC)
+        snapshot = timing_snapshot(self.engine.instruments[QQQ], "yfinance", stamp,
+                                   [(date(2026, 12, 1), 100), (date(2026, 12, 2), 105)])
+        self.engine.overview = lambda instrument: snapshot
+        self.engine.assets = [QQQ]
+        self.client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status()
+        self.engine.overview = Mock(side_effect=AssertionError("A market page must not request live snapshots"))
+        self.engine.assets = ["XNAS:AAPL"]
+        with patch("backend.app.demo_data_enabled", return_value=False):
+            result = self.client.get("/api/v1/instruments/board?assetClass=equity").raise_for_status().json()
+        self.assertEqual(result["dataMode"], "live")
+        self.assertEqual(result["watched"], self.engine.assets)
+        rows = {row["instrumentId"]: row for row in result["rows"]}
+        self.assertEqual(rows[QQQ]["return1Pct"], 5)
+        self.assertEqual(rows[QQQ]["source"], "yfinance")
+        self.assertEqual(rows["XNAS:AAPL"]["closeHistory"], [])
+        self.assertFalse(any(row["source"] == "demo" for row in result["rows"]))
+        self.assertEqual(len(self.engine.store.history(5)), 1)
 
     def test_chart_matches_each_archived_instrument_and_never_calls_the_provider(self):
         report_id = self.client.post(f"{ROOT}/run", json={"period": "close"}).raise_for_status().json()["id"]

@@ -14,6 +14,7 @@ import httpx
 
 from backend.app import create_app
 from backend.demo import DemoUsEquityProvider
+from backend.integrations import IntegrationEdit
 from backend.research_claude import ClaudeConfig, ClaudeError
 from backend.research_grid import confirmed_normal
 from backend.research_public import public_usage
@@ -238,8 +239,10 @@ class RadarTest(TestCase):
         self.invoke.side_effect = invoke
         app = create_app(provider=DemoUsEquityProvider(), public_research_store=self.store,
                          research_store=ResearchStore(self.root / "personal.sqlite3"))
-        app.state.research.radar_enabled = True
-        app.state.research.now = lambda: self.clock
+        engine = app.state.research
+        engine.save_integrations(IntegrationEdit(revision=engine.integration_settings().revision,
+                                                 changes={"radarEnabled": "1"}))
+        engine.now = lambda: self.clock
         with TestClient(app):
             self.assertTrue(called.wait(4))
         self.assertEqual(self.invoke.call_count, 1)
@@ -389,7 +392,7 @@ class RadarTest(TestCase):
         with self.store.connect() as db:
             story = Headline(title="PJM capacity " + PRIVATE, url="https://www.eia.gov/item", at=START, updatedOnly=False)
             _store(db, "eia", START, "ok", HOUR, Digest(headlines=[story]))
-        self.tick()
+        self.tick(aihot_enabled=True)
         prompt = self.invoke.call_args.args[1]
         self.assertNotIn(PRIVATE, prompt)
         self.assertNotIn("https", prompt)
@@ -715,8 +718,8 @@ class HeadlineTest(TestCase):
             invoke.assert_not_called()
 
 
-    @skipUnless(os.getenv("RICHMAN_TEST_AIHOT_RSS"), "optional installed finance edition and official samples")
-    def test_installed_reader_official_titles(self):
+    @skipUnless(os.getenv("RICHMAN_TEST_AIHOT_RSS"), "optional official feed samples")
+    def test_official_feed_titles(self):
         folder = Path(os.environ["RICHMAN_TEST_AIHOT_RSS"])
         for key in FEEDS:
             with self.subTest(key=key):

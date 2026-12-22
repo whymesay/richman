@@ -126,7 +126,7 @@ export function Financials() {
       })}><RefreshCw size={14} />同步 SEC</button>}
       <Add kind="statement" label="录入财报" />
     </div>}>
-      {!page.demo && <p>{page.cik ? 'SEC · CIK ' + page.cik : <>如需同步 SEC，请在<Link className="text-link" to="/settings">系统设置</Link>中配置 SEC 联系信息、公司 CIK 和申报来源。</>}
+      {!page.demo && <p>{page.cik ? 'SEC · CIK ' + page.cik : <>如需同步 SEC，请在<Link className="text-link" to="/settings?section=news">新闻与披露</Link>中配置 SEC 联系信息和公司 CIK，并核对<Link className="text-link" to="/settings?section=sources">申报来源</Link>。</>}
         {page.syncedAt && <> · 上次同步 <UtcTime value={page.syncedAt} /></>} · <Link className="text-link" to="/workspace/claude/board">发行方公告归档 ↗</Link></p>}
       <div className="co-flex co-toolbar">
         {Object.entries(periods).map(([key, name]) => <button className="co-chip" key={key} aria-pressed={period === key}

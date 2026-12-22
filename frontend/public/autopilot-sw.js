@@ -12,7 +12,7 @@ self.addEventListener('activate', event => {
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   event.waitUntil((async () => {
-    const target = new URL(event.notification.data?.url || '/autopilot', self.location.origin).href;
+    const target = new URL('/autopilot', self.location.origin).href;
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of windows) {
       if ('focus' in client) {
@@ -23,10 +23,6 @@ self.addEventListener('notificationclick', event => {
     }
     if (self.clients.openWindow) await self.clients.openWindow(target);
   })());
-});
-
-self.addEventListener('message', event => {
-  if (event.data?.type === 'check-now') event.waitUntil(checkAutopilot());
 });
 
 self.addEventListener('push', event => {
@@ -57,8 +53,8 @@ async function readSeen(cache) {
   try { return await response.json(); } catch { return null; }
 }
 
-async function writeSeen(cache, ids) {
-  await cache.put(SEEN_REQUEST, new Response(JSON.stringify(ids.slice(0, 80)), {
+async function writeSeen(cache, revision, ids) {
+  await cache.put(SEEN_REQUEST, new Response(JSON.stringify({ revision, ids: ids.slice(0, 80) }), {
     headers: { 'content-type': 'application/json' },
   }));
 }
@@ -81,17 +77,20 @@ async function checkAutopilot() {
   const fingerprint = item => `${item.id}:${item.kind}:${(item.instrumentIds || []).join(',')}:${item.action}`;
   const current = priority.map(fingerprint);
   const cache = await caches.open(SEEN_VERSION);
-  const previous = new Set((await readSeen(cache)) || []);
-  const first = priority.find(item => !previous.has(fingerprint(item)));
-  if (first && previous.size > 0) {
+  const previous = await readSeen(cache);
+  const known = new Set(Array.isArray(previous?.ids) ? previous.ids : []);
+  const first = priority.find(item => !known.has(fingerprint(item)));
+  const visible = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
+    .some(client => client.visibilityState === 'visible' && new URL(client.url).pathname === '/autopilot');
+  if (first && !visible && previous?.revision === data.preferences.revision) {
     try {
-      await self.registration.showNotification(`Richman · ${first.title}`, {
-        body: first.detail,
-        tag: `richman-autopilot-${first.id}`,
+      await self.registration.showNotification('Richman · 研究提醒', {
+        body: '有新的优先线索，请打开终端复核。',
+        tag: 'richman-autopilot',
         renotify: false,
         data: { url: '/autopilot' },
       });
     } catch { /* Permission or platform delivery can be unavailable. */ }
   }
-  await writeSeen(cache, current);
+  await writeSeen(cache, data.preferences.revision, current);
 }

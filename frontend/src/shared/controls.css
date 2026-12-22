@@ -213,6 +213,10 @@ input:is([type='checkbox'], [type='radio']) { accent-color: var(--accent); }
 /* Keep the native select as the hit target for titles and icon labels. */
 .ui-select-trigger { position: relative; }
 .ui-select-trigger > select {
+  /* A long selected option in base-select can wrap outside its hidden trigger
+     and steal pointer events from controls several rows below. */
+  overflow: clip;
+  white-space: nowrap;
   position: absolute;
   inset: 0;
   inline-size: 100%;
@@ -244,6 +248,12 @@ select:enabled:not([multiple], [size]) { cursor: pointer; }
   @media (pointer: fine) and (forced-colors: none) {
     select:not([multiple], [size]), select:not([multiple], [size])::picker(select) {
       appearance: base-select;
+    }
+    /* The collapsed value stays on one line. The open picker wraps long names below. */
+    select:not([multiple], [size]) {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     :is(.research-field select, select.field-control):not([multiple], [size]) {
       display: flex;

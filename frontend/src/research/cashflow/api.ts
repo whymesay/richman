@@ -22,12 +22,15 @@ export function readCashflowSummary(signal: AbortSignal) {
 }
 
 export function loadCashflow({ request }: LoaderFunctionArgs) {
-  const params = new URL(request.url).searchParams;
+  return readCashflow(new URL(request.url).searchParams, request.signal);
+}
+
+export function readCashflow(params: URLSearchParams, signal: AbortSignal) {
   const currency = currencyChoice(params.get('currency'));
   const value = params.get('month') ?? '';
   const month = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value) ? value : localDay().slice(0, 7);
   const query = new URLSearchParams({ month, currency });
-  return readResearch<CashflowOverview>(`/cashflow?${query}`, { signal: request.signal, cache: 'no-store' });
+  return readResearch<CashflowOverview>(`/cashflow?${query}`, { signal, cache: 'no-store' });
 }
 
 export const saveBudget = (edit: BudgetEdit) => writeResearch<void>('/cashflow/budget', edit, 'PUT');

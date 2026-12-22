@@ -232,23 +232,34 @@ def serve(api_port: int, port: int, mode: str, landing: str = "/") -> None:
 
     backend = f"http://{HOST}:{api_port}"
     web = f"http://{HOST}:{port}"
-    processes = []
-    try:
-        processes.append(subprocess.Popen([
-            sys.executable, "-m", "uvicorn", "backend.app:app", "--host", HOST, "--port", str(api_port),
-            "--log-level", "warning",
-        ], cwd=ROOT, env={**os.environ, "RICHMAN_PORT": str(port)}))
-        wait_for(f"{backend}/api/v1/research/status", processes)
-        processes.append(subprocess.Popen([
-            node, str(vite), "--host", HOST, "--port", str(port), "--strictPort", "--logLevel", "warn",
-        ], cwd=ROOT / "frontend", env={**os.environ, "RICHMAN_API_TARGET": backend}))
-        wait_for(f"{web}/api/v1/research/status", processes)
-        print(f"\nRichman · {mode}   {web}{landing}\n按 Ctrl+C 停止前后端服务。", flush=True)
-        while all(process.poll() is None for process in processes):
-            time.sleep(0.5)
-        raise SystemExit("服务意外退出，已停止本次启动的其他进程。")
-    finally:
-        stop(processes)
+    # The terminal gets a private, immutable bundle for this run. Running a frontend
+    # build or integration suite elsewhere must not replace a user's lazy chunks.
+    frontend = ROOT / "frontend"
+    with TemporaryDirectory(prefix="richman-web-") as temp:
+        bundle = str(Path(temp) / "dist")
+        result = subprocess.run([
+            node, str(vite), "build", "--outDir", bundle, "--emptyOutDir", "--logLevel", "warn",
+        ], cwd=frontend)
+        if result.returncode or not (Path(bundle) / "index.html").is_file():
+            raise SystemExit("前端构建失败，请检查上面的日志。")
+        processes = []
+        try:
+            processes.append(subprocess.Popen([
+                sys.executable, "-m", "uvicorn", "backend.app:app", "--host", HOST, "--port", str(api_port),
+                "--log-level", "warning",
+            ], cwd=ROOT, env={**os.environ, "RICHMAN_PORT": str(port)}))
+            wait_for(f"{backend}/api/v1/research/status", processes)
+            processes.append(subprocess.Popen([
+                node, str(vite), "preview", temp, "--config", str(frontend / "vite.config.ts"),
+                "--host", HOST, "--port", str(port), "--strictPort", "--logLevel", "warn",
+            ], cwd=frontend, env={**os.environ, "RICHMAN_API_TARGET": backend}))
+            wait_for(f"{web}/api/v1/research/status", processes)
+            print(f"\nRichman · {mode}   {web}{landing}\n按 Ctrl+C 停止前后端服务。", flush=True)
+            while all(process.poll() is None for process in processes):
+                time.sleep(0.5)
+            raise SystemExit("服务意外退出，已停止本次启动的其他进程。")
+        finally:
+            stop(processes)
 
 
 def main() -> None:

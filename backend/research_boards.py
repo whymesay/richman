@@ -52,7 +52,8 @@ def watch_board(engine: Engine) -> WatchBoard:
             id=event.id, title=event.title, nature=event.nature, publishedAt=event.publishedAt,
             demo=any(item.source == "demo" for item in event.evidence),
         ) for asset, event in events.items()},
-        conditions=[rule for rule in active_alerts(engine.store) if rule.instrumentId in selected],
+        conditions=[rule for rule in active_alerts(engine.store) if rule.instrumentId in selected
+                    and (rule.kind != "quote" or engine.quote_alerts.enabled)],
         removable=[asset for asset in watched if asset not in engine.assets],
     )
 

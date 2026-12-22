@@ -273,6 +273,24 @@ class PortfolioAnalysisTest(TestCase):
         self.assertEqual(result.byCurrency["USD"].stalePositionCount, 1)
         self.assertEqual(result.byCurrency["USD"].dailyAttributions, [])
 
+    def test_open_position_reference_requires_a_verified_completed_close(self):
+        for snapshot, verified in (
+            (overview(A, [bar(8, 100)]), True),
+            (overview(A, [bar(8, 100)], status="stale"), False),
+            (overview(A, [bar(8, 100)], through=utc(8, 21)), False),
+            (overview(A, [bar(5, 100)]), False),
+            (overview(A, [bar(8, 100)], source="demo"), False),
+            (None, False),
+        ):
+            with self.subTest(snapshot=snapshot):
+                row, = analyze_portfolio(
+                    [PortfolioPosition(instrumentId=A, quantity=2)], {A: snapshot} if snapshot else {},
+                    now=utc(9, 15),
+                ).positions
+                self.assertEqual(row.verifiedClose, verified)
+                self.assertNotEqual(row.status, "fresh")
+                self.assertIsNone(row.day)
+
     def test_correlation_requires_matching_contiguous_intervals_and_variation(self):
         days = (1, 2, 3, 5, 8, 9)
         a_values = [100, 110, 105, 125, 115, 120]

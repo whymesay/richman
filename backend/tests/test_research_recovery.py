@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from requests import Response
 
+from backend.integrations import IntegrationEdit
 from backend.market import US_EQUITY_INSTRUMENTS
 from backend.polymarket import PredictionMarkets
 from backend.polymarket_source import DEMO_OPEN, Book, DemoPolymarket, UpstreamUnavailable
@@ -43,6 +44,112 @@ class ResearchRecoveryTest(IsolatedAsyncioTestCase):
         sources = Mock(collect=Mock(return_value=SourceBatch()))
         return ResearchEngine(ResearchStore(self.database), {MU: instrument} if priced else {}, lambda _: snapshot,
                               sources=sources, clock=lambda: self.now)
+
+    def test_intraday_schedule_anchors_to_the_open_without_crossing_short_sessions_or_dst(self):
+        task = MonitorDraft(name="美股盘中", trigger="intraday", intervalMinutes=30)
+        for start, expected in [
+            ("2025-11-26T20:59:59Z", "2025-11-28T14:30:00Z"),  # Thanksgiving
+            ("2025-11-28T14:29:30Z", "2025-11-28T14:30:00Z"),
+            ("2025-11-28T14:30:00Z", "2025-11-28T15:00:00Z"),
+            ("2025-11-28T15:05:49Z", "2025-11-28T15:30:00Z"),
+            ("2025-11-28T17:30:00Z", "2025-12-01T14:30:00Z"),
+            ("2025-11-28T18:00:00Z", "2025-12-01T14:30:00Z"),
+            ("2026-03-06T20:59:00Z", "2026-03-09T13:30:00Z"),
+            ("2026-10-30T19:45:00Z", "2026-11-02T14:30:00Z"),
+        ]:
+            with self.subTest(start=start):
+                self.assertEqual(next_run(task, datetime.fromisoformat(start)), datetime.fromisoformat(expected))
+
+    async def test_starting_late_skips_missed_market_windows_but_keeps_manual_runs(self):
+        engine = self.make_engine()
+        before = CLOSE.replace(hour=14, minute=0)
+        task = engine.store.save_monitor(MonitorDraft(name="盘前", trigger="premarket", period="premarket"), before)
+        self.now = before + timedelta(hours=1)
+        await engine._run_due_monitors(self.markets)
+        record, = engine.store.runs()
+        self.assertEqual((record.status, record.reason), ("skipped", "outside_market_session"))
+        engine.sources.collect.assert_not_called()
+        self.assertIsNone(engine.store.latest())
+        skipped = engine.store.monitor(task.id)
+        self.assertEqual(skipped.nextRunAt, NEXT_CLOSE.replace(hour=14, minute=0))
+        self.assertIsNone(skipped.nextRetryAt)
+        self.assertIsNone(skipped.lastSuccessAt)
+        report = await engine.run("premarket", self.markets, skipped)
+        self.assertEqual((report.period, report.createdPhase), ("premarket", "intraday"))
+        self.now = NEXT_CLOSE
+        reopened = ResearchStore(self.database)
+        for saved in (reopened.latest(), reopened.history(1)[0], reopened.report(report.id)):
+            self.assertEqual((saved.period, saved.model_dump()["createdPhase"]), ("premarket", "intraday"))
+        engine.sources.collect.assert_called_once()
+        self.assertEqual(engine.store.monitor(task.id).nextRunAt, skipped.nextRunAt)
+
+    async def test_report_time_reflects_the_actual_short_session_and_holiday(self):
+        engine = self.make_engine()
+        for when, expected in [
+            ("2025-11-27T15:00:00Z", "close"),  # Thanksgiving
+            ("2025-11-28T14:29:59Z", "premarket"),
+            ("2025-11-28T14:30:00Z", "intraday"),
+            ("2025-11-28T18:00:00Z", "close"),
+            ("2026-03-09T13:30:00Z", "intraday"),
+        ]:
+            with self.subTest(when=when):
+                self.now = datetime.fromisoformat(when)
+                report = await engine.run("intraday", self.markets)
+                self.assertEqual(report.model_dump()["createdPhase"], expected)
+                self.assertEqual(engine.store.history(1)[0].createdPhase, expected)
+
+    async def test_late_retry_will_not_create_an_after_hours_intraday_report(self):
+        engine = self.make_engine()
+        self.now = CLOSE.replace(hour=17, minute=59)
+        task = engine.store.save_monitor(MonitorDraft(name="盘中跟踪", trigger="intraday", intervalMinutes=15), self.now)
+        engine.sources.collect.side_effect = RuntimeError()
+        await engine._run_due_monitors(self.markets)
+        self.assertIsNotNone(engine.store.monitor(task.id).nextRetryAt)
+        self.now += timedelta(minutes=5)
+        await engine._run_due_monitors(self.markets)
+        record = engine.store.runs()[0]
+        self.assertEqual((record.status, record.reason, record.retryAttempt), ("skipped", "outside_market_session", 1))
+        engine.sources.collect.assert_called_once()
+        final = engine.store.monitor(task.id)
+        self.assertIsNone(final.nextRetryAt)
+        self.assertEqual(final.nextRunAt, NEXT_CLOSE.replace(hour=14, minute=30))
+
+    def test_seeding_uses_regular_hours_but_does_not_overwrite_an_existing_all_day_schedule(self):
+        engine = self.make_engine()
+        engine.seed_monitors()
+        original = engine.store.monitor("sys-intraday")
+        self.assertEqual((original.trigger, original.nextRunAt), ("intraday", NEXT_CLOSE.replace(hour=14, minute=30)))
+        custom = MonitorDraft(name="全天市场巡检", trigger="interval", intervalMinutes=90)
+        changed = engine.store.save_monitor(custom, next_run(custom, self.now), original.id)
+        engine.seed_monitors()
+        self.assertEqual(engine.store.monitor(original.id), changed)
+
+    async def test_disabling_during_a_batch_finishes_the_running_monitor_and_skips_the_next(self):
+        self.enterContext(patch.dict("os.environ", {"RICHMAN_DATA_MODE": "live"}))
+        engine = self.make_engine()
+        self.addCleanup(engine.store.close)
+
+        def toggle(value):
+            engine.save_integrations(IntegrationEdit(revision=engine.integration_settings().revision,
+                                                     changes={"researchAuto": value}))
+
+        toggle("1")
+        self.assertTrue(engine.automatic)
+        monitors = [Mock(id=key, period="intraday") for key in ("first", "next")]
+        completed = []
+
+        async def run(_period, _markets, monitor, *, scheduled):
+            self.assertTrue(scheduled)
+            if not completed:
+                await asyncio.to_thread(toggle, "0")
+            completed.append(monitor.id)
+
+        with patch.object(engine.store, "monitors", return_value=monitors), patch.object(engine, "run", run):
+            await engine._run_due_monitors(self.markets, background=True)
+            self.assertFalse(engine.automatic)
+            self.assertEqual(completed, ["first"])
+            await engine._run_due_monitors(self.markets)
+            self.assertEqual(completed, ["first", "first", "next"])
 
     async def test_early_close_failure_retries_in_same_session_after_reopening_database(self):
         engine = self.make_engine()

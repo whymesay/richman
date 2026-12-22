@@ -23,7 +23,7 @@ def simulate(db, days=35):
     slots = Counter()
     for i in range(days * 24 * 4):
         now = START + timedelta(minutes=15*i)
-        key = next_source(db, now, "auto")
+        key = next_source(db, now, "auto", aihot_enabled=True)
         if not key:
             continue
         _store(db, key, now, "ok", INTERVAL[key], Digest())
@@ -41,7 +41,6 @@ def simulate(db, days=35):
 class PlanTest(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {}, clear=True))
-        self.enterContext(patch("backend.research_radar_feeds.ready", return_value=True))
         store = ResearchStore()
         self.addCleanup(store.close)
         with store.connect() as db:

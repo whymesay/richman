@@ -1,3 +1,4 @@
+import { formatPrice } from '../shared/price';
 import { reminders } from './company/api';
 import { companyPath } from './company/contract';
 import type { Choice } from './company/contract';
@@ -8,9 +9,10 @@ import { AssetIcon } from '../shared/AssetIcon';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import { PageHeading } from '../shared/page-heading';
 import { StatePanel } from '../shared/states';
-import { useAutoRefresh } from '../shared/useAutoRefresh';
+import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 import { stockPath } from '../stocks/contract';
-import type { loadDaily } from './boards/api';
+import { AmountPrivacy, useHiddenAmounts } from './AmountPrivacy';
+import { readDaily, type loadDaily } from './boards/api';
 import type { DailyDigest } from './boards/contract';
 import { RefreshReport } from './boards/RefreshReport';
 import type { CurrencyAnalysis } from './contract';
@@ -96,9 +98,9 @@ function Overnight({ data }: { data: DailyDigest }) {
             <Movement value={move.changePct} />
           </span>
           <small className="daily-label">{move.stale ? '已过期 · ' : ''}{move.kind === 'opening_gap' ? '开盘缺口' : 'UTC 日涨跌'}</small></td>
-        <td className="table-number"><span className="daily-only-phone">前收盘 </span>{formatNumber(move.previousClose)}
+        <td className="table-number"><span className="daily-only-phone">前收盘 </span>{formatPrice(move.previousClose)}
           <small className="daily-label">{move.previousDate}</small></td>
-        <td className="table-number"><span className="daily-only-phone">{move.kind === 'opening_gap' ? '开盘' : '收盘'} </span>{formatNumber(move.price)}
+        <td className="table-number"><span className="daily-only-phone">{move.kind === 'opening_gap' ? '开盘' : '收盘'} </span>{formatPrice(move.price)}
           <small className="daily-label">{move.sessionDate} · {move.currency}</small></td>
         <td>{move.evidenceId ? <EvidenceLinks ids={[move.evidenceId]} evidence={data.evidence}
           reportId={data.reportId ?? undefined} iconOnly /> : '—'}</td>
@@ -139,9 +141,12 @@ function CurrencyRisk({ currency, analysis, demo }: { currency: string; analysis
 }
 
 function PortfolioRisk({ risk }: { risk: DailyDigest['positions'] }) {
+  const hidden = useHiddenAmounts();
   const missing = risk.positions.filter(row => row.status === 'missing');
-  return <Panel title="持仓风险" action={<Link className="text-link" to="/portfolio">查看持仓</Link>}>
-    {risk.positions.length ? <>
+  return <Panel title="持仓风险" action={<div className="research-actions">
+    <AmountPrivacy scope="摘要" /><Link className="text-link" to="/portfolio">查看持仓</Link>
+  </div>}>
+    {hidden ? <p className="research-muted">已隐藏持仓分布和风险估算。</p> : risk.positions.length ? <>
       <p className="research-note">{risk.positions.length} 项持仓 · {risk.leveragedPositionCount} 项设置了杠杆 · {risk.missingPositionCount} 项缺少估值</p>
       {missing.length > 0 && <p className="research-note">未计入估值 · {missing.map(row => labelSymbol(row.instrumentId)).join('、')}</p>}
       <ul className="research-list">
@@ -200,8 +205,9 @@ function ReviewDates({ today }: { today: string }) {
 }
 
 export function DailyPage() {
-  const data = useLoaderData<typeof loadDaily>();
-  useAutoRefresh(5 * 60_000);
+  const initial = useLoaderData<typeof loadDaily>();
+  const refresh = usePageRefresh(initial, (_, signal) => readDaily(signal), 5 * 60_000);
+  const data = refresh.data;
   const reportId = data.reportId ?? undefined;
   return <>
     <PageHeading title="每日研究摘要" description={`美东 ${data.marketDate} · 关注标的与持仓的最近完整日线${data.reportDemo ? ' · 本地样例' : ''}`}>
@@ -210,6 +216,7 @@ export function DailyPage() {
       </Link>}
       <RefreshReport initial={!reportId} />
     </PageHeading>
+    <RefreshNotice subject="每日摘要" refresh={refresh} />
     <div className="research-stack daily-stack">
       <ReviewDates today={data.checkedAt.slice(0, 10)} />
       {reportId ? <DayOverview data={data} /> : <StatePanel layout="compact" title="尚未生成研究报告" description="生成盘中研究后，这里会显示归档行情和待验证判断。" />}

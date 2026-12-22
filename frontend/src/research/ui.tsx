@@ -1,3 +1,4 @@
+import { formatChange, formatPrice } from '../shared/price';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
 import { FileSearch } from 'lucide-react';
@@ -5,6 +6,7 @@ import { Form, Link, isRouteErrorResponse, useLocation, useNavigation, useNaviga
 import type { LinkProps } from 'react-router';
 import { DateInput } from '../shared/date-field';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
+import { newsArchivePath } from '../shared/newsArchive';
 import { sourceLabel } from '../shared/sourceLabel';
 import { SearchField } from '../shared/search-field';
 import { RetryButton, StatePanel } from '../shared/states';
@@ -21,7 +23,8 @@ import { citedInstruments, claimAnchor, claimDraftPath, claimPath, counterEviden
 export { sourceLabel };
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
 export const triggerLabel: Record<Trigger, string> = {
-  interval: '固定间隔', premarket: '美股盘前', close: '美股收盘', weekly: '交易周收盘', probability: '隐含概率异动', signal: '新研究信号',
+  interval: '固定间隔', premarket: '美股盘前', intraday: '美股盘中', close: '美股收盘', weekly: '交易周收盘',
+  probability: '隐含概率异动', signal: '新研究信号',
 };
 export const natureLabel: Record<Nature, string> = { official: '官方公告', report: '媒体报道', rumor: '市场传闻' };
 export const thesisLabel: Record<ThesisStatus, string> = { watch: '跟踪中', supported: '暂获支持', challenged: '受到挑战', invalidated: '已失效' };
@@ -33,8 +36,11 @@ const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
 };
 const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const pairedReturnFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 6 });
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const errorLabel: Record<string, string> = {
+  quote_check_running: '正在核对最新价，完成后请刷新记录。',
+  quote_alerts_disabled: '最新价提醒已关闭。请在系统设置的功能开关中开启。',
+  alert_not_found: '这条规则已被移除，请刷新记录。',
+  invalid_alert_condition: '条件无效，请核对标的、方向和阈值。',
   wealth_changed: '余额、持仓或行情已更新。请刷新后核对，再保存本次变更。',
   incomplete_valuation: '仍有项目缺少有效估值，暂时无法记录完整快照。',
   balance_not_found: '这条记录已被移除，请刷新页面。',
@@ -79,6 +85,7 @@ const errorLabel: Record<string, string> = {
   polymarket_association_reason_required: '请填写并确认所选标的与合约的关联依据。',
   polymarket_association_instruments_required: '请为这条关联依据选择标的。',
   polymarket_rolling_interval_too_long: '滚动一小时模式的检查间隔为 15 至 60 分钟。',
+  intraday_interval_too_long: '美股盘中检查间隔为 15 至 390 分钟。',
   prediction_execution_close_invalid: '请选择有效的交易日收盘。',
   prediction_execution_close_outside_window: '指定收盘须晚于发布时间，并在预测到期收盘或之前。',
   prediction_execution_close_unexpected: '指定收盘规则才需要填写收盘日。',
@@ -90,6 +97,8 @@ const errorLabel: Record<string, string> = {
   market_source_unavailable: '行情源暂不可用。添加关注需要最新完整日线。',
   invalid_cpi_study: '请检查 CPI 参考月份、预期来源和观察截止时间。截止时间不能晚于当前 UTC 时间。',
   invalid_archive_date_range: '开始日期须早于或等于结束日期。',
+  news_retry_unavailable: '正文采集已暂停、信源未开启或文章正在采集。请刷新状态后再试。',
+  news_article_not_found: '未找到要补采的文章。',
 };
 
 export function formatNumber(value: number | null | undefined) {
@@ -97,8 +106,9 @@ export function formatNumber(value: number | null | undefined) {
 }
 export function signed(value: number | null, unit: Unit = 'percent') {
   if (value === null) return '—';
+  if (unit === 'percent') return formatChange(value);
   const sign = value > 0 ? '+' : value < 0 ? '−' : '';
-  return `${sign}${formatNumber(Math.abs(value))}${{ percent: '%', pp: ' 个百分点', points: ' 点' }[unit]}`;
+  return `${sign}${formatNumber(Math.abs(value))}${unit === 'pp' ? ' 个百分点' : ' 点'}`;
 }
 export function ratio(value: number | null | undefined) {
   return value === null || value === undefined ? '—' : `${formatNumber(value * 100)}%`;
@@ -112,10 +122,6 @@ export function MethodLabel({ method }: { method: Method }) {
 export function modelDiagnosticLabel({ status, httpStatus }: ModelDiagnostic) {
   return httpStatus === null ? modelStatusLabel[status] : `${modelStatusLabel[status]}（${httpStatus}）。`;
 }
-export function LocalTime({ value }: { value: string | null }) {
-  return value ? <time dateTime={value} title={new Date(value).toISOString()}>{dateFormat.format(new Date(value))}</time> : <span>—</span>;
-}
-
 export function Panel({ title, action, headingId, children }: PropsWithChildren<{ title: string; action?: ReactNode; headingId?: string }>) {
   return <section className="research-panel"><div className="research-panel-heading">
     <h2 id={headingId} tabIndex={headingId ? -1 : undefined}>{title}</h2>{action}</div>{children}</section>;
@@ -193,14 +199,16 @@ function MaterialDetails({ material, nature }: { material: ResearchMaterial; nat
     {material.excerpts.map((excerpt) => {
       const url = safeSourceUrl(excerpt.url);
       return <p className="source-text" key={`${excerpt.label}-${excerpt.text}`}>
-        <strong>{url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{excerpt.label} ↗</a> : excerpt.label}</strong>{' · '}{excerpt.text}
+        <strong>{excerpt.archive
+          ? <Link className="text-link" to={newsArchivePath(excerpt.archive)}>{excerpt.label}</Link>
+          : url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{excerpt.label} ↗</a> : excerpt.label}</strong>{' · '}{excerpt.text}
       </p>;
     })}
   </>;
 }
 
-export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
-  item: Evidence; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
+export function EvidenceRow({ item, evidence, reportId, evidenceLink, embedded = false }: {
+  embedded?: boolean; item: Evidence; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
 }) {
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
@@ -216,7 +224,7 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
         {url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{item.title} ↗</a>
           : local?.startsWith('/api/') ? <a className="text-link" href={local} target="_blank" rel="noreferrer">{item.title} ↗</a>
             : local ? <Link className="text-link" to={local}>{item.title}</Link> : <strong>{item.title}</strong>}
-        {item.value !== null && <strong>{formatNumber(item.value)} {item.unit}</strong>}
+        {item.value !== null && <strong>{item.kind === 'price' ? formatPrice(item.value) : formatNumber(item.value)} {item.unit}</strong>}
       </div>
       <p className="research-muted">{sourceLabel[item.source] ?? item.source} {item.eventDate && `· ${item.eventDate}`} {item.publishedAt && <>· 发布 <UtcTime value={item.publishedAt} /></>}</p>
       {item.observedAt && <p className="research-muted">采集 <UtcTime value={item.observedAt} /></p>}
@@ -259,9 +267,11 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink }: {
                   <td className="table-number">{pairedReturnFormat.format(rightReturn)}</td>
                 </tr>)}
               </DataTable>
-              <p><a className="text-link" target="_blank" rel="noreferrer"
+              {embedded ? <details><summary>查看任务保存的完整精度数据</summary>
+                <pre className="agent-sample-json">{JSON.stringify(pairedReturns, null, 2)}</pre>
+              </details> : <p><a className="text-link" target="_blank" rel="noreferrer"
                 href={`${researchApi}/evidence/${encodeURIComponent(item.id)}${reportId ? `?reportId=${encodeURIComponent(reportId)}` : ''}`}>
-                查看完整精度数据（JSON） ↗</a></p>
+                查看完整精度数据（JSON） ↗</a></p>}
             </>)}
         {calculation.inputEvidenceIds.length > 0 && <p>计算输入（按公式顺序）
           <EvidenceLinks ids={calculation.inputEvidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></p>}
@@ -343,12 +353,21 @@ export function ThesisReviewDetails({ review, evidence, reportId }: { review: Th
   </>;
 }
 
+export function ArchiveLink({ evidence, instrument }: { evidence: Evidence[]; instrument?: string }) {
+  const primary = evidence.find(row => row.kind === 'news' && row.material?.excerpts.some(text => text.archive));
+  const article = primary?.material?.excerpts.find(text => text.archive)?.archive;
+  if (!article || !primary) return null;
+  return <Link className="text-link" to={newsArchivePath(article, { instrument })} aria-label={`阅读正文 · ${primary.title}`}>
+    阅读正文
+  </Link>;
+}
+
 export function EventDetails({ event }: { event: FinancialEvent }) {
   return <details className="research-details">
     <summary>影响逻辑与证据</summary>
     <dl className="research-facts">
       {event.analysis && <div><dt>最近分析</dt><dd>
-        <LocalTime value={event.analysis.analyzedAt} /> · {event.analysis.model} ·{' '}
+        <UtcTime value={event.analysis.analyzedAt} /> · {event.analysis.model} ·{' '}
         <Link className="text-link" to={`/history/${encodeURIComponent(event.analysis.reportId)}`}>第 {event.analysis.revision} 版报告</Link>
         <EvidenceLinks ids={event.analysis.evidenceIds} evidence={event.evidence} reportId={event.analysis.reportId} />
       </dd></div>}
@@ -369,7 +388,8 @@ export function EventList({ events, detailed = false, reportId, thesisActions = 
     <ul className="research-list">{events.map((event) => (
       <li className="research-list-item" key={event.id} id={thesisActions ? `event-${event.id}` : undefined} tabIndex={thesisActions ? -1 : undefined}>
         <div className="research-row-title"><h3>{event.title}</h3><span className={`research-tag nature-${event.nature}`}>{natureLabel[event.nature]}</span></div>
-        <p className="research-meta"><LocalTime value={event.publishedAt} /> <span>{event.evidence.length} 条来源</span>
+        <p className="research-meta"><UtcTime value={event.publishedAt} /> <span>{event.evidence.length} 条来源</span>
+          <ArchiveLink evidence={event.evidence} />
           {event.analysisPending && <span className="research-tag">分析待更新</span>}
           {event.evidence.some((item) => item.source === 'demo') && <FixtureBadge />}
           {event.instruments.slice(0, 5).map((asset) => <Link className="text-link" key={asset} to={stockPath(asset)}>{labelSymbol(asset)}</Link>)}
@@ -572,14 +592,14 @@ export function useResearchAction() {
     setProblem('');
     setMessage('');
   }
-  async function execute(action: () => Promise<void>, success = '') {
+  async function execute(action: () => Promise<void | string>, success = '') {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     clearFeedback();
     try {
-      await action();
-      setMessage(success);
+      const result = await action();
+      setMessage(result ?? success);
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       setProblem(errorLabel[code] ?? (code.startsWith('portfolio_csv_row:')

@@ -1647,6 +1647,7 @@ class ResearchTerminalTest(TestCase):
                     self.assertEqual(mark, {**daily, "currentStatus": status})
                     self.assertEqual((position["priceAt"], position["priceDate"], position["close"], position["status"]),
                                      (mark["asOf"], mark["date"], mark["value"], status))
+                    self.assertTrue(position["verifiedClose"])
                     self.assertEqual(held["analysis"]["byCurrency"]["USD"]["stalePositionCount"], int(status == "stale"))
                     self.assertEqual(client.get(history_url).json(), archived)
 
@@ -1994,6 +1995,28 @@ class ResearchTerminalTest(TestCase):
         before_quotes, at_quotes, after_quotes = boundary_quotes
         self.assertEqual(before_quotes, at_quotes)
         self.assertEqual(before_quotes, after_quotes)
+
+    def test_market_session_preview_is_read_only_and_matches_created_task(self):
+        app = self.make_app()
+        app.state.research.now = lambda: datetime.fromisoformat("2026-11-27T16:34:50Z")
+        path = f"{ROOT}/monitors"
+        with TestClient(app) as client:
+            plan = client.post(path + "/plan", json={"prompt": "美股盘中每 30 分钟跟踪 MU"}).raise_for_status().json()
+            self.assertEqual((plan["trigger"], plan["period"], plan["intervalMinutes"]), ("intraday", "intraday", 30))
+            preview = client.get(path + "/schedule?trigger=intraday&intervalMinutes=30").raise_for_status().json()
+            self.assertEqual(preview["upcoming"], [
+                "2026-11-27T17:00:00Z", "2026-11-27T17:30:00Z", "2026-11-30T14:30:00Z",
+            ])
+            self.assertEqual(client.get(path).json(), [])
+            self.assertEqual(client.get(f"{ROOT}/runs").json(), [])
+            invalid = client.get(path + "/schedule?trigger=intraday&intervalMinutes=391")
+            self.assertEqual((invalid.status_code, invalid.json()), (422, {"detail": "intraday_interval_too_long"}))
+            self.assertEqual(client.post(path, json={**plan, "intervalMinutes": 391}).status_code, 422)
+            created = client.post(path, json=plan).raise_for_status().json()
+            self.assertEqual(created["nextRunAt"], preview["upcoming"][0])
+            again = client.get(path + "/schedule?trigger=close").raise_for_status().json()
+            self.assertEqual(again["upcoming"][0], "2026-11-27T18:20:00Z")
+            self.assertEqual(len(client.get(path).json()), 1)
 
     def test_natural_language_create_and_persist_schedule(self):
         with TestClient(self.make_app()) as client:

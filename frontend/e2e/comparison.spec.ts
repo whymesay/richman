@@ -112,3 +112,69 @@ test('does not overlay demo and live data from a mixed report', async ({ page, r
   await expect(page.getByText('样例与真实行情不能一起对比')).toBeVisible();
   await expect(page.getByRole('slider')).toHaveCount(0);
 });
+
+test('首页带入 120 日与所属报告，长区间校验整组归档，重试后可用全部共同收盘点', async ({ page }) => {
+  await page.goto('/?period=weekly&instrument=XNAS%3AQQQ&chart=line&days=120');
+  const panel = page.getByRole('region', { name: '行情走势' });
+  await expect(panel.getByRole('slider')).toHaveAttribute('aria-valuemax', '120');
+  const link = panel.getByRole('link', { name: '对比 QQQ 与 SPY' });
+  const url = new URL((await link.getAttribute('href'))!, page.url());
+  expect(url.searchParams.get('range')).toBe('120');
+  expect(url.searchParams.get('reportId')).toBeTruthy();
+  const requests: string[] = [];
+  let mismatch = true;
+  await page.route('**/api/v1/research/chart/**', async route => {
+    const request = new URL(route.request().url());
+    const id = decodeURIComponent(request.pathname.split('/').at(-1)!);
+    requests.push(id);
+    expect(request.searchParams.get('reportId')).toBe(url.searchParams.get('reportId'));
+    if (!mismatch || id !== 'ARCX:SPY') return route.continue();
+    const chart = await (await route.fetch()).json();
+    // The final 100 rows still match. A duplicated date earlier in the series is enough to reject the entire extension.
+    chart.bars[0].sessionDate = chart.bars[1].sessionDate;
+    await route.fulfill({ json: chart });
+  });
+  await link.click();
+  const range = page.getByRole('group', { name: '对比区间' });
+  const slider = page.getByRole('slider', { name: '查看共同日期的涨跌幅' });
+  await expect(range.getByRole('button', { name: '120 期' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText(/未能核对完整日线，保留已加载的 99 期/)).toBeVisible();
+  await expect(slider).toHaveAttribute('aria-valuemax', '99');
+  mismatch = false;
+  await page.getByRole('button', { name: '重试完整日线' }).click();
+  await expect(slider).toHaveAttribute('aria-valuemax', '120');
+  await range.getByRole('button', { name: '全部' }).click();
+  await expect(slider).toHaveAttribute('aria-valuemax', '251');
+  await expect(page.getByText(/共同日线不足/)).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 790 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await expect.poll(() => range.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await range.getByRole('button', { name: '5 期', exact: true }).click();
+  await expect(slider).toHaveAttribute('aria-valuemax', '5');
+  await range.getByRole('button', { name: '120 期' }).click();
+  await expect(slider).toHaveAttribute('aria-valuemax', '120');
+  expect(requests.sort()).toEqual(['ARCX:SPY', 'ARCX:SPY', 'XNAS:QQQ', 'XNAS:QQQ']);
+  await page.goBack();
+  await expect(panel.getByRole('slider')).toHaveAttribute('aria-valuemax', '120');
+});
+
+test('行情基准优先同币种大盘，SPY 与 BTC 的默认对比不随列表排序变化', async ({ page }) => {
+  await page.route('**/api/v1/research/screener*', async route => {
+    const data: Screener = await (await route.fetch()).json();
+    data.rows.sort((a, b) => Number(b.symbol === 'MU') - Number(a.symbol === 'MU'));
+    await route.fulfill({ json: data });
+  });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto('/?view=market&period=weekly&instrument=ARCX%3ASPY&chart=line');
+  const panel = page.getByRole('region', { name: '行情走势' });
+  const link = panel.locator('.trend-compare');
+  const ticker = panel.getByRole('combobox', { name: '走势标的' });
+  await expect(ticker).toHaveValue('ARCX:SPY');
+  await expect(link).toHaveAccessibleName('对比 SPY 与 QQQ');
+  await expect(panel.locator('.trend-caption')).toContainText(/截至 \d{4}-\d{2}-\d{2}/);
+  await ticker.selectOption('CRYPTO:BTC-USD');
+  await expect(link).toHaveAttribute('href', /compare=CRYPTO%3ABTC-USD%2CCRYPTO%3AETH-USD/);
+  await ticker.selectOption('XNAS:MU');
+  await expect(link).toHaveAccessibleName('对比 MU 与 SPY');
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});

@@ -82,3 +82,15 @@
 }
 .agent-queue-metrics { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; }
 .agent-admin-token { max-width: 28rem; margin-top: 0.9rem; }
+#analysis-queue { scroll-margin-top: calc(var(--terminal-bar-height) + 16px); }
+#analysis-queue .research-row-title a { min-width: 0; overflow-wrap: anywhere; }
+.agent-sample-json { font: .8125rem/1.6 var(--mono-font); overflow: auto; max-height: 22rem; }
+
+.workspace-related {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 18px;
+  margin-block: 14px;
+}
+.workspace-related .text-link { display: inline-flex; gap: 5px; align-items: center; min-height: 32px; }

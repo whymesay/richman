@@ -11,12 +11,14 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import AnyHttpUrl, BaseModel, Field, FiniteFloat
 
-from .market import evidence_id
+from .market import EQUITY_BAR_DELAY, NEW_YORK, equity_calendar, evidence_id, last_completed_equity_session
+from .models import Overview
 from .research import ResearchEngine
-from .research_analysis import BENCHMARK_ID, DEFAULT_ASSETS
+from .research_analysis import BENCHMARK_ID, DEFAULT_ASSETS, current_mark_status
 from .research_api import Engine
-from .research_metrics import analyze_portfolio
+from .research_metrics import PositionAnalysis, analyze_portfolio
 from .research_models import MarketMark, ResearchReport
+from .research_positions import PositionLedger
 from .research_push import WebPushService
 from .research_store import ResearchConflict
 from .vendor_config import demo_data_enabled
@@ -24,6 +26,8 @@ from .vendor_config import demo_data_enabled
 
 router = APIRouter(prefix="/api/v1/research/autopilot", tags=["AI autopilot"])
 
+
+ACTION_LIMIT = 24
 
 ActionKind = Literal["consider_buy", "consider_reduce", "hold", "watch", "review"]
 Confidence = Literal["low", "medium", "high"]
@@ -64,6 +68,11 @@ class PushSubscription(BaseModel):
     keys: PushSubscriptionKeys
 
 
+class PushRegistration(BaseModel):
+    registered: bool
+    failed: bool
+
+
 class PushConfig(BaseModel):
     enabled: bool
     publicKey: str | None
@@ -98,6 +107,7 @@ class AutopilotAction(BaseModel):
     rationale: str
     invalidation: str
     evidenceIds: list[str] = Field(default_factory=list, max_length=12)
+    reportEvidenceIds: list[str] = Field(max_length=12)
     asOf: datetime | None
     dataStatus: Literal["fresh", "stale", "demo", "missing"]
     positionWeightPct: FiniteFloat | None = Field(default=None, ge=0, le=100)
@@ -147,10 +157,12 @@ class AutopilotCheckpoint(BaseModel):
 
 class AutopilotPortfolio(BaseModel):
     baseCurrency: BaseCurrency
-    marketValue: FiniteFloat
-    dayPnl: FiniteFloat
+    marketValue: FiniteFloat | None
+    dayStartAt: datetime | None
+    dayEndAt: datetime | None
+    dayPnl: FiniteFloat | None
     dayReturnRatio: FiniteFloat | None
-    unrealizedPnl: FiniteFloat
+    unrealizedPnl: FiniteFloat | None
     unrealizedReturnRatio: FiniteFloat | None
     positionCount: int = Field(ge=0)
     pricedPositionCount: int = Field(ge=0)
@@ -172,13 +184,14 @@ class AutopilotDashboard(BaseModel):
     generatedAt: datetime
     asOf: datetime
     dataMode: Literal["demo", "live"]
+    automatic: bool
     reportId: str | None
     reportPeriod: str | None
     method: Literal["rules", "local_model"]
     freshness: Literal["fresh", "mixed", "stale", "missing"]
     preferences: AutopilotPreferences
     portfolio: AutopilotPortfolio
-    actions: list[AutopilotAction] = Field(max_length=24)
+    actions: list[AutopilotAction] = Field(max_length=ACTION_LIMIT)
     notifications: list[AutopilotNotification] = Field(max_length=24)
     theses: list[AutopilotThesis] = Field(max_length=16)
     checkpoints: list[AutopilotCheckpoint] = Field(min_length=3, max_length=3)
@@ -203,33 +216,22 @@ def _status(mark: MarketMark | None, *, demo: bool) -> Literal["fresh", "stale",
     return mark.status if mark.status in ("fresh", "stale") else "missing"
 
 
-def _mark_from_snapshot(
-    engine: ResearchEngine, instrument_id: str, snapshot_cache: dict[str, object] | None = None,
-) -> MarketMark | None:
-    """Build a minimal mark when no archived report exists yet."""
-    if instrument_id not in engine.instruments:
-        return None
-    snapshot = snapshot_cache.get(instrument_id) if snapshot_cache is not None else None
-    if snapshot is None:
-        try:
-            snapshot = engine.store.snapshot(instrument_id) or engine.overview(instrument_id)
-        except Exception:
-            return None
-        if snapshot_cache is not None:
-            snapshot_cache[instrument_id] = snapshot
+def _mark_from_snapshot(snapshot: Overview) -> MarketMark | None:
+    """Use the latest daily data when the chosen report did not cover this symbol."""
     if not snapshot.bars or not snapshot.indicators:
         return None
+    instrument_id = snapshot.instrument.id
     bar = snapshot.bars[-1]
-    indicator = snapshot.indicators[-1]
+    indicator = next((row for row in reversed(snapshot.indicators) if row.sessionDate == bar.sessionDate), None)
     return MarketMark(
         id=instrument_id,
         name=snapshot.instrument.name,
         category="crypto" if snapshot.instrument.assetClass == "crypto" else "equity",
         value=bar.close,
         unit=snapshot.instrument.quote or snapshot.instrument.currency,
-        move=indicator.dayChangePct,
+        move=indicator.dayChangePct if indicator else None,
         moveUnit="percent",
-        asOf=snapshot.marketMeta.fetchedAt,
+        asOf=snapshot.marketMeta.through,
         date=bar.sessionDate,
         source=snapshot.marketMeta.source,
         status=snapshot.marketMeta.status,
@@ -237,38 +239,19 @@ def _mark_from_snapshot(
     )
 
 
-def _snapshot_for(engine: ResearchEngine, instrument_id: str, report: ResearchReport | None = None):
-    """Prefer archived data so a dashboard read does not unexpectedly refresh feeds."""
-    if report is not None:
-        try:
-            if snapshot := engine.store.report_snapshot(report.id, instrument_id):
-                return snapshot
-        except Exception:
-            pass
-    try:
-        if snapshot := engine.store.snapshot(instrument_id):
-            return snapshot
-    except Exception:
-        pass
-    try:
-        return engine.overview(instrument_id)
-    except Exception:
-        return None
-
-
 def _long_term_metrics(
     engine: ResearchEngine, instrument_id: str, report: ResearchReport | None,
-    snapshot_cache: dict[str, object] | None = None,
+    snapshot_cache: dict[str, Overview] | None = None,
 ) -> tuple[float | None, float | None, Literal["up", "down", "mixed", "unknown"], list[str]]:
     """Return conservative trailing returns and trend evidence from one snapshot.
 
-    A one-month return needs 22 completed observations. A one-year return is only
+    Use 21 equity sessions or 30 crypto days for the month. A one-year return is only
     reported when the visible series spans at least 300 calendar days. This keeps
     short or crypto-only histories from being presented as a full-year result.
     """
     snapshot = snapshot_cache.get(instrument_id) if snapshot_cache is not None else None
-    if snapshot is None:
-        snapshot = _snapshot_for(engine, instrument_id, report)
+    if snapshot is None and report:
+        snapshot = engine.store.report_snapshot(report.id, instrument_id)
         if snapshot is not None and snapshot_cache is not None:
             snapshot_cache[instrument_id] = snapshot
     if snapshot is None or not snapshot.bars:
@@ -284,7 +267,7 @@ def _long_term_metrics(
             return None, None
         return (latest.close / baseline.close - 1) * 100, evidence_id(snapshot.snapshotId, "bar", baseline.sessionDate.isoformat())
 
-    one_month, month_evidence = trailing_return(21)
+    one_month, month_evidence = trailing_return(30 if snapshot.instrument.assetClass == "crypto" else 21)
     one_year = None
     year_evidence = None
     if len(bars) >= 200 and (latest.sessionDate - bars[0].sessionDate).days >= 300:
@@ -295,7 +278,7 @@ def _long_term_metrics(
 
     latest_indicator = next(
         (indicator for indicator in reversed(snapshot.indicators) if indicator.sessionDate == latest.sessionDate),
-        snapshot.indicators[-1] if snapshot.indicators else None,
+        None,
     )
     trend: Literal["up", "down", "mixed", "unknown"] = "unknown"
     trend_evidence: list[str] = []
@@ -313,27 +296,38 @@ def _long_term_metrics(
     return one_month, one_year, trend, [item for item in (month_evidence, year_evidence, *trend_evidence) if item]
 
 
-def _portfolio(engine: ResearchEngine, now: datetime, base_currency: BaseCurrency = "USD") -> AutopilotPortfolio:
+def _valuation_sources(engine: ResearchEngine) -> tuple[PositionLedger, dict[str, Overview]]:
     with engine.store.connect() as db:
         ledger, snapshots = engine.store.priced_ledger(db, BENCHMARK_ID)
     # A fresh installation has no archived research snapshot yet. Pull only the
-    # local holdings and benchmark so the dashboard can still show a useful
+    # local holdings so the dashboard can still show a useful
     # valuation without running a full research job.
-    for instrument_id in [position.instrumentId for position in ledger.positions] + [BENCHMARK_ID]:
+    for instrument_id in (position.instrumentId for position in ledger.positions):
         if instrument_id in snapshots or instrument_id not in engine.instruments:
             continue
         try:
             snapshots[instrument_id] = engine.overview(instrument_id)
         except Exception:
             continue
-    analysis = analyze_portfolio(ledger.positions, snapshots, snapshots.get(BENCHMARK_ID), now=now)
+    if not demo_data_enabled():
+        snapshots = {key: snapshot for key, snapshot in snapshots.items() if snapshot.marketMeta.source != "demo"}
+    return ledger, snapshots
+
+
+def _portfolio(
+    engine: ResearchEngine, now: datetime, base_currency: BaseCurrency = "USD", *,
+    sources: tuple[PositionLedger, dict[str, Overview]] | None = None,
+) -> AutopilotPortfolio:
+    ledger, snapshots = sources if sources is not None else _valuation_sources(engine)
+    analysis = analyze_portfolio(ledger.positions, snapshots, snapshots.get(BENCHMARK_ID), now=now, completed_equity=True)
     rows = analysis.positions
     valued = [row for row in rows if row.marketValue is not None and row.currency]
     currencies = {row.currency for row in valued if row.currency is not None}
     supported_currencies = {"USD", "CNY", "HKD", "EUR", "JPY", "GBP"}
     fx_missing: set[str] = {currency for currency in currencies if currency not in supported_currencies}
-    needed = tuple(sorted(currency for currency in {*currencies, base_currency}
-                         if currency != "USD" and currency in supported_currencies))
+    needed = tuple(sorted(({*currencies, base_currency} & supported_currencies) - {"USD"}))
+    if currencies == {base_currency}:
+        needed = ()
     references = engine.fx.references(needed) if needed else {}
     rates: dict[str, float] = {"USD": 1.0}
     fresh_rates: dict[str, float] = {"USD": 1.0}
@@ -356,87 +350,97 @@ def _portfolio(engine: ResearchEngine, now: datetime, base_currency: BaseCurrenc
         ))
 
     def factor(currency: str | None, available: dict[str, float]) -> float | None:
+        if currency == base_currency:
+            return 1.0
         if currency is None or currency not in available or base_currency not in available:
             return None
         return available[base_currency] / available[currency]
 
-    converted: list[tuple[object, float, float, float, bool]] = []
+    # A common reference FX rate on both legs measures the price change only.
+    # Never silently treat a missing cost or a different session as a zero return.
+    converted: list[tuple[PositionAnalysis, float]] = []
+    risk_values: dict[str, float] = {}
     for row in valued:
-        current_factor = factor(row.currency, rates)
-        risk_factor = factor(row.currency, fresh_rates)
-        if current_factor is None:
+        rate = factor(row.currency, rates)
+        if rate is None:
             continue
-        converted.append((row, row.marketValue * current_factor,
-                          (row.day.pnl if row.day else 0) * current_factor,
-                          (row.unrealizedPnl or 0) * current_factor,
-                          risk_factor is not None and row.status in ("fresh", "demo")))
-    converted_by_id = {item[0].instrumentId: item for item in converted}
-    market_value = sum(item[1] for item in converted)
-    day_pnl = sum(item[2] for item in converted)
-    unrealized = sum(item[3] for item in converted)
-    risk_rows = [item for item in converted if item[4]]
-    risk_market_value = sum(item[1] for item in risk_rows)
-    risk_cost = sum((row.quantity * row.entryPrice * (factor(row.currency, fresh_rates) or 0))
-                    for row in rows if row.entryPrice is not None and factor(row.currency, fresh_rates) is not None)
-    all_concentration = sorted(
-        ({"instrumentId": row.instrumentId, "weightRatio": converted_by_id[row.instrumentId][1] / risk_market_value}
-         for row in rows if row.instrumentId in converted_by_id and converted_by_id[row.instrumentId][4] and risk_market_value > 0),
-        key=lambda item: float(item["weightRatio"]), reverse=True,
-    )
-    concentration = all_concentration[:5]
-    position_weights = {
-        str(item["instrumentId"]): float(item["weightRatio"])
-        for item in all_concentration
-    }
-    limitations = list(analysis.limitations)
-    if base_currency != "USD":
-        limitations.append(f"持仓已按 USD/{base_currency} 真实日线汇率折算，汇率不会替代人工确认的税费和换汇成本。")
+        converted.append((row, rate))
+        if row.status in ("fresh", "demo") and factor(row.currency, fresh_rates) is not None:
+            risk_values[row.instrumentId] = row.marketValue * rate
+    market_value = sum(row.marketValue * rate for row, rate in converted)
+    complete = bool(rows) and len(converted) == len(rows)
+    cost = unrealized = None
+    if complete and all(row.entryPrice is not None and row.unrealizedPnl is not None for row in rows):
+        cost = sum(row.quantity * row.entryPrice * rate for row, rate in converted)
+        unrealized = sum(row.unrealizedPnl * rate for row, rate in converted)
+
+    day_start = day_end = day_pnl = start_value = None
+    if complete and len(risk_values) == len(rows) and all(row.day and row.priceAt for row in rows):
+        intervals = {(row.day.startAt, row.priceAt) for row in rows}
+        if len(intervals) == 1:
+            day_start, day_end = intervals.pop()
+            start_value = sum(row.day.startMarketValue * rate for row, rate in converted)
+            day_pnl = sum(row.day.pnl * rate for row, rate in converted)
+
+    risk_market_value = sum(risk_values.values())
+    weights = {key: value / risk_market_value for key, value in risk_values.items() if risk_market_value > 0}
+    concentration = [
+        {"instrumentId": key, "weightRatio": weight}
+        for key, weight in sorted(weights.items(), key=lambda item: -item[1])[:5]
+    ]
+    limitations = []
     if fx_missing:
-        limitations.append(f"缺少 {', '.join(sorted(fx_missing))} 的有效汇率，相关持仓未计入统一币种风险权重。")
+        limitations.append(f"缺少 {', '.join(sorted(fx_missing))} 的有效汇率。市值只含能折算的持仓。")
     elif fx_stale:
-        limitations.append("部分汇率已过期。统一币种市值仍显示最近可用值，但过期汇率不计入风险权重。")
-    if risk_market_value < market_value:
-        limitations.append("风险权重只使用 fresh 或 demo 行情和 fresh 汇率，陈旧数据保留展示但不参与集中度判断。")
+        limitations.append("部分汇率已过期。市值使用最近可用值，过期汇率不参与风险权重。")
+    if len(risk_values) < len(rows):
+        limitations.append("部分持仓缺少有效行情或汇率，暂停依赖组合权重的判断。")
     if analysis.demoPositionCount:
         limitations.append("部分持仓使用样例行情，自动驾驶只用于验证流程。")
+    if currencies - {base_currency}:
+        limitations.append("成本和市值按同一参考汇率折算，损益不含汇兑变化和税费。")
+    if rows:
+        limitations.append("单日损益使用持仓数量和同一起止时刻的完整日线计算。日线区间不一致或缺失时不合计。")
     fx_status = "demo" if demo_data_enabled() and not fx_stale and not fx_missing else "missing" if fx_missing else "mixed" if fx_stale else "fresh"
     return AutopilotPortfolio(
-        baseCurrency=base_currency, marketValue=market_value, dayPnl=day_pnl,
-        dayReturnRatio=day_pnl / market_value if market_value else None,
-        unrealizedPnl=unrealized, unrealizedReturnRatio=unrealized / risk_cost if risk_cost else None,
+        baseCurrency=base_currency, marketValue=market_value if converted or not rows else None,
+        dayStartAt=day_start, dayEndAt=day_end, dayPnl=day_pnl,
+        dayReturnRatio=day_pnl / start_value if start_value else None,
+        unrealizedPnl=unrealized, unrealizedReturnRatio=unrealized / cost if cost else None,
         positionCount=len(ledger.positions), pricedPositionCount=len(valued),
         stalePositionCount=sum(row.status == "stale" for row in rows),
-        missingPositionCount=analysis.missingPositionCount, fxMissingPositionCount=sum(
-            row.marketValue is not None and row.currency in fx_missing for row in rows
-        ), concentration=concentration, positionWeights=position_weights,
+        missingPositionCount=analysis.missingPositionCount,
+        fxMissingPositionCount=len(valued) - len(converted), concentration=concentration, positionWeights=weights,
         riskMarketValue=risk_market_value,
-        riskCoverageRatio=risk_market_value / market_value if market_value else None,
-        riskPositionCount=len(risk_rows), fxStatus=fx_status, fxRates=fx_rows,
-        fxMissingCurrencies=sorted(fx_missing),
-        limitations=limitations,
+        riskCoverageRatio=risk_market_value / market_value if complete and market_value else None,
+        riskPositionCount=len(risk_values), fxStatus=fx_status, fxRates=fx_rows,
+        fxMissingCurrencies=sorted(fx_missing), limitations=limitations,
     )
 
 
 def _actions(
     engine: ResearchEngine, marks: list[MarketMark], report: ResearchReport | None,
     portfolio: AutopilotPortfolio, preferences: AutopilotPreferences, now: datetime,
-    snapshot_cache: dict[str, object] | None = None,
+    snapshot_cache: dict[str, Overview] | None = None, *, held: set[str] | None = None,
 ) -> list[AutopilotAction]:
-    held = {position.instrumentId for position in engine.store.position_ledger().positions}
-    watched = set(engine.store.watched_instruments())
-    universe = list(dict.fromkeys([*held, *watched, *DEFAULT_ASSETS, *[mark.id for mark in marks]]))
-    known = {mark.id: mark for mark in marks}
+    if snapshot_cache is None:
+        snapshot_cache = {}
+    if held is None:
+        held = {position.instrumentId for position in engine.store.position_ledger().positions}
     signals = report.signals if report else []
+    report_evidence = {item.id for item in report.evidence} if report else set()
     saved_theses = {thesis.id: thesis for thesis in engine.store.theses()}
     weights = {instrument_id: float(weight_ratio) * 100 for instrument_id, weight_ratio in portfolio.positionWeights.items()}
     profile_adjustment = {"defensive": -4.0, "balanced": 0.0, "growth": 4.0}[preferences.riskProfile]
     result: list[AutopilotAction] = []
-    for instrument_id in universe:
-        if instrument_id not in engine.instruments or len(result) >= 24:
+    for mark in marks:
+        instrument_id = mark.id
+        if instrument_id not in engine.instruments or mark.category not in ("equity", "crypto"):
             continue
-        mark = known.get(instrument_id)
-        if mark is None:
-            continue
+        # Recheck the archived date at read time without changing the saved report.
+        current_status = current_mark_status(mark, now, completed_equity=True)
+        if current_status and current_status != mark.status:
+            mark = mark.model_copy(update={"status": current_status})
         related = [signal for signal in signals if instrument_id in signal.instruments]
         thesis_reviews = [review for review in (report.theses if report else [])
                           if (saved := saved_theses.get(review.thesisId)) is not None
@@ -449,8 +453,17 @@ def _actions(
                                   or any(item.invalidationMatches for item in review.hypothesisReviews))]
         supported_reviews = [review for review in thesis_reviews
                              if any(item.supportEvidenceIds for item in review.hypothesisReviews)]
-        move = mark.move or 0
         return1m, return1y, trend, trend_evidence = _long_term_metrics(engine, instrument_id, report, snapshot_cache)
+        if report and report.period == "weekly" and mark.evidenceId in report_evidence:
+            # A weekly mark's move is week-to-date. Only a matching daily indicator
+            # from the same snapshot can be used with the daily thresholds.
+            snapshot = snapshot_cache.get(instrument_id)
+            daily = next((row.dayChangePct for row in snapshot.indicators if row.sessionDate == mark.date), None) if (
+                snapshot and snapshot.marketMeta.source == mark.source and snapshot.bars
+                and snapshot.bars[-1].sessionDate == mark.date and snapshot.bars[-1].close == mark.value
+            ) else None
+            mark = mark.model_copy(update={"move": daily})
+        move = mark.move or 0
         signal_boost = min(20.0, len(related) * 5)
         thesis_boost = min(12.0, (len(supported_reviews) + len(saved_supported)) * 6)
         weight = weights.get(instrument_id)
@@ -465,13 +478,20 @@ def _actions(
         # feed, but the action is explicitly a data review until freshness is
         # restored. Demo marks are represented by ``source == demo`` and keep
         # the offline walkthrough useful.
-        data_unavailable = mark.status != "fresh" and mark.source != "demo"
+        data_unavailable = not demo_data_enabled() if mark.source == "demo" else mark.status != "fresh"
         if data_unavailable:
             action = "review"
             headline = "行情不可用，暂停买卖判断"
-            rationale = "这条标的的最新可用行情已过期或缺失。长线模型不会用陈旧价格触发买入或减仓，先恢复数据源再复核。"
-            invalidation = "行情状态恢复为 fresh，并重新核对价格、主题证据和仓位上限后，才恢复行动判断。"
+            rationale = "当前缺少有效的完整日线。请先检查数据源和最近一次报告。"
+            invalidation = "取得最新完整日线后，重新核对价格、主题证据和仓位上限。"
             horizon = "1y"
+            score = min(score, 30.0)
+        elif portfolio.riskPositionCount < portfolio.positionCount:
+            action = "review"
+            headline = "组合权重不完整，先核对持仓"
+            rationale = "部分持仓缺少有效价格或汇率，已估值部分的占比不能代表完整组合。"
+            invalidation = "补齐行情和汇率后，重新核对组合权重。"
+            weight = None
             score = min(score, 30.0)
         elif instrument_id in held and over_cap:
             action: ActionKind = "consider_reduce"
@@ -517,7 +537,7 @@ def _actions(
         elif instrument_id in held:
             action = "hold"
             headline = "继续持有，等待长期证据"
-            rationale = f"当前价格变动 {move:+.2f}%，没有足够证据支持立即改变仓位。"
+            rationale = (f"最近完整日线变动 {move:+.2f}%。" if mark.move is not None else "缺少日线变动。") + "继续跟踪长期证据。"
             invalidation = "主题出现反证、价格连续跌破长期趋势，或仓位超过风险上限时重新评估。"
         else:
             action = "watch"
@@ -542,26 +562,20 @@ def _actions(
                 rationale += "，当前标记为支持。"
             else:
                 rationale += "，等待下一轮研究复核。"
-        long_term = []
-        if return1m is not None:
-            long_term.append(f"近一个月 {return1m:+.2f}%")
-        if return1y is not None:
-            long_term.append(f"近一年 {return1y:+.2f}%")
-        if trend != "unknown":
-            long_term.append(f"50 日趋势{ {'up': '向上', 'down': '向下', 'mixed': '混合'}[trend] }")
-        if long_term:
-            rationale += " 长线背景：" + "，".join(long_term) + "。"
         if mark.source == "demo":
             rationale += " 当前为本地样例数据。"
+        references = list(dict.fromkeys([
+            mark.evidenceId, *trend_evidence,
+            *(evidence for signal in related[:3] for evidence in signal.evidenceIds),
+            *(evidence for review in thesis_reviews[:2] for evidence in review.evidenceIds),
+            *(item.evidenceId for thesis in saved_related[:2] for item in thesis.evidence),
+        ]))[:12]
         result.append(AutopilotAction(
             id=f"autopilot:{instrument_id}:{mark.evidenceId}", instrumentId=instrument_id,
             symbol=engine.instruments[instrument_id].symbol, name=engine.instruments[instrument_id].name,
             action=action, confidence=_confidence(score), horizon=horizon if action in ("consider_buy", "consider_reduce") else "1y",
             score=score, headline=headline, rationale=rationale, invalidation=invalidation,
-            evidenceIds=[mark.evidenceId, *trend_evidence,
-                         *(evidence for signal in related[:3] for evidence in signal.evidenceIds),
-                         *(evidence for review in thesis_reviews[:2] for evidence in review.evidenceIds),
-                         *(evidence for thesis in saved_related[:2] for evidence in (item.evidenceId for item in thesis.evidence))][:12],
+            evidenceIds=references, reportEvidenceIds=[ref for ref in references if ref in report_evidence],
             asOf=mark.asOf, dataStatus=_status(mark, demo=mark.source == "demo"),
             positionWeightPct=weight, positionCapPct=preferences.maxPositionWeightPct,
             return1mPct=return1m, return1yPct=return1y, trend=trend,
@@ -647,14 +661,25 @@ def _notifications(
 
 
 def _checkpoints(now: datetime) -> list[AutopilotCheckpoint]:
+    # Reopening a panel must not move its review deadlines. Use the same sessions
+    # and publication delay as the equity daily bars, including early closes.
+    calendar = equity_calendar(now.astimezone(NEW_YORK).year)
+    upcoming = calendar.next_session(last_completed_equity_session(calendar, now)).date()
+    week_end = upcoming + timedelta(days=6 - upcoming.weekday())
+    month_end = (upcoming.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+
+    def published_by(day: date) -> datetime:
+        session = calendar.date_to_session(day, direction="previous")
+        return calendar.session_close(session).to_pydatetime() + EQUITY_BAR_DELAY
+
     return [
-        AutopilotCheckpoint(horizon="1m", dueAt=now + timedelta(days=1), title="下一完整收盘复核", checklist=[
-            "核对收盘价是否延续当前方向", "确认数据源仍为 fresh", "若有买卖线索，先检查失效条件和仓位上限",
+        AutopilotCheckpoint(horizon="1m", dueAt=published_by(upcoming), title="下一完整收盘复核", checklist=[
+            "核对收盘价是否延续当前方向", "确认日线和汇率均已更新", "若有买卖线索，先检查失效条件和仓位上限",
         ]),
-        AutopilotCheckpoint(horizon="1y", dueAt=now + timedelta(days=7), title="每周长期组合复盘", checklist=[
+        AutopilotCheckpoint(horizon="1y", dueAt=published_by(week_end), title="每周长期组合复盘", checklist=[
             "比较持仓相对基准的表现", "检查主题支持证据和反证", "把高集中度或缺少成本的持仓列入人工复核",
         ]),
-        AutopilotCheckpoint(horizon="1y", dueAt=now + timedelta(days=30), title="月度投资假设复盘", checklist=[
+        AutopilotCheckpoint(horizon="1y", dueAt=published_by(month_end), title="月度投资假设复盘", checklist=[
             "重新评估每个主题的核心假设", "核对财报和宏观事件后的实际结果", "仅在长期证据改善时调整资产配置",
         ]),
     ]
@@ -663,31 +688,62 @@ def _checkpoints(now: datetime) -> list[AutopilotCheckpoint]:
 def dashboard_for(engine: ResearchEngine) -> AutopilotDashboard:
     now = engine.now().astimezone(UTC)
     report = engine.store.latest()
-    snapshot_cache: dict[str, object] = {}
     preferences = _preferences(engine)
-    portfolio = _portfolio(engine, now, preferences.baseCurrency)
-    ids = list(dict.fromkeys([position.instrumentId for position in engine.store.position_ledger().positions]
-                             + engine.store.watched_instruments() + list(DEFAULT_ASSETS)))
-    marks = list(report.marks) if report else []
-    by_id = {mark.id: mark for mark in marks}
-    for instrument_id in ids:
-        if instrument_id not in by_id and len(by_id) < 16:
-            if mark := _mark_from_snapshot(engine, instrument_id, snapshot_cache):
-                by_id[instrument_id] = mark
-    marks = list(by_id.values())
-    actions = _actions(engine, marks, report, portfolio, preferences, now, snapshot_cache)
+    ledger, prices = _valuation_sources(engine)
+    portfolio = _portfolio(engine, now, preferences.baseCurrency, sources=(ledger, prices))
+    demo = demo_data_enabled()
+    held = [position.instrumentId for position in ledger.positions]
+    watched = engine.store.watched_instruments()
+    reported = {mark.id: mark for mark in report.marks if mark.category in ("equity", "crypto")
+                and mark.id in engine.instruments and (demo or mark.source != "demo")} if report else {}
+    # A report also contains macro series and intraday samples. These must never consume
+    # the slots reserved for holdings and watchlist symbols in the daily action queue.
+    universe = dict.fromkeys([*held, *watched, *DEFAULT_ASSETS, *reported])
+    marks: list[MarketMark] = []
+    snapshot_cache: dict[str, Overview] = {}
+    missing = 0
+    truncated = False
+    for instrument_id in universe:
+        if instrument_id not in engine.instruments:
+            continue
+        if len(marks) == ACTION_LIMIT:
+            truncated = True
+            break
+        if mark := reported.get(instrument_id):
+            marks.append(mark)
+            continue
+        snapshot = prices.get(instrument_id) or engine.store.snapshot(instrument_id)
+        if snapshot is None and demo:
+            try:
+                snapshot = engine.overview(instrument_id)
+            except Exception:
+                missing += 1
+                continue
+        if (snapshot is None or snapshot.instrument.id != instrument_id or (not demo and snapshot.marketMeta.source == "demo")
+                or (mark := _mark_from_snapshot(snapshot)) is None):
+            missing += 1
+            continue
+        marks.append(mark)
+        snapshot_cache[instrument_id] = snapshot
+    actions = _actions(engine, marks, report, portfolio, preferences, now, snapshot_cache, held=set(held))
     theses = _theses(engine, report)
     notifications = _notifications(engine, report, actions, now)
-    statuses = {mark.status for mark in marks}
-    freshness = "missing" if not marks else "stale" if statuses == {"stale"} else "fresh" if statuses <= {"fresh"} else "mixed"
+    statuses = {item.dataStatus for item in actions}
+    freshness = ("missing" if not statuses or statuses == {"missing"} else "stale" if statuses == {"stale"}
+                 else "fresh" if statuses <= {"fresh", "demo"} else "mixed")
     limitations = list(portfolio.limitations)
+    if missing:
+        limitations.append(f"{missing} 个标的尚无完整日线。生成包含相关标的的研究报告后可加入复核。")
+    if truncated:
+        limitations.append(f"行动队列最多展示 {ACTION_LIMIT} 个标的，优先覆盖持仓，其次为自选。")
     if report is None:
         limitations.append("尚无归档研究报告，当前研判由最近可用快照和本地规则生成。")
     if demo_data_enabled():
         limitations.append("当前运行在 demo 模式，所有样例行情和事件只用于验证工作流。")
     return AutopilotDashboard(
-        generatedAt=now, asOf=max((mark.asOf for mark in marks if mark.asOf), default=now),
-        dataMode="demo" if demo_data_enabled() else "live", reportId=report.id if report else None,
+        generatedAt=now, asOf=max((item.asOf for item in actions if item.asOf), default=now),
+        dataMode="demo" if demo_data_enabled() else "live", automatic=engine.automatic,
+        reportId=report.id if report else None,
         reportPeriod=report.period if report else None, method=report.method if report else "rules",
         freshness=freshness, preferences=preferences, portfolio=portfolio, actions=actions,
         notifications=notifications, theses=theses, checkpoints=_checkpoints(now), limitations=limitations,
@@ -737,6 +793,15 @@ def _push_config(service: WebPushService) -> PushConfig:
 def push_config(request: Request) -> PushConfig:
     service = push_service_from(request)
     return _push_config(service)
+
+
+@router.post("/push/subscription/status", response_model=PushRegistration)
+def push_subscription_status(subscription: PushSubscription, request: Request) -> PushRegistration:
+    """Read-only check. Keep subscription endpoints and keys out of URLs."""
+    registered, failed = push_service_from(request).registration(
+        str(subscription.endpoint), subscription.keys.model_dump(),
+    )
+    return PushRegistration(registered=registered, failed=failed)
 
 
 @router.put("/push/subscription", response_model=PushConfig)

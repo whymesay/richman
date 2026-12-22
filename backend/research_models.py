@@ -1,9 +1,10 @@
 from datetime import date as Date
 from typing import Any, Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints, computed_field
 
 from .credentials import CredentialProvider
+from .market import MarketPhase, equity_window
 from .models import SourceMeta, UtcDatetime
 from .research_materials import ResearchMaterial
 from .polymarket import CONDITION_ID
@@ -12,7 +13,7 @@ from .research_sources import CalendarRelease, CalendarSubscription, FilingRefer
 
 
 ResearchPeriod = Literal["premarket", "intraday", "close", "weekly"]
-Trigger = Literal["interval", "premarket", "close", "weekly", "probability", "signal"]
+Trigger = Literal["interval", "premarket", "intraday", "close", "weekly", "probability", "signal"]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 InstrumentId = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]+:[A-Z0-9.\-]+$", max_length=48)]
 ConditionId = Annotated[str, StringConstraints(pattern=CONDITION_ID, to_lower=True)]
@@ -304,10 +305,19 @@ class ModelDiagnostic(BaseModel):
     httpStatus: int | None = None
 
 
-class ResearchReport(BaseModel):
+class ReportStamp(BaseModel):
     id: str
     period: ResearchPeriod
     createdAt: UtcDatetime
+
+    @computed_field
+    @property
+    def createdPhase(self) -> MarketPhase:
+        """A manual report's requested scope can differ from its actual exchange session."""
+        return equity_window(self.createdAt).phase
+
+
+class ResearchReport(ReportStamp):
     previousId: str | None
     taskId: str | None
     method: Literal["rules", "local_model"]
@@ -331,13 +341,11 @@ class ResearchReport(BaseModel):
     freshnessCheckedAt: UtcDatetime | None = None
 
 
-class ReportSummary(BaseModel):
-    id: str
-    period: ResearchPeriod
-    createdAt: UtcDatetime
+class ReportSummary(ReportStamp):
     headline: str
     method: Literal["rules", "local_model"]
     taskId: str | None
+    modelDiagnostic: ModelDiagnostic | None
 
 
 class PolymarketTracking(Input):

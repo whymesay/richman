@@ -474,7 +474,7 @@ def story_family(key, item):
     return key + "/" + sha256(item.url.encode()).hexdigest()[:16]
 
 
-def screen(store, db, now):
+def screen(store, db, now, *, aihot_enabled=False):
     from .research_grid_demand import watch
     from .research_rotation import packet_for, signal as rotation
     from .research_radar_investment import investment
@@ -561,6 +561,8 @@ def screen(store, db, now):
         leads.append(lead)
     elif local and local.state == "flat":
         ends["regional"] = "normal"
+    if not aihot_enabled:
+        return leads, ends, batch
     covered = {lead.sourceUrl.rstrip("/") for lead in leads if lead.topic == "NVDA" and lead.sourceUrl}
     for key in FEEDS:
         doc = read_document(db, key, now)

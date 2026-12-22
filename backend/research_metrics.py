@@ -257,6 +257,7 @@ class PositionDay(_MetricsModel):
 
 
 class PositionAnalysis(PortfolioPosition):
+    verifiedClose: bool = False
     status: Literal["fresh", "stale", "demo", "missing"] = "missing"
     missingReason: Literal["overview_missing", "instrument_mismatch", "currency_missing", "price_missing"] | None = None
     source: str | None = None
@@ -913,6 +914,7 @@ def earnings_windows(
 
 def _position_analysis(
     position: PortfolioPosition, overview: Overview | None, history: list[_Observation], now: datetime,
+    *, completed_equity: bool = False,
 ) -> PositionAnalysis:
     row = PositionAnalysis(**position.model_dump())
     if overview is None:
@@ -932,8 +934,17 @@ def _position_analysis(
     latest = history[-1]
     meta = overview.marketMeta
     demo = row.source == DEMO_SOURCE
-    fresh = (meta.status == "fresh" and latest.close_at == meta.through
-             and (demo or latest.bar.sessionDate == current_price_session(overview.instrument.assetClass, now)))
+    # At the opening bell a completed daily close stops being a current valuation,
+    # but remains a valid comparison until the next daily bar is due.
+    confirmed = meta.status == "fresh" and latest.close_at == meta.through
+    asset = overview.instrument.assetClass
+    row.verifiedClose = (confirmed and not demo and latest.bar.sessionDate == current_price_session(
+        asset, now, completed_equity=True,
+    ))
+    if completed_equity or asset == "crypto":
+        fresh = row.verifiedClose or (demo and confirmed)
+    else:
+        fresh = confirmed and (demo or latest.bar.sessionDate == current_price_session(asset, now))
     row.status = "demo" if demo else "fresh" if fresh else "stale"
     row.priceDate = latest.bar.sessionDate
     row.priceAt = latest.close_at
@@ -1040,7 +1051,7 @@ def _currency_analysis(
 
 def analyze_portfolio(
     positions: list[PortfolioPosition], overviews: dict[str, Overview], benchmark: Overview | None = None,
-    *, now: datetime,
+    *, now: datetime, completed_equity: bool = False,
 ) -> PortfolioAnalysis:
     """按报价币种汇总真实行情下的持仓，收益、权重和冲击均使用小数比率。"""
     scenarios = [
@@ -1061,7 +1072,8 @@ def analyze_portfolio(
         if (overview := overviews.get(instrument_id)) is not None and overview.instrument.id == instrument_id
     }
     rows = [
-        _position_analysis(position, overviews.get(position.instrumentId), histories.get(position.instrumentId, []), now)
+        _position_analysis(position, overviews.get(position.instrumentId), histories.get(position.instrumentId, []), now,
+                           completed_equity=completed_equity)
         for position in positions
     ]
     by_currency = defaultdict(list)

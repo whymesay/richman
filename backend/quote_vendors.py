@@ -1,10 +1,11 @@
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from datetime import UTC, date, datetime, time
 from hashlib import sha256
 from math import isfinite
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 from typing import Any
+from weakref import WeakValueDictionary
 
 import httpx
 import yfinance
@@ -13,6 +14,7 @@ from pydantic import HttpUrl
 from yfinance.exceptions import YFException
 
 from .market import NEWS_WINDOW
+from .news_content import capture_market
 from .models import Instrument, LatestQuote, News
 from .provider_permissions import (
     PermissionGate, ProviderPermissionDenied, is_permission_message, is_rate_limit_message, permission_message,
@@ -25,6 +27,22 @@ VENUES = {"yfinance": "Yahoo Finance", "alpha_vantage": "Alpha Vantage", "finnhu
 FEED_ERRORS = (YFException, httpx.HTTPError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError)
 TIMEOUT = 5.0
 _QUOTE_TTL = 30
+
+
+class FeedLocks:
+    """Coalesce reads for one cache key and limit simultaneous upstream requests."""
+
+    def __init__(self):
+        self._guard = Lock()
+        self._locks: WeakValueDictionary[Hashable, Lock] = WeakValueDictionary()
+        self.upstream = BoundedSemaphore(4)
+
+    def for_key(self, key: Hashable) -> Lock:
+        with self._guard:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = self._locks[key] = Lock()
+            return lock
 
 
 def _yahoo_ticker(instrument: Instrument) -> str:
@@ -67,6 +85,7 @@ def yahoo_news(instrument: Instrument, _now: datetime) -> Iterator[News]:
             article = _article("yfinance", item["uuid"], item["title"].strip(), item["publisher"].strip(),
                                HttpUrl(item["link"]), datetime.fromtimestamp(item["providerPublishTime"], UTC))
             if article is not None:
+                capture_market(article, "yfinance", instrument.id, item.get("summary"), item.get("authors"))
                 yield article
         except (KeyError, AttributeError, TypeError, ValueError, OverflowError, OSError):
             continue
@@ -173,6 +192,7 @@ class AlphaVantage:
                 published = datetime.strptime(item["time_published"], "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
                 article = _article("alpha_vantage", uid, item["title"].strip(), item["source"].strip(), url, published)
                 if article is not None:
+                    capture_market(article, "alpha_vantage", instrument.id, item.get("summary"), item.get("authors"))
                     yield article
             except (KeyError, AttributeError, TypeError, ValueError):
                 continue
@@ -183,7 +203,7 @@ class Finnhub:
         self._key = key
         self._permissions = permissions or PermissionGate()
         self._quotes: dict[str, tuple[float, LatestQuote | None]] = {}
-        self._quote_lock = Lock()
+        self._quote_locks = FeedLocks()
 
     def _query(self, path: str, params: dict[str, str | int], *, capability: str | None = None) -> Any:
         capability = capability or path
@@ -223,16 +243,17 @@ class Finnhub:
                            dayChangePct=change if change is None or isfinite(change) else None)
 
     def latest_quote(self, instrument: Instrument) -> LatestQuote | None:
-        with self._quote_lock:
+        with self._quote_locks.for_key(instrument.symbol):
             now = monotonic()
             cached = self._quotes.get(instrument.symbol)
             if cached is not None and now < cached[0]:
                 return cached[1]
             try:
-                quote = self._load_quote(instrument)
+                with self._quote_locks.upstream:
+                    quote = self._load_quote(instrument)
             except FEED_ERRORS:
                 quote = None
-            self._quotes[instrument.symbol] = (now + _QUOTE_TTL, quote)
+            self._quotes[instrument.symbol] = (monotonic() + _QUOTE_TTL, quote)
             return quote
 
     def equity_prices(self, instrument: Instrument, start: date, end: date) -> Iterator[PriceRow]:
@@ -272,6 +293,7 @@ class Finnhub:
                 article = _article("finnhub", str(item["id"]), item["headline"].strip(), item["source"].strip(),
                                    HttpUrl(item["url"]), published)
                 if article is not None:
+                    capture_market(article, "finnhub", instrument.id, item.get("summary"), item.get("authors"))
                     yield article
             except (KeyError, AttributeError, OSError, OverflowError, TypeError, ValueError):
                 continue

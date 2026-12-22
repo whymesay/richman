@@ -17,14 +17,11 @@ const sourceStatuses: Record<SourceMeta['status'], string> = {
   unavailable: '暂不可用',
 };
 
-const decimal = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const signed = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' });
 const volume = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 });
 
 export const isDemoSource = (meta: SourceMeta) => meta.source === 'demo';
-export const formatPrice = (value: number | null | undefined) => value == null ? '—' : decimal.format(value);
+export { formatChange, formatPrice } from '../shared/price';
 export const formatVolume = (value: number | null) => value == null ? '—' : volume.format(value);
-export const formatChange = (value: number | null | undefined) => value == null ? '—' : `${signed.format(value)}%`;
 
 export function newsHref(news: StockNews) {
   return /^\/api\/v1\/demo\/news\/[a-z0-9-]+$/.test(news.url) ? news.url : safeSourceUrl(news.url);

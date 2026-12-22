@@ -24,6 +24,7 @@
 .watch-card:is(:focus-within, :hover) { border-color: var(--accent-border); }
 .watch-card .research-row-title { align-items: center; gap: 6px 10px; }
 .watch-name { flex: 1 1 8rem; font: 600 1.0625rem/1.35 var(--heading-font); }
+.watch-name h2 { margin: 0; font: inherit; }
 .watch-name .text-link { font-weight: inherit; color: var(--ink); }
 .watch-name .text-link:hover { color: var(--accent); }
 .watch-name span { display: block; margin-block-start: 2px; color: var(--muted); font-size: .775rem; font-weight: 400; }
@@ -110,3 +111,22 @@
   .watch-summary .board-breadth-line { inline-size: 4rem; }
   .watch-event .research-meta { gap: 4px 8px; font-size: .75rem; }
 }
+.watch-stamp {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font: 500 .75rem/1.5 var(--heading-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.watch-stamp > span:first-child { color: var(--up); }
+.watch-stamp[data-extended] { flex-wrap: wrap; row-gap: 1px; }
+.watch-stamp[data-extended] > span:first-child { color: var(--secondary); }
+.watch-stamp .watch-post { white-space: nowrap; }
+.table-number .watch-stamp .watch-post { flex-basis: 100%; }
+.watch-stamp[data-delayed='true'] > span:first-child { color: var(--warn); }
+.watch-stamp time { white-space: nowrap; }
+.watch-table .watch-stamp { justify-content: flex-end; margin-top: 2px; }
+.watch-table .watch-close { display: block; margin-top: 2px; }
+.watch-quote .watch-stamp { flex-wrap: wrap; gap: 1px 6px; }
+.watch-quote .research-meta + .research-meta { margin-top: 2px; }

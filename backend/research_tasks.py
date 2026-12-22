@@ -86,7 +86,7 @@ class ResearchTaskManager:
         self._closing = False
 
     async def start(self) -> None:
-        if self._started:
+        if self._started or self.store.read_only:
             return
         self._started = True
         self._closing = False
@@ -104,12 +104,19 @@ class ResearchTaskManager:
 
     async def _store_call(self, function, *args, **kwargs):
         async with self._store_lock:
-            return await asyncio.to_thread(function, *args, **kwargs)
+            # Cancelling the await does not stop a SQLite worker. Keep the lock
+            # until its transaction finishes, including during lifespan shutdown.
+            operation = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+            try:
+                return await asyncio.shield(operation)
+            except asyncio.CancelledError:
+                await asyncio.gather(operation, return_exceptions=True)
+                raise
 
     async def submit(self, request: AgentTaskRequest) -> AgentTaskResult:
         await self._ensure_started()
         model = self.model_getter()
-        if model is None:
+        if model is None or self.store.read_only:
             raise AgentUnavailable
         task_id = uuid4().hex
         created = self.clock().astimezone(UTC)
@@ -393,6 +400,7 @@ class ResearchTaskManager:
             job.cancel_event.set()
         tasks = tuple(self._tasks.values())
         workers = tuple(self._workers)
+        worker_ids = tuple(self._worker_ids)
         if tasks:
             try:
                 await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=0.1)
@@ -407,7 +415,7 @@ class ResearchTaskManager:
         if workers:
             await asyncio.gather(*workers, return_exceptions=True)
         now = self.clock().astimezone(UTC)
-        for worker_id in tuple(self._worker_ids):
+        for worker_id in worker_ids:
             await self._store_call(self.store.release_agent_leases, worker_id, now)
         self._tasks.clear()
         self._workers.clear()

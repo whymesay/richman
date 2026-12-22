@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Panel } from '../ui';
+import { newsArchivePath } from '../../shared/newsArchive';
+import { ArchiveLink, Panel } from '../ui';
 import { eventDraftPath, thesisPath } from '../researchActions';
 import { remember } from './api';
 import { Add, categories, days, delta, directions, entries, fmt, free, growth, margin, periods, series,
@@ -78,7 +79,9 @@ export function timeline(page: Company) {
       tag: event.nature === 'rumor' ? '待核实' : event.evidence[0]?.source,
       detail: <><p>{event.reasoning}</p><p>另一种解释 · {event.counterpoint}</p><p>接下来 · {event.nextCheck}</p>
         {event.evidence.map(item => <p key={item.id}>{item.title} <Source url={item.url} /></p>)}
-        <Link className="text-link" to={eventDraftPath(event.id)}>关联投资主题 ↗</Link></>,
+        <div className="co-flex"><ArchiveLink evidence={event.evidence} instrument={page.instrument.id} />
+          <Link className="text-link" to={eventDraftPath(event.id)}>关联投资主题 ↗</Link>
+        </div></>,
     })),
     ...(['annual', 'quarter'] as const).flatMap(period => series(page.filings, period).map(row => ({
       kind: 'financial' as const, date: row.filed, key: period + row.end, title: row.end + ' ' + periods[period] + (row.filedKnown ? '业绩披露' : '业绩归档'),
@@ -109,6 +112,7 @@ export function Timeline({ compact = false }: { compact?: boolean }) {
       <label className="research-field">开始日期<input type="date" value={since} max={to || page.today} onChange={e => change('since', e.target.value)} /></label>
       <label className="research-field">结束日期<input type="date" value={to} min={since} max={page.today} onChange={e => change('to', e.target.value)} /></label>
       <Link className="text-link" to={companyPath(page.instrument.id, 'timeline')}>重置</Link>
+      {!page.demo && <Link className="text-link" to={newsArchivePath(undefined, { instrument: page.instrument.id })}>本公司新闻档案</Link>}
     </div>}
     <div className="co-timeline">{rows.slice(0, compact ? 4 : undefined).map(row => <details key={row.key}>
       <summary><small>{row.date} · {kinds[row.kind]} {row.tag}</small><b>{row.title}</b></summary>
@@ -239,7 +243,7 @@ export function Memory() {
             await remember(page, question, true, signal);
             return '研判及引用材料已保存';
           })}>生成并保存 AI 研判</button>
-      </div> : <p>{page.demo ? '离线样例不发送模型请求。' : <>如需 AI 研判，请在<Link className="text-link" to="/settings">系统设置</Link>配置研究模型。</>}</p>}
+      </div> : <p>{page.demo ? '离线样例不发送模型请求。' : <>如需 AI 研判，请先<Link className="text-link" to="/settings?section=models">配置研究模型</Link>。</>}</p>}
       {memos.map(r => <RecordBody key={r.id} entry={r} />)}
     </Panel>
     <Panel title={'已归档记录 · ' + archived.length}>

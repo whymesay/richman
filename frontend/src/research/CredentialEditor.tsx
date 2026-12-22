@@ -1,3 +1,4 @@
+import { clearRecentPrices } from '../stocks/recentQuotes';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowUpRight } from 'lucide-react';
@@ -47,6 +48,7 @@ export function CredentialEditor({ settings }: { settings: Settings }) {
     void task.execute(async () => {
       setClearing(false);
       await writeResearch(path, { key: fields.get('key'), ...(alpaca && { secret: fields.get('secret') }) }, 'PUT');
+      clearRecentPrices();
       form.reset();
       await task.refresh();
     }, '凭据已保存。');
@@ -80,6 +82,7 @@ export function CredentialEditor({ settings }: { settings: Settings }) {
           void task.execute(async () => {
             setClearing(true);
             await writeResearch(path, undefined, 'DELETE');
+            clearRecentPrices();
             form?.reset();
             await task.refresh();
           }, '凭据已清除。');

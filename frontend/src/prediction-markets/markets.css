@@ -40,6 +40,7 @@
 .market-link:is(:hover, :focus) .market-arrow { color: var(--accent); transform: translateX(3px); }
 .market-context { margin-block-start: 4px; }
 .market-field-label { display: none; }
+.market-cell-date .market-overdue { display: block; font-size: .72rem; color: var(--accent-ink); }
 .market-values { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: .8125rem; }
 :is(.market-list, .market-detail) [data-outcome] { --outcome-color: var(--accent); }
 :is(.market-list, .market-detail) [data-outcome='yes' i] { --outcome-color: var(--up); }

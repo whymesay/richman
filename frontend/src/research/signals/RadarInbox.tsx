@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usd } from '../claude/usd';
 import { UtcTime } from '../../shared/display';
@@ -93,8 +93,30 @@ function desktop(item: Notice, open: () => void) {
   } catch { /* The in-app inbox remains available without OS notification support. */ }
 }
 
+function NoticeToast({ item, dismiss, close }: { item: Notice; dismiss: () => void; close: () => void }) {
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  useLayoutEffect(() => {
+    if (hover || focus) return;
+    const timer = window.setTimeout(dismiss, 8_000);
+    return () => window.clearTimeout(timer);
+  }, [dismiss, hover, focus]);
+  return <aside className="radar-toast" role="status"
+    onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+    onFocus={() => setFocus(true)} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false);
+    }}
+    onKeyDown={event => { if (event.key === 'Escape') close(); }}>
+    <Link to={radarLink(item.id)} onClick={dismiss}>
+      <strong>{noticeTitle(item)}</strong> {item.title}
+    </Link>
+    <button type="button" aria-label="关闭预警提示" onClick={close}><X size={16} /></button>
+  </aside>;
+}
+
 export function RadarInbox({ inbox, onChange }: { inbox?: Inbox; onChange: (inbox: Inbox) => void }) {
   const [toast, setToast] = useState<Notice>();
+  const bell = useRef<HTMLAnchorElement>(null);
   const navigate = useNavigate();
   const observed = useRef<string[] | null>(null);
   useEffect(() => {
@@ -107,7 +129,7 @@ export function RadarInbox({ inbox, onChange }: { inbox?: Inbox; onChange: (inbo
       request = controller;
       let interval = 45_000;
       try {
-        const data = await readInbox(controller.signal);
+        const data = await readInbox(AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]));
         if (controller.signal.aborted || !Array.isArray(data.latest)) return;
         onChange(data);
         if (!data.enabled || data.paused) {
@@ -142,24 +164,19 @@ export function RadarInbox({ inbox, onChange }: { inbox?: Inbox; onChange: (inbo
       window.removeEventListener(inboxChanged, reload);
     };
   }, [navigate, onChange]);
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(undefined), 14_000);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
+  const dismiss = useCallback(() => setToast(undefined), []);
+  function close() {
+    dismiss();
+    bell.current?.focus({ preventScroll: true });
+  }
   const unread = inbox?.unread ?? 0;
   return <>
-    <Link className="terminal-action radar-bell" to={unread ? radarPath + '?filter=unread' : '/alerts'}
+    <Link ref={bell} className="terminal-action radar-bell" to={unread ? radarPath + '?filter=unread' : '/alerts'}
       aria-label={unread ? '主动预警，' + unread + ' 条未读' : '查看提醒'} title={unread ? '主动预警' : '提醒中心'}>
       <Bell size={18} aria-hidden="true" />
       {unread > 0 && <b>{unread > 99 ? '99+' : unread}</b>}
     </Link>
-    {toast && createPortal(<aside className="radar-toast" role="status">
-      <Link to={radarLink(toast.id)} onClick={() => setToast(undefined)}>
-        <strong>{noticeTitle(toast)}</strong>{toast.title}
-      </Link>
-      <button aria-label="关闭预警提示" onClick={() => setToast(undefined)}><X size={16} /></button>
-    </aside>, document.body)}
+    {toast && createPortal(<NoticeToast key={noticeKey(toast)} item={toast} dismiss={dismiss} close={close} />, document.body)}
   </>;
 }
 

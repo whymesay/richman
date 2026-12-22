@@ -17,6 +17,7 @@ from .market import (
     MarketData, ProviderIndicator, ProviderIndicators, last_completed_equity_session, latest_news,
 )
 from .massive_client import REQUEST_WINDOW, MassiveAccessDenied, MassiveRateLimited, MassiveUnavailable, indicator_values, massive_client
+from .news_content import capture_market
 from .models import DailyBar, Instrument, News, SourceMeta
 from .stock_cache import CacheKey, CachedFeed, IndicatorPoint, StockCache
 
@@ -132,7 +133,9 @@ class MassiveUsEquityProvider:
                 values[kind] = {point.sessionDate: point.value for point in feed.rows}
         return values
 
-    def _load_news(self, symbol: str, now: datetime) -> list[News]:
+    def _load_news(self, instrument_id: str, now: datetime) -> list[News]:
+        symbol = self._instruments[instrument_id].symbol
+
         def articles() -> Iterator[News]:
             for item in self._sdk.list_ticker_news(
                 ticker=symbol, published_utc_gte=(now - NEWS_WINDOW).isoformat(), published_utc_lte=now.isoformat(),
@@ -152,6 +155,7 @@ class MassiveUsEquityProvider:
                 except ValidationError:
                     continue
                 if not isinstance(news.url, str):
+                    capture_market(news, "massive", instrument_id, getattr(item, "description", ""), getattr(item, "author", ""))
                     yield news
 
         return latest_news(articles(), now)
@@ -208,7 +212,7 @@ class MassiveUsEquityProvider:
                     )
                 if include_news:
                     news = self._refresh(
-                        db, (instrument_id, "news"), News, now, news_current, lambda: self._load_news(symbol, now),
+                        db, (instrument_id, "news"), News, now, news_current, lambda: self._load_news(instrument_id, now),
                     )
                 if expected is not None and market and market.rows:
                     provider_indicators = self._price_indicators(db, instrument_id, symbol, market, expected, now)

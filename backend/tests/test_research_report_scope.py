@@ -9,10 +9,11 @@ from backend.market import US_EQUITY_INSTRUMENTS
 from backend.polymarket import PredictionMarkets
 from backend.polymarket_source import DEMO_OPEN, DemoPolymarket
 from backend.research import ResearchEngine
-from backend.research_mcp import financial_events, market_research
+from backend.research_mcp import financial_events, market_research, research_history
 from backend.research_models import MonitorDraft, PolymarketTracking
 from backend.research_sources import SourceBatch, SourceDocument
 from backend.research_store import ResearchStore
+from backend.research_tools import EmptyArguments, LimitArguments, ToolContext, _history, _latest_report
 
 
 NOW = datetime(2026, 12, 1, 15, tzinfo=UTC)
@@ -54,12 +55,24 @@ class ReportScopeTest(IsolatedAsyncioTestCase):
         self.assertEqual(financial_events(), [])
         with patch.dict("os.environ", {"RICHMAN_MCP_LOCAL_DATA": "1"}):
             local = market_research()
-            self.assertEqual(local, report.model_dump(mode="json"))
+            self.assertEqual(local, report.model_dump(mode="json", exclude={"modelDiagnostic"}))
             full = next(item for item in local["evidence"] if item["id"] == quote["id"])
             self.assertEqual(full["polymarket"]["association"]["reason"], reason)
             self.assertIn(reason, full["detail"])
             self.assertEqual(full["instruments"], [AMD])
             self.assertEqual(financial_events()[0]["title"], "自定义订阅的消息")
+
+    async def test_model_diagnostics_stay_out_of_mcp_and_research_tool_inputs(self):
+        report = await self.engine.run("intraday", self.markets)
+        summary, = self.store.history(1)
+        self.assertIsNotNone(summary.modelDiagnostic)
+        context = ToolContext(self.engine, frozenset(), NOW)
+        for access in ("0", "1"):
+            with patch.dict("os.environ", {"RICHMAN_MCP_LOCAL_DATA": access}):
+                for item in (research_history()[0], market_research(), _history(context, LimitArguments()).data[0],
+                             _latest_report(context, EmptyArguments()).data):
+                    self.assertEqual(item["id"], report.id)
+                    self.assertNotIn("modelDiagnostic", item)
 
     async def test_scheduled_report_accounts_for_all_failed_targets_once(self):
         self.store.follow_instrument(MU)

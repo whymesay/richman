@@ -1,9 +1,10 @@
 import type { LoaderFunctionArgs } from 'react-router';
+import { matchesMarket } from './quoteState';
 import { marketApiPath, selectedTopic } from './contract';
 import type { HistoryInterval, ListedMarket, MarketDetail, MarketHistory } from './contract';
 
 async function fetchMarketData<T>(path: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(path, { headers: { Accept: 'application/json' }, signal });
+  const response = await fetch(path, { headers: { Accept: 'application/json' }, signal, cache: 'no-store' });
   if (!response.ok) {
     throw new Response(null, { status: response.status });
   }
@@ -12,13 +13,19 @@ async function fetchMarketData<T>(path: string, signal: AbortSignal): Promise<T>
 }
 
 export function loadMarketList({ request }: LoaderFunctionArgs) {
-  const topic = selectedTopic(new URL(request.url).searchParams);
-  const scope = topic === 'all' ? '' : '?' + new URLSearchParams({ topic });
-  return fetchMarketData<ListedMarket[]>(marketApiPath + scope, request.signal);
+  return readMarketList(new URL(request.url).searchParams, request.signal);
 }
 
-export function readMarketDetail(conditionId: string, signal: AbortSignal) {
-  return fetchMarketData<MarketDetail>(`${marketApiPath}/${encodeURIComponent(conditionId)}`, signal);
+export function readMarketList(params: URLSearchParams, signal: AbortSignal) {
+  const topic = selectedTopic(params);
+  const scope = topic === 'all' ? '' : '?' + new URLSearchParams({ topic });
+  return fetchMarketData<ListedMarket[]>(marketApiPath + scope, signal);
+}
+
+export async function readMarketDetail(conditionId: string, signal: AbortSignal) {
+  const detail = await fetchMarketData<MarketDetail>(`${marketApiPath}/${encodeURIComponent(conditionId)}`, signal);
+  if (!matchesMarket(detail, conditionId)) throw new Response(null, { status: 502 });
+  return detail;
 }
 
 export function readMarketHistory(conditionId: string, outcome: number, interval: HistoryInterval, signal: AbortSignal) {

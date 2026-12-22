@@ -1,0 +1,54 @@
+.preference-quotes { display: flex; gap: 16px; align-items: center; margin-block: 12px 20px; cursor: pointer; }
+.preference-quotes strong { font-size: .9rem; font-weight: 600; }
+.preference-quotes small { margin-top: 4px; display: block; color: var(--muted); font-size: .8rem; line-height: 1.55; }
+.preference-quotes input {
+  appearance: none;
+  flex: none;
+  border: 1px solid var(--control-border);
+  width: 36px;
+  height: 22px;
+  margin: 0;
+  background: var(--surface-soft);
+  border-radius: 22px;
+  cursor: pointer;
+}
+.preference-quotes input::before {
+  content: '';
+  display: block;
+  background: var(--muted);
+  margin: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  transition: transform var(--motion);
+}
+.preference-quotes input:checked { background: var(--accent); border-color: var(--accent); }
+.preference-quotes input:checked::before { transform: translateX(14px); background: var(--accent-contrast, #151311); }
+@media (forced-colors: active) {
+  .preference-quotes input { appearance: auto; }
+  .preference-quotes input::before { content: none; }
+}
+
+.quote-display-setting,
+.quote-display-notice {
+  border: 1px solid var(--control-border);
+  border-radius: 10px;
+  padding: 12px 16px;
+  color: var(--muted);
+  font-size: .84rem;
+  line-height: 1.55;
+  min-width: 0;
+}
+.quote-display-setting .preference-quotes { margin: 0; justify-content: space-between; }
+.quote-display-setting strong { color: var(--text); }
+.quote-display-setting p { margin: 4px 0 0; font-size: .8rem; }
+.quote-display-notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--surface-soft);
+  margin-bottom: 12px;
+}
+.quote-display-notice .text-link { min-height: 28px; }

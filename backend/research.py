@@ -46,6 +46,7 @@ from .research_earnings_archive import EarningsArchive, EarningsCalendar
 from .research_macro_sync import CpiSync, ExpectationProvider
 from .research_market_inputs import btc_window_evidence, complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction, pending_prediction_status
+from .research_selection import collect_selections
 from .research_model import UNVERIFIED_HEADLINE, LocalResearchModel, ModelReadError, ModelReading
 from .research_models import (
     Claim, EventConclusion, EvidenceItem, MarketMark, ModelDiagnostic, Monitor, MonitorDraft,
@@ -314,6 +315,12 @@ class ResearchEngine:
         evaluate_earnings_alerts(self.store, calendar, self.now())
         return calendar
 
+    def alphapilot_enabled(self) -> bool:
+        if demo_data_enabled() or self.store.read_only:
+            return False
+        equity = self.feed_preferences.market_orders()[0] if self.feed_preferences else ()
+        return "alphapilot" in (equity or vendor_order("RICHMAN_EQUITY_VENDORS", EQUITY_VENDORS))
+
     def settings(self) -> SourceSettings:
         preferences = self.feed_preferences
         equity, news, crypto = preferences.market_orders() if preferences else ((), (), ())
@@ -330,6 +337,7 @@ class ResearchEngine:
         calendars = self.store.calendar_subscriptions()
         channels = {
             "Yahoo Finance": "yfinance" in market_vendors,
+            "AlphaPilot": "alphapilot" in equity,
             "Frankfurter": "frankfurter" in self.fx.order,
             "Alpha Vantage": "alpha_vantage" in market_vendors and "alpha_vantage" in credentials,
             "Finnhub": "finnhub" in market_vendors and "finnhub" in credentials,
@@ -947,6 +955,16 @@ class ResearchEngine:
             limits.append("部分来源是本地合成样例。仅使用同类来源比较样例与样例、真实行情与真实行情。")
         if probability:
             limits.append("预测市场报价受价差、深度、参与者偏差和判定规则影响，事件实际概率仍有不确定性。")
+        selections, stock_evidence = {}, []
+        if tracking is None and self.alphapilot_enabled():
+            stocks = [self.instruments[asset] for asset in target if asset in self.instruments
+                      and (asset not in snapshots or snapshots[asset].marketMeta.source != "demo")]
+            selections, stock_evidence, missing = await run_in_threadpool(collect_selections, stocks, now)
+            limits.extend(missing)
+            evidence.extend(stock_evidence)
+            # Keep monitored selections visible first, including after a context rejection.
+            focus = set(monitor.instruments) if monitor else set()
+            stock_evidence.sort(key=lambda item: (item.instruments[0] not in focus, item.value is None, -(item.value or 0)))
         article_ids = {item.id: item for item in evidence}
         report_events = events[:24]
         analyses = await run_in_threadpool(self.store.event_analyses, [event.id for event in report_events])
@@ -969,12 +987,16 @@ class ResearchEngine:
         materials = material_claims(evidence, last_report_at)
         index_intraday = next((mark for mark in marks if mark.id == f"{INDEX_ID}:intraday"), None)
         prioritized = dict.fromkeys([*([index_intraday.evidenceId] if index_intraday else []),
+                                     *(item.id for item in stock_evidence[:6]),
                                      *statement_refs, *(ref for ids in event_refs.values() for ref in ids),
                                      *(ref for claim in materials for ref in claim.evidenceIds),
                                      *(mark.evidenceId for mark in marks), *old_ids, *article_ids])
         question = (f"生成{period}市场综述。关注主题状态、主要变化、潜在反证以及下一项检查。"
                     "区分美股交易日和加密市场 UTC 日，明确收盘日期。仅概括有证据的跟踪范围。"
                     "不要把补录正文当成新事件，不将不同日期、盘前期货和现货收盘拼成一段走势。")
+        if stock_evidence:
+            question += ("引用 AlphaPilot 的实际披露，结合净利润、经营现金流与指数归属说明美股筛选依据及反证。"
+                         "区分财报期间和披露时点，缺项不等于零。指数覆盖只反映研究范围，选股分不可解释为收益或胜率。")
         if materials:
             question += "分别指出新增披露、影响哪条假设及还需什么数据。区分已披露财务数据、管理层指引和媒体转述。"
         if period == "intraday":
@@ -1063,6 +1085,16 @@ class ResearchEngine:
             reading = reading.model_copy(update={
                 "summary": [*reading.summary[:lead], *materials, *reading.summary[lead:]][:5],
             })
+        if stock_evidence and not any(item.id in claim.evidenceIds for item in stock_evidence
+                                      for claim in reading.summary):
+            candidate = stock_evidence[0]
+            selection = selections[candidate.instruments[0]]
+            basis = (f"报告期末 {selection.periodEnd}，净利率贡献 {selection.profitPoints:+d} 分。"
+                     if selection.profitPoints is not None else "请核对财报覆盖范围。")
+            if selection.cashFlowPoints is not None:
+                basis += f"经营现金流占营收贡献 {selection.cashFlowPoints:+d} 分。"
+            stock_claim = Claim(text=f"AlphaPilot · {candidate.title}。{basis}", evidenceIds=[candidate.id])
+            reading = reading.model_copy(update={"summary": [*reading.summary[:2], stock_claim, *reading.summary[2:]][:5]})
         if tracking_signal:
             reading = reading.model_copy(update={
                 "headline": tracking_signal.title,
@@ -1132,7 +1164,7 @@ class ResearchEngine:
             focus=list(dict.fromkeys(topic for event in events[:8] for topic in event.topics))[:4], marks=marks, changes=changes,
             evidence=evidence, sources=sources, events=displayed_events, signals=signals, relationships=relations, analogues=analogues,
             theses=reviews, calendar=batch.calendar[:40], limitations=limits, reading=reading,
-            dailyStatusLabel=daily_status_label,
+            dailyStatusLabel=daily_status_label, stockSelections=selections,
         )
         evaluations = await run_in_threadpool(self._evaluate, pending, snapshots, created_at)
         finished_at = self.now()

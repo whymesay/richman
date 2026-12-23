@@ -23,7 +23,23 @@
 .screener-readout + .research-muted { margin-block-end: 8px; }
 .screener-table { --table-padding-x: 8px; }
 .screener-source { align-items: center; }
-.screener-price { white-space: nowrap; }
+.screener-price, .screener-score { white-space: nowrap; }
+.screener-score a { font-weight: 600; }
+.screener-index {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: .8125rem;
+  color: var(--secondary);
+}
+.screener-index select {
+  min-block-size: 36px;
+  padding-inline: 8px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
 .screener-price .watch-stamp { justify-content: flex-end; margin-block-start: 3px; }
 .screener-table thead th { white-space: nowrap; }
 .screener-table thead th:has(> .screener-sort) { padding-block: 0; font-family: var(--heading-font); }

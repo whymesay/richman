@@ -206,6 +206,20 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 真实数据模式下，在「系统设置」或「数据源管理」中调整美股日线、标的新闻、加密货币 USD 和 USDT 日线、参考汇率、宏观指标、财报和预测市场的来源顺序，也可恢复默认值。预测市场顺序需重启后端，其他顺序对后续请求生效。服务逐个尝试适用于该标的且具备所需凭据的来源。上游全部失败时保留可用的部分数据，并标明缺失或过期状态。
 
+**AlphaPilot 数据查询** 使用[官方公开 Parquet 文件](https://www.alphapilot.tech/data)，无需账号、密钥或 MCP。已有环境先执行 `.venv/bin/python -m pip install -r backend/requirements-dev.txt` 并重启 Richman。真实模式下，在[数据源管理](http://127.0.0.1:5174/sources)顶部切换以下查询，支持 CSV 导出。独立查询不会更改公司披露来源或自选列表。将 AlphaPilot 加入美股日线来源后，新报告也会使用财报和指数成分。
+
+| 查询 | 数据口径 | 本机接口示例 |
+| --- | --- | --- |
+| 历史日线 | 美股从 2016 年起（`NVDA`、`BRK.B`），显示未复权原价。加密永续合约从 2020 年起（`BTC`、`ETH`），只读已完成的 UTC 日，不进入现货估值。 | `GET /api/v1/research/alphapilot/daily?market=us&symbol=NVDA&year=2026`，市场可选 `us`、`crypto` |
+| [美股财务报表](http://127.0.0.1:5174/sources?apView=financials) | 按 UTC 披露年份和截至日筛选 `financials/us`，只返回当时已披露的结构化科目。保留各次申报、修订、原币种、期间和时点。导出包含本次查询的所有申报。 | `GET /api/v1/research/alphapilot/financials?symbol=NVDA&year=2025&asOf=2025-06-03` |
+| [美股指数成分](http://127.0.0.1:5174/sources?apView=members) | 支持标普 500（`sp500`）、纳斯达克 100（`nasdaq100`）和道琼斯工业平均指数（`dowjones`）。按 `index_members/us` 的纳入日计入，移出日排除。按证券代码筛选后导出，点「查看财报」沿用成分日期及当年披露范围。 | `GET /api/v1/research/alphapilot/index-members?index=sp500&asOf=2025-06-03` |
+
+美股申报数据从 2009 年起提供。按股票代码查询时，用 `ciks/us` 的有效区间匹配每份申报的披露时间。早期映射缺失时可输入 10 位 CIK（如 `0001045810`）。截至日按 UTC 日末截取，今天只取当前时刻之前已公开的记录。三大指数在当前文件中的覆盖起点为 2016-01-04，首日已在列的证券可能更早就已纳入。
+
+- 在「美股日线」优先级里添加 AlphaPilot，或使用 `RICHMAN_EQUITY_VENDORS=alphapilot,yfinance` 启动。行情与研究使用 `kline/1d/us` 和 `splits/us`，按生效日向前调整价格和拆股成交量，子公司分拆只调价格，不计现金股息。拆股表不可用时按配置尝试下一来源。分时和新闻仍由其他来源提供。历史代码归属、分拆缺口和退市覆盖请查阅[供应商已知问题](https://github.com/AlphaPilotHQ/apilot/blob/main/DATA_KNOWN_ISSUES.zh-CN.md)。
+
+整年文件按市场共享，代码仅在本机筛选。首次加载 301 个美股交易日通常需要 2–3 个年度文件，近期每年约 80 MB。按需读取时每 30 分钟检查一次文件更新，使用服务器修改时间避免重复下载。缓存目录默认为 `~/.cache/richman/alphapilot`，Compose 使用 `/var/cache/richman/alphapilot`，可通过 `RICHMAN_ALPHAPILOT_CACHE` 指定。已加载的完整行情窗口沿用原有交易日缓存策略。
+
 正式版与 Compose 的默认顺序如下。
 
 | 数据 | 从左到右尝试 |
@@ -221,7 +235,7 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 
 | 配置变量 | 可选供应商 | 示例 |
 | --- | --- | --- |
-| `RICHMAN_EQUITY_VENDORS` | `yfinance`、`alpha_vantage`、`finnhub`、`alpaca`、`massive` | `yfinance,alpha_vantage` |
+| `RICHMAN_EQUITY_VENDORS` | `yfinance`、`alpha_vantage`、`finnhub`、`alpaca`、`massive`、`alphapilot` | `yfinance,alpha_vantage` |
 | `RICHMAN_CRYPTO_VENDORS` | `yfinance`、`alpha_vantage`、`massive`、`coinbase`、`okx`、`binance` | `yfinance,alpha_vantage,coinbase,okx,binance` |
 | `RICHMAN_NEWS_VENDORS` | `yfinance`、`alpha_vantage`、`finnhub`、`aihot`、`massive` | `yfinance,alpha_vantage` |
 | `RICHMAN_FX_VENDORS` | `frankfurter`、`alpha_vantage` | `frankfurter,alpha_vantage` |
@@ -230,7 +244,7 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 | `RICHMAN_PREDICTION_VENDORS` | `polymarket`、`skewtape` | `polymarket,skewtape` |
 
 - Yahoo Finance 通过 `yfinance` 读取日线和标的新闻，无需 API Key。Alpha Vantage 凭据在系统设置中填写，完整拆股调整美股日线需要有权访问 `TIME_SERIES_DAILY_ADJUSTED` 完整历史的套餐。两家都覆盖 USD 加密交易对。USDT 日线可选欧易或币安。
-- 本机可在启动命令前加 `RICHMAN_EQUITY_SESSION_CACHE="$HOME/.cache/richman/equity-session.sqlite3"`。请使用单独的私有文件，并确认所用数据源允许本地保存。Yahoo Finance、Alpha Vantage 和 Finnhub 按来源、凭据和标的分别保留最后一组完整美股日线，不保存明文密钥。重启时须匹配最新已完成交易日及连续 301 个交易日，校验行情与原采集时间后才复用。新闻和最新报价独立更新。日线如有盘后修订，缓存可能延后至下一交易日更新。禁用变量会停止使用本机文件，旧凭据对应的缓存不会自动删除。
+- 本机可在启动命令前加 `RICHMAN_EQUITY_SESSION_CACHE="$HOME/.cache/richman/equity-session.sqlite3"`。请使用单独的私有文件，并确认所用数据源允许本地保存。Yahoo Finance、Alpha Vantage、Finnhub 和 AlphaPilot 按来源、凭据和标的分别保留最后一组完整美股日线，不保存明文密钥。重启时须匹配最新已完成交易日及连续 301 个交易日，校验行情与原采集时间后才复用。新闻和最新报价独立更新。日线如有盘后修订，缓存可能延后至下一交易日更新。禁用变量会停止使用本机文件，旧凭据对应的缓存不会自动删除。
 - Finnhub 凭据在「系统设置 → API 凭据」填写。用 `RICHMAN_EQUITY_VENDORS=finnhub,yfinance` 和 `RICHMAN_NEWS_VENDORS=finnhub,yfinance` 可优先读取 Finnhub 美股日线和标的新闻。拆股调整日线需要 Premium 权限，北美公司新闻支持免费档。两条链按各自的配置回退。 [日线接口](https://finnhub.io/docs/api/stock-candles) · [公司新闻接口](https://finnhub.io/docs/api/company-news)
 - `RICHMAN_EQUITY_VENDORS` 包含 `finnhub` 且保存凭据后，美股详情会读取最新价、相对昨收的涨跌幅和报价时间。报价按标的缓存 30 秒，独立于历史日线取数。 [最新报价接口](https://finnhub.io/docs/api/quote)
 - 行情和新闻各自回退。日线优先使用覆盖最近已收盘日期的 301 根连续历史，指标按选中的整段日线计算。新闻优先使用含过去七天内有效文章的来源。配置的研究 RSS 和 SEC 公告继续独立进入研究事件。
@@ -312,6 +326,12 @@ Docker 默认通过圣路易斯联储的公开 ALFRED 数据读取 CPI、失业�
 未指定历史报告时，[标的筛选](http://127.0.0.1:5174/screener)可跟随最新报价更新价格、日涨跌和排序。切到收盘口径或打开指定报告可查看固定数据。筛选、对比选择在页面更新时保留。
 
 生成研究后，可在「标的筛选」按 1、5、20 期涨跌、20 期相对表现、量比或 RSI 比较关注标的和本轮采集标的。美股按完整交易日计期，对比 SPY；USD 加密交易对按完整 UTC 日线计期，对比 BTC/USD。相对表现要求两边窗口连续且起止日期一致，并区分实盘和样例。缺少可比基准或完整窗口时，相应数值留空。每行标明日线截止日、来源和时效，可从收盘证据回到当时的研究归档。
+
+**[AlphaPilot 美股选股分](http://127.0.0.1:5174/screener?asset=equity&sort=selection)** 在真实模式下将 AlphaPilot 加入「美股日线」来源，保留原有行情源的优先级也可以。下一次手动或自动市场研究会批量读取本轮美股对应的财报和指数成分。点击分数可查看当时的报告期、披露时间、申报编号、原币金额与分项。按指数筛选只显示本轮研究范围内的成员。刷新报价和重开报告都沿用原归档。
+
+- 只使用研究截止时已披露、报告期末距当时不超过 180 天的定期申报。按最新期末、最新披露、同一申报内最长期间的顺序选取。同一期间和币种下，净利润、经营现金流各自除以正营收。期末资产和负债只供模型核对。
+- 从 50 分起算，净利率权重 25，经营现金流占营收权重 20。每项贡献为 `权重 × 比率 / (0.25 + |比率|)`，取最近整数，负值扣分。缺项不加减，两项都无法计算时不评分。按 UTC 当日核对标普 500、纳斯达克 100 和道琼斯工业平均指数，属于任一指数加 5 分，重叠不累加。指数资料缺失时报告会列明。
+- 市场综述优先给配置的研究模型传入任务关注标的的证据，模型不可用时仍有规则摘要。公司自动研究复用最新市场报告中 7 天内的对应证据，不额外抓取。自动驾驶仅对行情有效的「加入观察」和「建仓观察」按 `(选股分 − 50) / 5` 调整评分，不改变触发条件或持仓风控。选股分用于研究排序，未经收益回测校准。
 
 可组合筛选资产类别、数据时效、收盘价与 SMA50 的位置和 20 期相对收益。跑赢、跑输分别指相对收益大于零、小于零，基准本身及无法计算的标的可在「无可比数据」中查看。筛选和排序保存在地址栏，清除筛选会保留排序。新生成的加密快照按连续 UTC 日线计算前 20 日均量、量比、RSI(14) 和 ATR(14)，缺日会重新开始计算，单日成交量缺失只影响成交量相关指标。历史归档保留原值。
 
@@ -840,7 +860,8 @@ SQLite 默认保存在 `~/.cache/richman/massive-stocks.sqlite3`，可用 `RICHM
 - 按去除追踪参数后的链接归并来源和标的，用正文哈希识别变更。每次修订保留独立版本。正文和索引永久保存在本机研究库，关闭开关不会删除记录。请为数据库预留磁盘空间，并连同研究报告一起备份。全文不会写入单独配置的雷达公开库。
 - 启用后，研究报告、工作台和公司研究可以在已配置的研究模型中使用正文摘录。研究报告与工作台引用可跳转到当时的版本。工作台按截止时间检索，仅使用当时已经采集的版本。没有正文或披露原始材料的新闻只作线索，待补采后用于后续分析。开启持续自主研究后，报告发布后新归档的相关公开正文可提前触发跟进。任务会列出行情和正文各自的截止时间。单标的 OpenAI 云解读仍仅使用符合条件的合成数据。
 
-- 当多家网站同时提示域名解析到非公网地址时，先检查本机 DNS 或网络代理。系统会拦截回环、内网和代理虚拟地址。在新闻档案中按标的、来源或日期筛选失败条目，选择「补采本页失败正文」。可以先点「复查本机解析」，通过系统 DNS 检查本页曾被拦截的源站域名，不访问文章或消耗正文请求额度。复查后会排除解析仍不正常、状态已变或无法核验的文章，其余失败原因的文章照常保留。确认后每次最多加入 20 篇，按本页顺序排队，仍受每日请求上限和来源开关限制。已更新、已排队和当前版本已有正文的文章会跳过。实际下载会再次核验源站及每次重定向的地址。
+- macOS 使用 Clash Verge TUN 时，如果系统 DNS 只返回 `198.18.0.0/15` 虚拟地址，正文采集和地址复查会通过当前用户的 Clash Verge 私有 Unix 套接字查询源站的 IPv4 地址。查询只传域名和记录类型。套接字不可用或解析结果未通过公网校验时，采集器仍会拦截请求。下载使用已核验的地址，并按原域名验证 HTTPS 证书。
+- 当多家网站同时提示域名解析到非公网地址时，先检查本机 DNS 或网络代理。系统会拦截回环、内网和代理虚拟地址。在新闻档案中按标的、来源或日期筛选失败条目，选择「补采本页失败正文」。可以先点「复查本机解析」，检查本页曾被拦截的源站域名，不访问文章或消耗正文请求额度。复查后会排除解析仍不正常、状态已变或无法核验的文章，其余失败原因的文章照常保留。确认后每次最多加入 20 篇，按本页顺序排队，仍受每日请求上限和来源开关限制。已更新、已排队和当前版本已有正文的文章会跳过。实际下载会再次核验源站及每次重定向的地址。
 
 ## AIHOT 新闻
 

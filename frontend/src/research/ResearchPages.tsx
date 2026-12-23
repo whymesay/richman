@@ -29,6 +29,7 @@ import { DeploymentReference, IntegrationEditor } from './IntegrationEditor';
 import './settings.css';
 import './workspace.css';
 import { FeedRoutes } from './FeedRoutes';
+import { AlphaPilotHistory } from './AlphaPilotHistory';
 import { EventFeed } from './EventFeed';
 import type {
   CalendarSubscription, CounterEvidenceDecision, CpiSync, Evidence, FinancialEvent, Hypothesis, MacroSeries,
@@ -830,6 +831,7 @@ export function SourcesPage() {
     <Link className="research-ghost-link" to="/quality">查看数据质量</Link>
     <Link className="research-ghost-link" to="/settings#api-credentials">管理 API 凭据</Link>
   </PageHeading>
+    {settings.dataMode === 'live' && <AlphaPilotHistory />}
     <FeedRoutes settings={settings} />
     <div className="research-grid research-grid-sidebar">
       <Panel title="当前数据源配置">

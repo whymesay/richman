@@ -3,14 +3,19 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
-from ipaddress import ip_address, ip_network
+from ipaddress import IPv4Address, ip_address, ip_network
 import json
+import os
+from pathlib import Path
 import re
 import socket
+import stat
+import sys
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree as ET
 
+import httpx
 import urllib3
 
 
@@ -151,10 +156,48 @@ def article_url(value: str) -> str:
 _VIRTUAL_DNS = ip_network("198.18.0.0/15")
 
 
+def _verge_socket() -> str | None:
+    """Use only the current macOS user's private Clash Verge service socket."""
+    if sys.platform != "darwin":
+        return None
+    uid = os.getuid()
+    path = Path(f"/var/run/clash-verge-service/users/{uid}/verge-mihomo.sock")
+    info = path.lstat()
+    if stat.S_ISSOCK(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o077:
+        return str(path)
+    return None
+
+
+def _verge_ipv4(host: str) -> list[IPv4Address]:
+    """Ask the local DNS resolver for A records, never proxy the article itself."""
+    try:
+        path = _verge_socket()
+        if not path:
+            return []
+        with httpx.Client(transport=httpx.HTTPTransport(uds=path), trust_env=False, timeout=2) as client:
+            reply = client.get("http://localhost/dns/query", params={"name": host, "type": "A"})
+            data = reply.raise_for_status().json()
+        if not isinstance(data, dict) or data.get("Status") != 0 or data.get("TC"):
+            return []
+        records = []
+        for answer in data["Answer"]:
+            if answer["type"] == 5:  # CNAME
+                continue
+            if answer["type"] != 1 or not isinstance(answer["data"], str):
+                return []
+            records.append(IPv4Address(answer["data"]))
+        return records
+    except (OSError, httpx.HTTPError, KeyError, TypeError, ValueError, RecursionError):
+        return []
+
+
 def _public_ip(host: str) -> str:
     addresses = [ip_address(result[4][0]) for result in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
     if addresses and all(ip in _VIRTUAL_DNS for ip in addresses):
-        raise ValueError("virtual_dns")
+        # Never dial a fake IP. Apply the same checks to every replacement address.
+        addresses = _verge_ipv4(host)
+        if not addresses or all(ip in _VIRTUAL_DNS for ip in addresses):
+            raise ValueError("virtual_dns")
     if not addresses or any(not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback
                             or ip.is_link_local or ip.is_unspecified for ip in addresses):
         raise ValueError("blocked_host")

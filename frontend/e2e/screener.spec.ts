@@ -265,3 +265,27 @@ test('筛选手动刷新、定时刷新均保留筛选和对比选择，忽略�
   await expect(row).not.toContainText('+9.16%');
   expect(reads).toBe(saved);
 });
+
+test('ranks archived AlphaPilot scores, filters overlapping indexes and links to the exact evidence', async ({ page }) => {
+  const data = await (await page.request.get('/api/v1/research/screener')).json();
+  const stocks = data.rows.filter((row: { assetClass: string }) => row.assetClass === 'equity');
+  for (const [i, row] of stocks.slice(0, 2).entries()) {
+    row.source = 'yfinance';
+    row.selection = { score: i ? 62 : 80, evidenceId: 'filing-' + i, asOf: '2026-12-01',
+      membersOf: i ? ['道指'] : ['标普500', '道指'], checkedIndexes: ['标普500', '道指'] };
+  }
+  await page.route('**/api/v1/research/screener*', route => route.fulfill({ json: data }));
+  await page.goto('/screener?asset=equity&sort=selection');
+  const table = page.getByRole('main').getByRole('table');
+  const rows = table.getByRole('rowheader');
+  await expect(rows.first()).toContainText(stocks[0].symbol);
+  await table.getByRole('button', { name: '按选股分排序' }).click();
+  await expect(rows.first()).toContainText(stocks[1].symbol);
+  await page.getByRole('combobox', { name: '指数成分' }).selectOption({ label: '标普500' });
+  await expect(rows).toHaveCount(1);
+  await expect(page).toHaveURL(url => url.searchParams.get('index') === '标普500');
+  await expect(table.getByRole('link', { name: /选股依据/ })).toHaveAttribute('href',
+    '/history/evidence/filing-0?reportId=' + data.reportId);
+  await page.reload();
+  await expect(rows).toHaveCount(1);
+});

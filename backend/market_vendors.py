@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from .aihot import AIHotNews
 from .alpaca_stocks import AlpacaUsEquityProvider, _coverage
+from .alphapilot import equity_prices as alphapilot_prices
 from .equity_session_cache import EquitySessionCache
 from .intraday import CLOCK_SKEW, SessionCache, SessionData, extended_quote, yahoo_session
 from .market import (
@@ -23,7 +24,7 @@ from .stock_cache import CachedFeed
 from .vendor_config import vendor_order
 
 
-EQUITY_VENDORS = ("yfinance", "alpha_vantage", "finnhub", "alpaca", "massive")
+EQUITY_VENDORS = ("yfinance", "alpha_vantage", "finnhub", "alpaca", "massive", "alphapilot")
 NEWS_VENDORS = ("yfinance", "alpha_vantage", "finnhub", "aihot", "massive")
 _UNAVAILABLE = SourceMeta(source="none", fetchedAt=None, through=None, status="unavailable")
 _RETRY = timedelta(minutes=1)
@@ -267,6 +268,8 @@ def equity_and_news_from_env(
             prices["massive"] = partial(massive.snapshot, include_news=False)
         if "yfinance" in equity_order:
             prices["yfinance"] = _RemoteEquity("yfinance", yahoo_prices, catalog).snapshot
+        if "alphapilot" in equity_order:
+            prices["alphapilot"] = _RemoteEquity("alphapilot", alphapilot_prices, catalog).snapshot
         if alpha is not None and "alpha_vantage" in equity_order:
             prices["alpha_vantage"] = _RemoteEquity("alpha_vantage", alpha.equity_prices, catalog, alpha_key).snapshot
         if finnhub is not None and "finnhub" in equity_order:

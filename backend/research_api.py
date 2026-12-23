@@ -20,6 +20,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from . import news_archive
+from .alphapilot import (
+    DailyHistory, FinancialHistory, IndexName, IndexSnapshot, Market, daily_history, financial_history, index_snapshot,
+)
 from .vendor_config import demo_data_enabled
 from .research_analysis import TOPICS
 from .research_agent_quality import reviewed_detail
@@ -600,6 +603,39 @@ def runs(engine: Engine) -> list[RunRecord]:
 @router.get("/settings")
 def settings(engine: Engine) -> SourceSettings:
     return engine.settings()
+
+
+_ALPHAPILOT_ERRORS = {
+    409: {"model": ApiError, "description": "Offline mode (alphapilot_offline)."},
+    502: {"model": ApiError, "description": "Partition unavailable (alphapilot_unavailable)."},
+}
+
+
+def _read_alphapilot[T](read: Callable[[], T]) -> T:
+    if demo_data_enabled():
+        raise HTTPException(409, "alphapilot_offline")
+    try:
+        return read()
+    except ValueError:
+        raise HTTPException(422, "invalid_alphapilot_query") from None
+    except OSError:
+        raise HTTPException(502, "alphapilot_unavailable") from None
+
+
+@router.get("/alphapilot/daily", responses=_ALPHAPILOT_ERRORS)
+def alphapilot_daily(market: Market, symbol: str, year: int, engine: Engine) -> DailyHistory:
+    return _read_alphapilot(lambda: daily_history(market, symbol, year, engine.now()))
+
+
+@router.get("/alphapilot/financials", responses=_ALPHAPILOT_ERRORS, summary="US financial facts by UTC filing year")
+def alphapilot_financials(symbol: str, year: int, engine: Engine,
+                          as_of: Annotated[date | None, Query(alias="asOf")] = None) -> FinancialHistory:
+    return _read_alphapilot(lambda: financial_history(symbol, year, as_of, engine.now()))
+
+
+@router.get("/alphapilot/index-members", responses=_ALPHAPILOT_ERRORS, summary="US index membership on a given date")
+def alphapilot_members(index: IndexName, as_of: Annotated[date, Query(alias="asOf")], engine: Engine) -> IndexSnapshot:
+    return _read_alphapilot(lambda: index_snapshot(index, as_of, engine.now()))
 
 
 class FeedOrderEdit(Input):

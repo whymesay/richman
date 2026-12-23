@@ -87,3 +87,90 @@ test('changes the source order, restores defaults, and sends only source identif
   await expect(dialog).toHaveCount(0);
   expect(changes).toEqual([{ vendors: ['yfinance'], previous: null }, { vendors: null, previous: ['yfinance'] }]);
 });
+
+test('queries AlphaPilot on demand and exports raw history without changing market feeds', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 750 });
+  const queries: string[] = [];
+  await page.route('**/api/v1/research/settings', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), dataMode: 'live' } });
+  });
+  await page.route('**/api/v1/research/alphapilot/daily?*', async route => {
+    const params = new URL(route.request().url()).searchParams;
+    queries.push(params.toString());
+    await route.fulfill({ json: {
+      market: 'crypto', symbol: 'BTC', source: 'alphapilot', basis: 'perpetual', year: 2025,
+      bars: [{ sessionDate: '2025-06-03', open: 11, high: 12, low: 10, close: 11.5, volume: null }],
+    } });
+  });
+  await page.goto('/sources');
+  await page.getByRole('combobox', { name: '市场', exact: true }).selectOption('crypto');
+  await page.getByRole('combobox', { name: '年份', exact: true }).selectOption('2025');
+  expect(queries).toEqual([]);
+  await page.getByRole('button', { name: '查询日线' }).click();
+  await expect(page.getByText('BTC · 美元永续合约 · UTC 日')).toBeVisible();
+  expect(queries).toEqual(['market=crypto&symbol=BTC&year=2025']);
+  await expect(page.getByRole('table', { name: 'BTC 历史日线' })).toContainText('11.5');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 CSV' }).click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toBe('richman-alphapilot-crypto-BTC-2025-perpetual.csv');
+  const stream = await download.createReadStream();
+  expect((await stream.toArray()).join('')).toContain('alphapilot,crypto,BTC,perpetual,2025-06-03,11,12,10,11.5,');
+});
+
+test('keeps the index date when opening a filing and exports all available facts', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const day = '2025-06-03';
+  await page.route('**/api/v1/research/settings', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), dataMode: 'live' } });
+  });
+  await page.route('**/api/v1/research/alphapilot/index-members?*', async route => {
+    expect(new URL(route.request().url()).searchParams.toString()).toBe('index=nasdaq100&asOf=' + day);
+    await route.fulfill({ json: {
+      source: 'alphapilot', index: 'nasdaq100', asOf: day, coverageStart: '2016-01-04',
+      members: [{ symbol: 'NVDA', since: '2016-01-04' }, { symbol: 'AMD', since: '2020-02-04' }],
+    } });
+  });
+  await page.route('**/api/v1/research/alphapilot/financials?*', async route => {
+    expect(new URL(route.request().url()).searchParams.toString()).toBe('symbol=NVDA&year=2025&asOf=' + day);
+    await route.fulfill({ json: {
+      source: 'alphapilot', symbol: 'NVDA', year: 2025, asOf: day + 'T23:59:59Z',
+      filings: [{ cik: '0001045810', form: '10-Q', accession: '0001045810-25-000001', availableAt: '2025-05-28T21:10:00Z',
+        facts: [
+          { item: 'revenue', start: '2025-01-27', end: '2025-04-27', value: 123, unit: 'USD', span: 'Q' },
+          { item: 'cash', start: null, end: '2025-04-27', value: 25, unit: 'USD', span: 'I' },
+          { item: 'operating_cash_flow', start: '2025-01-27', end: '2025-04-27', value: -12, unit: 'USD', span: 'Q' },
+        ] }],
+    } });
+  });
+  await page.goto('/sources');
+  await expect(page.getByRole('combobox', { name: '市场', exact: true }).locator('option')).toHaveCount(2);
+  await page.getByRole('button', { name: '指数成分' }).click();
+  await page.getByLabel('美股指数').selectOption('nasdaq100');
+  await page.getByLabel('成分日期').fill(day);
+  await page.getByRole('button', { name: '查询成分' }).click();
+  await page.getByRole('searchbox', { name: '筛选成分代码' }).pressSequentially('nvd');
+  await expect(page.getByRole('searchbox', { name: '筛选成分代码' })).toHaveValue('nvd');
+  await expect(page.getByRole('link', { name: '查看 AMD 财报' })).toHaveCount(0);
+  const indexDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 1 条 CSV' }).click();
+  const indexCsv = (await (await indexDownload).createReadStream().then(s => s.toArray())).join('');
+  expect(indexCsv).toContain('alphapilot,nasdaq100,2025-06-03,NVDA,2016-01-04');
+  expect(indexCsv).not.toContain('AMD');
+  await page.getByRole('link', { name: '查看 NVDA 财报' }).click();
+  const table = page.getByRole('table', { name: 'NVDA 财务报表' });
+  await expect(table).toContainText('营业收入');
+  await expect(table).toContainText('时点');
+  await page.getByRole('combobox', { name: '报表', exact: true }).selectOption('现金流量表');
+  await expect(table).toContainText('经营现金流');
+  await expect(table).not.toContainText('营业收入');
+  const factsDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: /导出 CSV（全部/ }).click();
+  const csv = (await (await factsDownload).createReadStream().then(s => s.toArray())).join('');
+  expect(csv).toContain('revenue,2025-01-27,2025-04-27,Q,123,USD');
+  expect(csv).toContain('cash,,2025-04-27,I,25,USD');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

@@ -551,6 +551,8 @@ function ReportContent({ report, marks = report.marks, archived = false, selecti
         <h2 id="research-lead-title">{report.reading.headline}</h2>
         {archived && report.reading.summary.length > 0 && <h3 className="report-basis">关键依据</h3>}
         <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} section="summary" />
+        {Object.keys(report.stockSelections ?? {}).length > 0 && <Link className="text-link"
+          to={`/screener?reportId=${encodeURIComponent(report.id)}&asset=equity&sort=selection`}>查看本期美股选股分与指数成分 →</Link>}
         {report.method === 'rules' && report.modelDiagnostic && <p className="research-note">
           {report.modelDiagnostic.model && <>{report.modelDiagnostic.model} · </>}{modelDiagnosticLabel(report.modelDiagnostic)}
           {!archived && report.modelDiagnostic.status !== 'no_evidence' && <>

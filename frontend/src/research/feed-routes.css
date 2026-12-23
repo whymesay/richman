@@ -112,3 +112,32 @@
   .optional-feeds li > a { gap: 7px; }
   .optional-feeds li > a > svg:first-child { display: none; }
 }
+
+.alphapilot-history { margin-bottom: clamp(12px, 1.25vw, 20px); }
+.alphapilot-history form {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) minmax(9rem, 1.6fr) minmax(6rem, .7fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.alphapilot-history .research-muted { margin: 10px 0 0; line-height: 1.6; }
+.alphapilot-history .research-actions { margin-block: 14px 8px; font-size: .86rem; }
+.alphapilot-history .research-actions .research-muted { margin: 0; }
+.alphapilot-history .ui-table-viewport { max-height: 22rem; }
+.alphapilot-history .ui-table { min-width: max-content; }
+.alphapilot-history .segmented-control { margin: 0 0 14px; }
+.alphapilot-history form[data-view="financials"] { grid-template-columns: 1.3fr .7fr 1fr auto; }
+.alphapilot-history form[data-view="members"] { grid-template-columns: 1fr 1fr auto; }
+.alphapilot-history .research-meta { margin-bottom: 10px; }
+.ap-filing label { display: flex; gap: 8px; align-items: center; min-width: 0; color: var(--secondary); }
+.ap-filing select { min-width: 0; flex: 1; }
+.alphapilot-history .research-actions input { max-width: 14rem; }
+@container (width < 43rem) {
+  .alphapilot-history form[data-view] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .alphapilot-history form[data-view="members"] label:first-child { grid-column: 1 / -1; }
+  .ap-filing label { width: 100%; }
+}
+@container (width < 21rem) {
+  .alphapilot-history form[data-view] { grid-template-columns: minmax(0, 1fr); }
+  .alphapilot-history .segmented-option { padding-inline: 7px; }
+}

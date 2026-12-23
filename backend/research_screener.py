@@ -9,7 +9,8 @@ from .market import NEW_YORK, current_price_session, equity_calendar, last_compl
 from .models import DailyBar, Instrument, Overview, UtcDatetime
 from .research_analysis import BENCHMARK_ID, BTC_ID
 from .research_metrics import trailing_completed_closes
-from .research_models import ResearchReport
+from .research_models import ResearchReport, StockSelection
+from .research_selection import archived_selections
 from .research_risk import chaikin_flow
 
 
@@ -44,6 +45,7 @@ class ScreenerRow(BaseModel):
     rsi14: FiniteFloat | None = None
     aboveSma50: bool | None = None
     evidenceId: str | None = None
+    selection: StockSelection | None = None
 
 
 class ResearchScreener(BaseModel):
@@ -75,6 +77,7 @@ def build_screener(
     report_id = report.id if report else None
     created_at = report.createdAt if report else None
     cutoff = min(now, created_at) if created_at else now
+    selections = archived_selections(report, now)
     evidence_ids = {item.id for item in report.evidence} if report else set()
     marks = {mark.id: mark for mark in report.marks if mark.category in ("equity", "crypto") and mark.quality != "delayed"} if report else {}
     instruments = {**catalog, **{key: snapshot.instrument for key, snapshot in snapshots.items()}}
@@ -94,6 +97,8 @@ def build_screener(
                           currency=instrument.quote or instrument.currency,
                           closeHistory=[ScreenerClose(sessionDate=item.sessionDate, close=item.close) for item in bars],
                           source=snapshot.marketMeta.source if snapshot else None)
+        if row.assetClass == "equity" and row.source != DEMO_SOURCE:
+            row.selection = selections.get(asset)
         rows.append(row)
         if snapshot is None or not bars:
             continue

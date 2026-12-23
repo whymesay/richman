@@ -20,6 +20,7 @@ from .research_metrics import PositionAnalysis, analyze_portfolio
 from .research_autonomy import topic_page
 from .research_models import AgentTopicPage, MarketMark, ResearchReport
 from .research_positions import PositionLedger
+from .research_selection import archived_selections
 from .research_push import WebPushService
 from .research_store import ResearchConflict
 from .vendor_config import demo_data_enabled
@@ -429,6 +430,7 @@ def _actions(
         snapshot_cache = {}
     if held is None:
         held = {position.instrumentId for position in engine.store.position_ledger().positions}
+    selections = archived_selections(report, now, current=True)
     signals = report.signals if report else []
     report_evidence = {item.id for item in report.evidence} if report else set()
     saved_theses = {thesis.id: thesis for thesis in engine.store.theses()}
@@ -546,6 +548,18 @@ def _actions(
             headline = "加入观察清单"
             rationale = "已有可用行情，但尚未达到分批建仓所需的价格、主题和证据组合。"
             invalidation = "数据变旧或关联主题被反证时移出观察清单。"
+        # Adjust only ranking within eligible research candidates. Keep risk decisions independent.
+        selection = selections.get(instrument_id)
+        selection_refs = []
+        if (selection and selection.score is not None and selection.periodEnd and mark.category == "equity"
+                and mark.source != "demo" and mark.evidenceId in report_evidence and mark.status == "fresh"
+                and action in ("watch", "consider_buy")):
+            adjustment = (selection.score - 50) / 5
+            score = round(score + adjustment, 2)
+            membership = "、".join(selection.membersOf) or "无已确认成分"
+            rationale += (f" AlphaPilot 选股 {selection.score} 分（{selection.periodEnd} 财报，{membership}），"
+                          f"观察评分 {adjustment:+.1f} 分。")
+            selection_refs.append(selection.evidenceId)
         if related:
             rationale += f" 研究层已有 {len(related)} 条相关信号。"
         if thesis_reviews:
@@ -567,7 +581,7 @@ def _actions(
         if mark.source == "demo":
             rationale += " 当前为本地样例数据。"
         references = list(dict.fromkeys([
-            mark.evidenceId, *trend_evidence,
+            mark.evidenceId, *selection_refs, *trend_evidence,
             *(evidence for signal in related[:3] for evidence in signal.evidenceIds),
             *(evidence for review in thesis_reviews[:2] for evidence in review.evidenceIds),
             *(item.evidenceId for thesis in saved_related[:2] for item in thesis.evidence),

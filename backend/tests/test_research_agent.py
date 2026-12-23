@@ -77,6 +77,15 @@ class RegistryAndExecutorTest(TestCase):
         self.assertEqual(result.reading.summary[0].evidenceIds, ["evidence-1"])
         self.assertEqual(result.steps[0].tool, "public_probe")
 
+    def test_headline_without_cited_support_needs_review(self):
+        model = _AgentExecutorModel(json.dumps({
+            "action": "final", "reading": {"headline": "趋势已确认", "summary": [], "risks": [], "nextChecks": []},
+        }))
+        result = asyncio.run(ResearchTaskExecutor(model, ResearchToolRegistry(), object()).run("趋势是否已确认？"))
+        self.assertEqual(result.status, "needs_review")
+        self.assertIsNone(result.reading)
+        self.assertIn("缺少有证据支持的研究结论，需人工复核。", result.limitations)
+
     def test_executor_applies_one_timeout_budget_to_the_whole_task(self):
         class SlowModel:
             name = "slow-fixture"

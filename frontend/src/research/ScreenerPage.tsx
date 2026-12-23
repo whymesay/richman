@@ -28,6 +28,7 @@ import { CloseTrend, Movement } from './PriceTrend';
 import './screener.css';
 
 const columns = [
+  { key: 'selection', label: '选股分' },
   { key: 'return1Pct', label: '1 期涨跌' },
   { key: 'return5Pct', label: '5 期涨跌' },
   { key: 'return20Pct', label: '20 期涨跌' },
@@ -52,8 +53,8 @@ const filters = [
 ] as const;
 
 function compareRows(left: ScreenerRow, right: ScreenerRow, metric: SortMetric, ascending: boolean) {
-  const a = left[metric];
-  const b = right[metric];
+  const a = metric === 'selection' ? left.selection?.score ?? null : left[metric];
+  const b = metric === 'selection' ? right.selection?.score ?? null : right[metric];
   if (a === null && b !== null) return 1;
   if (a !== null && b === null) return -1;
   if (a !== null && b !== null && a !== b) return ascending ? a - b : b - a;
@@ -95,10 +96,15 @@ function Screener({ canStream, data, refresh }: {
     const value = query.get(filter.key) ?? '';
     return { ...filter, value: Object.hasOwn(filter.options, value) ? value : '' };
   });
-  const metric = columns.find(({ key }) => key === query.get('sort'))?.key ?? defaultSort;
+  const hasSelections = rows.some(row => row.selection);
+  const activeColumns = hasSelections ? columns : columns.slice(1);
+  const indexOptions = [...new Set(rows.flatMap(row => row.selection?.checkedIndexes ?? []))];
+  const index = indexOptions.find(name => name === query.get('index')) ?? '';
+  const metric = activeColumns.find(({ key }) => key === query.get('sort'))?.key ?? defaultSort;
   const ascending = query.get('direction') === 'asc';
   const SortArrow = ascending ? ArrowUp : ArrowDown;
-  const visible = rows.filter(row => fields.every(({ value, read }) => !value || read(row) === value) && instrumentMatch(row, text));
+  const visible = rows.filter(row => (!index || row.selection?.membersOf.includes(index))
+    && fields.every(({ value, read }) => !value || read(row) === value) && instrumentMatch(row, text));
   const book = useInstrumentPrices(visible.filter(row => row.source !== 'demo').map(row => row.instrumentId));
   const { enabled } = book;
   const liveSelection = enabled && chosen.every(row => row.source !== 'demo');
@@ -106,7 +112,7 @@ function Screener({ canStream, data, refresh }: {
   const filtered = visible.map(row => withPrice(row, book))
     .sort((left, right) => compareRows(left, right, metric, ascending));
   const tableTitle = enabled ? '最新行情与日线指标' : '归档日线指标';
-  const hasFilters = Boolean(text || fields.some(({ value }) => value));
+  const hasFilters = Boolean(text || index || fields.some(({ value }) => value));
   const demoOnly = filtered.length > 0 && filtered.every((row) => row.source === 'demo');
 
   function changeQuery(updates: Record<string, string>, replace = false) {
@@ -158,8 +164,14 @@ function Screener({ canStream, data, refresh }: {
         </div>
         <div className="screener-readout">
           <Breadth rows={filtered} total={rows.length} />
+          {indexOptions.length > 0 && <label className="screener-index">指数成分
+            <select value={index} onChange={event => changeQuery({ index: event.currentTarget.value })}>
+              <option value="">全部标的</option>
+              {indexOptions.map(name => <option key={name}>{name}</option>)}
+            </select>
+          </label>}
           <button className="button-quiet" type="button" disabled={!hasFilters}
-            onClick={() => changeQuery({ q: '', ...Object.fromEntries(filters.map(({ key }) => [key, ''])) })}>清除筛选</button>
+            onClick={() => changeQuery({ q: '', index: '', ...Object.fromEntries(filters.map(({ key }) => [key, ''])) })}>清除筛选</button>
         </div>
         {!reportId && rows.length > 0 && <p className="research-muted">关注标的已列出，生成第一份市场研究后会显示归档日线指标。</p>}
         {filtered.length > 0 ? <TableFrame label={tableTitle}>
@@ -168,7 +180,7 @@ function Screener({ canStream, data, refresh }: {
             <thead><tr>
               <th scope="col">对比 · 标的</th>
               <th scope="col" className="table-number">{enabled ? '报价 / 收盘价' : '收盘价'}</th>
-              {columns.map(({ key, label }) => <th key={key} scope="col" className="table-number"
+              {activeColumns.map(({ key, label }) => <th key={key} scope="col" className="table-number"
                 aria-sort={key === metric ? (ascending ? 'ascending' : 'descending') : undefined}>
                 <button type="button" className="screener-sort" aria-label={`按${enabled && key === 'return1Pct' ? '日涨跌' : label}排序`}
                   onClick={() => changeQuery({ sort: key === defaultSort ? '' : key,
@@ -205,6 +217,17 @@ function Screener({ canStream, data, refresh }: {
                   {row.quote ? <WatchStamp quote={row.quote} afterHours={row.afterHours} /> : enabled && row.sessionDate &&
                     <small className="research-muted screener-cell-note">{row.sessionDate} 收盘</small>}
                 </td>
+                {hasSelections && <td className="table-number screener-score">
+                  {row.selection && reportId ? <>
+                    <Link className="text-link" aria-label={`查看 ${row.symbol} 选股依据`}
+                      to={`/history/evidence/${encodeURIComponent(row.selection.evidenceId)}?reportId=${encodeURIComponent(reportId)}`}>
+                      {row.selection.score === null ? '暂不评分' : `${row.selection.score} 分`} ↗
+                    </Link>
+                    <small className="research-muted screener-cell-note">
+                      {row.selection.membersOf.join(' · ') || (row.selection.checkedIndexes.length ? '已查指数未入选' : '成分暂缺')}
+                    </small>
+                  </> : '—'}
+                </td>}
                 <td className="table-number"><Movement value={row.return1Pct} /></td>
                 <td className="table-number"><Movement value={row.return5Pct} /></td>
                 <td className="table-number"><Movement value={row.return20Pct} /><CloseTrend row={row} /></td>
@@ -237,6 +260,7 @@ function Screener({ canStream, data, refresh }: {
           description={rows.length > 0 ? '请调整筛选条件，或清除筛选查看全部标的。' : '生成一份市场研究后，这里会读取归档的日线数据。'} />}
         <div className="screener-foot">
           <details className="research-details"><summary>指标口径</summary>
+            <p className="research-muted">选股分使用报告生成时已披露的 AlphaPilot 美股财报。50 分起算，净利率权重 25 分，经营现金流占营收的权重 20 分，各项按「权重 × 比率 ÷（0.25 + 比率绝对值）」取最近整数，负值扣分。属于标普500、纳指100、道指中任一指数加 5 分。缺项不加减，两项均缺或报告期末超过 180 天时不评分。点击分数查看披露和分项。分数仅供研究排序。</p>
             <p className="research-muted">美股按完整交易日计期，对比 SPY。加密货币按完整 UTC 日线计期，USD 交易对对比 BTC/USD。相对收益是同一窗口两者的 20 期收益率之差，正值表示跑赢基准，负值表示跑输基准。样例与实际行情分别计算。</p>
             <p className="research-muted">资金流向指标 CMF 用成交量加权计算近 5 或 20 期收盘价在日内区间的位置，范围为 −1 至 1。正值偏向高点，负值偏向低点。平价日按中性处理，缺量或总量为零时留空。指标无法确认真实资金净流入。</p>
             <p className="research-muted">量比以此前 20 期的平均成交量为基准。缺少连续日线、可比基准或指标时显示「—」，缺失值排在最后，不计入涨跌和趋势判断。样例时效按固定样例截点核对。</p>

@@ -23,7 +23,8 @@ from .provider_permissions import (
 
 
 type PriceRow = tuple[date, float, float, float, float, float | None]
-VENUES = {"yfinance": "Yahoo Finance", "alpha_vantage": "Alpha Vantage", "finnhub": "Finnhub"}
+VENUES = {"yfinance": "Yahoo Finance", "alpha_vantage": "Alpha Vantage", "finnhub": "Finnhub",
+          "alphapilot": "AlphaPilot"}
 FEED_ERRORS = (YFException, httpx.HTTPError, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError)
 TIMEOUT = 5.0
 _QUOTE_TTL = 30

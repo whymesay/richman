@@ -181,6 +181,8 @@ def materials(rows: list[Filing], news: list[Citation], guides: list[Citation], 
         if current.operating is not None:
             points.append(Finding(topic="next", text=f"下次核对{label}收入与营业利润率是否同步改善。", refs=[ref]))
     for c in news:
+        if c.id == "alphapilot":
+            points.append(Finding(topic="review", text=f"{c.title}。{c.detail}"[:350], refs=[add(c)]))
         if c.id.startswith("peer-"):
             add(c)
     for c in guides:

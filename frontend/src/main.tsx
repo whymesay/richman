@@ -783,7 +783,8 @@ const router = createBrowserRouter([
         errorElement: <ResearchRouteError />, lazy: page(async () => (await reportPages()).EvidencePage) },
       { path: '/quality', loader: loadQuality, shouldRevalidate: revalidateFor('days'), errorElement: <ResearchRouteError />,
         lazy: page(async () => (await import('./research/QualityPage')).QualityPage) },
-      { path: '/sources', loader: loadSettings, errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).SourcesPage) },
+      { path: '/sources', loader: loadSettings, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
+        lazy: page(async () => (await researchPages()).SourcesPage) },
       { path: '/settings', loader: loadInstrumentSettings, errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).SettingsPage) },
       ...[stocksPath, cryptoPath].map((path) => ({
         path,

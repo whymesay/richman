@@ -10,7 +10,7 @@ import { Feedback, sourceLabel, useResearchAction } from './ui';
 import './feed-routes.css';
 
 const optional = providerIds.filter(key => key !== 'openai' && key !== 'local_model');
-const publicVendors = new Set(['coinbase', 'yfinance', 'okx', 'binance', 'frankfurter', 'polymarket']);
+const publicVendors = new Set(['coinbase', 'yfinance', 'okx', 'binance', 'frankfurter', 'polymarket', 'alphapilot']);
 
 function access(vendor: string, settings: Settings) {
   if (vendor === 'demo') return { label: '样例', state: 'sample' };
@@ -77,6 +77,9 @@ function FeedEditor({ feed, title, settings }: { feed: string; title: string; se
       </header>
       <div className="ui-dialog-body">
         <p className="research-note">从上到下依次尝试。缺少凭据的来源会被跳过，已配置的服务可能计入套餐用量。</p>
+        {options.includes('alphapilot') && <p className="research-muted">
+          添加 AlphaPilot 后，研究会读取美股财报和指数成分并计算选股分。首次使用会下载全市场文件，日线每年约 80 MB。保留 Yahoo Finance 可继续查看分时。
+        </p>}
         <div className="feed-editor-line">
           <h3>调用顺序</h3>
           {publicOnly.length > 0 && <button type="button" className="text-link" onClick={() => setDraft(publicOnly)}

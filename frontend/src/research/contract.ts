@@ -2,6 +2,25 @@ import type { DailyBar, ExtendedSession, SourceMeta } from '../stocks/contract';
 import type { ArticleReference } from '../shared/newsArchive';
 
 export type Period = 'premarket' | 'intraday' | 'close' | 'weekly';
+export interface DailyHistory {
+  source: 'alphapilot';
+  market: 'us' | 'crypto';
+  symbol: string;
+  year: number;
+  basis: 'unadjusted' | 'perpetual';
+  bars: DailyBar[];
+}
+export interface FilingFact {
+  item: string; start: string | null; end: string; span: string; value: number; unit: string;
+}
+export interface FinancialHistory {
+  source: 'alphapilot'; symbol: string; year: number; asOf: string;
+  filings: { cik: string; accession: string; form: string; availableAt: string; facts: FilingFact[] }[];
+}
+export interface IndexSnapshot {
+  source: 'alphapilot'; index: 'sp500' | 'nasdaq100' | 'dowjones'; asOf: string; coverageStart: string;
+  members: { symbol: string; since: string }[];
+}
 export type Trigger = 'interval' | 'premarket' | 'intraday' | 'close' | 'weekly' | 'probability' | 'signal';
 export type Nature = 'official' | 'report' | 'rumor';
 export type ThesisStatus = 'watch' | 'supported' | 'challenged' | 'invalidated';
@@ -109,6 +128,7 @@ interface ReportStamp {
   id: string; period: Period; createdAt: string; createdPhase: MarketSession['phase'];
 }
 export interface Report extends ReportStamp {
+  stockSelections: Record<string, StockSelection>;
   previousId: string | null; taskId: string | null; method: Method; model: string | null;
   modelDiagnostic: ModelDiagnostic | null;
   statusLabel: string; focus: string[]; marks: Mark[]; changes: Change[]; evidence: Evidence[]; sources: SourceMeta[];
@@ -745,7 +765,21 @@ export interface RiskReview {
   flows: TradeFlow[];
 }
 
+export interface StockSelection {
+  evidenceId: string;
+  asOf: string;
+  membersOf: string[];
+  checkedIndexes: string[];
+  periodEnd: string | null;
+  availableAt: string | null;
+  profitPoints: number | null;
+  cashFlowPoints: number | null;
+  indexPoints: number;
+  score: number | null;
+}
+
 export interface ScreenerRow {
+  selection: StockSelection | null;
   cmf5: number | null;
   cmf20: number | null;
   instrumentId: string;

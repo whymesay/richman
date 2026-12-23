@@ -324,7 +324,21 @@ class ReportStamp(BaseModel):
         return equity_window(self.createdAt).phase
 
 
+class StockSelection(BaseModel):
+    evidenceId: str
+    asOf: Date
+    membersOf: list[str]
+    checkedIndexes: list[str]
+    periodEnd: Date | None
+    availableAt: UtcDatetime | None
+    profitPoints: int | None
+    cashFlowPoints: int | None
+    indexPoints: int
+    score: int | None = Field(ge=0, le=100)
+
+
 class ResearchReport(ReportStamp):
+    stockSelections: dict[str, StockSelection] = Field(default_factory=dict)
     previousId: str | None
     taskId: str | None
     method: Literal["rules", "local_model"]

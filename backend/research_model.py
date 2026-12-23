@@ -431,6 +431,8 @@ class LocalResearchModel:
             if item.polymarket and item.polymarket.association:
                 # The local asset mapping embeds a user-authored note in detail.
                 row["detail"] = (item.polymarket.rulesText or "")[:270]
+            if item.kind == "fundamental" and item.source == "alphapilot":
+                row["detail"] = (item.detail or "")[:450]
             if item.filing is not None:
                 row.update(filing=item.filing.model_dump(mode="json"), url=item.url)
             if item.calculation is not None:

@@ -10,6 +10,7 @@ icalendar==7.3.3
 massive==2.15.0
 mcp==2.4.0
 openai==3.74.1
+polars==2.2.0
 polymarket-client==0.24.0
 protobuf==7.37.1
 py-vapid==1.9.6

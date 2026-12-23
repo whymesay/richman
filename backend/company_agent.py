@@ -20,6 +20,7 @@ from .market import US_EQUITY_INSTRUMENTS
 from .research_model import ModelReadError
 from .research_models import Input
 from .research_radar_store import count, policy
+from .research_selection import archived_selections
 from .research_store import ArchiveFilters
 from .vendor_config import demo_data_enabled
 
@@ -179,6 +180,14 @@ def _prepare(engine, instrument, now):
     item = engine.instruments[instrument]
     errors = feeds.refresh(engine, item, now)
     news = [c for c in feeds.cached(engine.store, instrument) if feeds.relevant(c)]
+    # Reuse public facts already archived by market research, without additional feed requests.
+    if engine.alphapilot_enabled():
+        report = engine.store.latest()
+        selection = archived_selections(report, now, current=True).get(instrument)
+        if selection:
+            evidence = next(e for e in report.evidence if e.id == selection.evidenceId)
+            news.append(Citation(id="alphapilot", source="AlphaPilot", date=selection.asOf,
+                                 title=evidence.title, detail=evidence.detail, url=evidence.url))
     if engine.news_archive.enabled:
         with engine.store.connect() as db:
             enriched = []

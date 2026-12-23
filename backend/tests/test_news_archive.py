@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 from urllib3 import HTTPResponse
 
@@ -17,7 +18,7 @@ from backend.demo import DemoUsEquityProvider
 from backend.market_vendors import NewsVendors
 from backend.models import News
 from backend.news_archive import NewsArchive, Paused, detail, identity, search
-from backend.news_content import ArticleHTML, Content, Story, download
+from backend.news_content import ArticleHTML, Content, Story, check_news_host, download
 from backend.research_model import LocalResearchModel
 from backend.research_models import EvidenceItem
 from backend.research_sources import _Feed, _feed_documents, _sec_documents
@@ -357,7 +358,8 @@ class ArchiveTest(TestCase):
 
 
 class DownloadTest(TestCase):
-    def test_reserved_proxy_answers_are_diagnosed_without_opening_a_connection(self):
+    @patch("backend.news_content._verge_socket", return_value=None)
+    def test_reserved_proxy_answers_are_diagnosed_without_opening_a_connection(self, resolver):
         for addresses, reason in ((["198.18.0.15"], "virtual_dns"), (["198.19.255.2"], "virtual_dns"),
                                   (["198.18.0.15", "10.1.2.3"], "blocked_host"),
                                   (["93.184.216.34", "::1"], "blocked_host")):
@@ -369,6 +371,50 @@ class DownloadTest(TestCase):
                     download(URL, reserve)
                 reserve.assert_not_called()
                 pool.assert_not_called()
+        self.assertEqual(resolver.call_count, 2)  # No fallback on mixed/private answers.
+
+    @patch("backend.news_content.socket.getaddrinfo", return_value=[(0, 0, 0, "", ("198.18.0.7", 443))])
+    @patch("backend.news_content._verge_socket", return_value="/test/verge.sock")
+    def test_verge_dns_revalidates_and_pins_each_redirect(self, _socket, _lookup):
+        def query(request):
+            self.assertEqual(str(request.url), "http://localhost/dns/query?name=news.example&type=A")
+            return httpx.Response(200, json={"Status": 0, "Answer": [
+                {"type": 5, "data": "cdn.example."}, {"type": 1, "data": next(answers)}]})
+
+        answers = iter(["93.184.216.34", "93.184.216.35", "127.0.0.1"])
+        reserve = Mock()
+        with patch("backend.news_content.httpx.HTTPTransport", side_effect=lambda **kw: httpx.MockTransport(query)) as transport, \
+                patch("backend.news_content.urllib3.HTTPSConnectionPool") as factory:
+            self.assertEqual(check_news_host("news.example"), "public")
+            factory.assert_not_called()
+            transport.assert_called_once_with(uds="/test/verge.sock")
+            get = factory.return_value.__enter__.return_value.urlopen
+            get.return_value = HTTPResponse(body=BytesIO(), preload_content=False, status=302,
+                                            headers={"Location": "/next"})
+            with self.assertRaisesRegex(ValueError, "blocked_host"):
+                download(URL, reserve)
+            self.assertEqual(factory.call_args.args, ("93.184.216.35",))
+            self.assertEqual(factory.call_args.kwargs["server_hostname"], "news.example")
+            self.assertEqual(get.call_args.kwargs["headers"]["Host"], "news.example")
+            reserve.assert_called_once_with()
+
+    @patch("backend.news_content.socket.getaddrinfo", return_value=[(0, 0, 0, "", ("198.18.0.7", 443))])
+    @patch("backend.news_content._verge_socket", return_value="/test/verge.sock")
+    def test_verge_unavailable_malformed_and_nonpublic_answers_fail_closed(self, _socket, _lookup):
+        public = {"type": 1, "data": "93.184.216.34"}
+        for answer, issue in [
+            ([], "virtual_dns"), ([{"type": 1, "data": "198.18.1.1"}], "virtual_dns"),
+            ([public, {"type": 1, "data": "invalid"}], "virtual_dns"),
+            ([public, {"type": 1, "data": "10.0.0.1"}], "blocked_host"),
+        ]:
+            with self.subTest(answer=answer), patch("backend.news_content.httpx.Client") as client:
+                reply = client.return_value.__enter__.return_value.get.return_value
+                reply.raise_for_status.return_value.json.return_value = {"Status": 0, "Answer": answer}
+                self.assertEqual(check_news_host("news.example"), issue)
+        with patch("backend.news_content.httpx.Client", side_effect=httpx.ReadTimeout("timeout")):
+            self.assertEqual(check_news_host("news.example"), "virtual_dns")
+        _socket.side_effect = FileNotFoundError()
+        self.assertEqual(check_news_host("news.example"), "virtual_dns")
 
     def test_pin_redirect_revalidation_and_extraction(self):
         def response(status, html="", **headers):
@@ -449,7 +495,8 @@ class NewsApiTest(TestCase):
             items = [{"id": article, "version": versions[article]} for article in ids]
             items[5]["version"] = "999"
             batch = {"items": items}
-            with patch("backend.news_content.socket.getaddrinfo", side_effect=lookup) as resolve:
+            with patch("backend.news_content.socket.getaddrinfo", side_effect=lookup) as resolve, \
+                    patch("backend.news_content._verge_socket", return_value=None):
                 for invalid in ([], items * 3, [{**items[0], "url": URL}], [{"id": URL, "version": "1"}]):
                     self.assertEqual(client.post(endpoint, json={"items": invalid}).status_code, 422)
                 with archive._checking:

@@ -8,6 +8,7 @@ import type {
   Evidence, FeedOrderEdit, FinancialEvent, FxCurrency, FxReference, Lab, MacroData, MarketSession, Monitor, Period, Portfolio, Position, PositionImportPreview, PredictionRecord, Report, ReportClaimRef, ReportSummary,
   AgentTaskMonitor, AgentTaskResult, IntegrationEdit, Integrations, MonitorSchedule, ResearchStatus, RetrySummary, RiskReview, Run, Screener, Settings, Thesis, Trigger, WorkspaceResult,
   AutopilotDashboard, AutopilotPreferences, AutopilotPushCleanupResult, AutopilotPushConfig, AutopilotPushRegistration, AutopilotPushSendResult,
+  DailyHistory, FinancialHistory, IndexSnapshot,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
@@ -41,6 +42,19 @@ export async function writeResearch<T>(path: string, body?: unknown, method = 'P
 
 export const readSettings = (signal: AbortSignal) => readResearch<Settings>('/settings', { signal, cache: 'no-store' });
 export const loadSettings = ({ request }: LoaderFunctionArgs) => readSettings(request.signal);
+export function readAlphaPilot(market: DailyHistory['market'], symbol: string, year: string, signal: AbortSignal) {
+  return readResearch<DailyHistory>('/alphapilot/daily?' + new URLSearchParams({ market, symbol, year }),
+    { signal, cache: 'no-store' });
+}
+export function readAlphaPilotFinancials(symbol: string, year: string, asOf: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ symbol, year });
+  if (asOf) query.set('asOf', asOf);
+  return readResearch<FinancialHistory>('/alphapilot/financials?' + query, { signal, cache: 'no-store' });
+}
+export function readAlphaPilotMembers(index: IndexSnapshot['index'], asOf: string, signal: AbortSignal) {
+  return readResearch<IndexSnapshot>('/alphapilot/index-members?' + new URLSearchParams({ index, asOf }),
+    { signal, cache: 'no-store' });
+}
 export async function readQuoteMode(signal: AbortSignal) {
   const { dataMode } = await readSettings(signal);
   if (dataMode !== 'live' && dataMode !== 'demo') throw new Response(null, { status: 502 });

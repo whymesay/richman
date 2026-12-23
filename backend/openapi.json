@@ -2657,6 +2657,255 @@
         }
       }
     },
+    "/api/v1/research/alphapilot/daily": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Alphapilot Daily",
+        "operationId": "alphapilot_daily_api_v1_research_alphapilot_daily_get",
+        "parameters": [
+          {
+            "name": "market",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "us",
+                "crypto"
+              ],
+              "type": "string",
+              "title": "Market"
+            }
+          },
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Symbol"
+            }
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Year"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DailyHistory"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Offline mode (alphapilot_offline).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Partition unavailable (alphapilot_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/alphapilot/financials": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "US financial facts by UTC filing year",
+        "operationId": "alphapilot_financials_api_v1_research_alphapilot_financials_get",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Symbol"
+            }
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Year"
+            }
+          },
+          {
+            "name": "asOf",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Asof"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinancialHistory"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Offline mode (alphapilot_offline).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Partition unavailable (alphapilot_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/alphapilot/index-members": {
+      "get": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "US index membership on a given date",
+        "operationId": "alphapilot_members_api_v1_research_alphapilot_index_members_get",
+        "parameters": [
+          {
+            "name": "index",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "sp500",
+                "nasdaq100",
+                "dowjones"
+              ],
+              "type": "string",
+              "title": "Index"
+            }
+          },
+          {
+            "name": "asOf",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "title": "Asof"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexSnapshot"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Offline mode (alphapilot_offline).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Partition unavailable (alphapilot_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/settings/feeds/{feed}": {
       "put": {
         "tags": [
@@ -11729,6 +11978,43 @@
         ],
         "title": "AlertSwitch"
       },
+      "AlphaPilotFiling": {
+        "properties": {
+          "cik": {
+            "type": "string",
+            "title": "Cik"
+          },
+          "accession": {
+            "type": "string",
+            "title": "Accession"
+          },
+          "form": {
+            "type": "string",
+            "title": "Form"
+          },
+          "availableAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Availableat"
+          },
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/FilingFact"
+            },
+            "type": "array",
+            "title": "Facts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cik",
+          "accession",
+          "form",
+          "availableAt",
+          "facts"
+        ],
+        "title": "AlphaPilotFiling"
+      },
       "Analogue": {
         "properties": {
           "date": {
@@ -18851,6 +19137,56 @@
         ],
         "title": "DailyDigest"
       },
+      "DailyHistory": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "const": "alphapilot",
+            "title": "Source"
+          },
+          "market": {
+            "type": "string",
+            "enum": [
+              "us",
+              "crypto"
+            ],
+            "title": "Market"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "year": {
+            "type": "integer",
+            "title": "Year"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "unadjusted",
+              "perpetual"
+            ],
+            "title": "Basis"
+          },
+          "bars": {
+            "items": {
+              "$ref": "#/components/schemas/DailyBar"
+            },
+            "type": "array",
+            "title": "Bars"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "market",
+          "symbol",
+          "year",
+          "basis",
+          "bars"
+        ],
+        "title": "DailyHistory"
+      },
       "DailyIndicators": {
         "properties": {
           "sessionDate": {
@@ -22172,6 +22508,53 @@
         ],
         "title": "Filing"
       },
+      "FilingFact": {
+        "properties": {
+          "item": {
+            "type": "string",
+            "title": "Item"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "span": {
+            "type": "string",
+            "title": "Span"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "item",
+          "start",
+          "end",
+          "span",
+          "value",
+          "unit"
+        ],
+        "title": "FilingFact"
+      },
       "FilingReference": {
         "properties": {
           "field": {
@@ -22364,6 +22747,44 @@
           "instruments"
         ],
         "title": "FinancialEvent"
+      },
+      "FinancialHistory": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "const": "alphapilot",
+            "title": "Source"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "year": {
+            "type": "integer",
+            "title": "Year"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "filings": {
+            "items": {
+              "$ref": "#/components/schemas/AlphaPilotFiling"
+            },
+            "type": "array",
+            "title": "Filings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "symbol",
+          "year",
+          "asOf",
+          "filings"
+        ],
+        "title": "FinancialHistory"
       },
       "FinancialMetric": {
         "properties": {
@@ -23686,6 +24107,25 @@
         ],
         "title": "Income"
       },
+      "IndexMember": {
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "since": {
+            "type": "string",
+            "format": "date",
+            "title": "Since"
+          }
+        },
+        "type": "object",
+        "required": [
+          "symbol",
+          "since"
+        ],
+        "title": "IndexMember"
+      },
       "IndexPair": {
         "properties": {
           "day": {
@@ -23713,6 +24153,50 @@
           "ndx"
         ],
         "title": "IndexPair"
+      },
+      "IndexSnapshot": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "const": "alphapilot",
+            "title": "Source"
+          },
+          "index": {
+            "type": "string",
+            "enum": [
+              "sp500",
+              "nasdaq100",
+              "dowjones"
+            ],
+            "title": "Index"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date",
+            "title": "Asof"
+          },
+          "coverageStart": {
+            "type": "string",
+            "format": "date",
+            "title": "Coveragestart"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/IndexMember"
+            },
+            "type": "array",
+            "title": "Members"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "index",
+          "asOf",
+          "coverageStart",
+          "members"
+        ],
+        "title": "IndexSnapshot"
       },
       "IndicatorEvidence": {
         "properties": {
@@ -33921,6 +34405,13 @@
             "format": "date-time",
             "title": "Createdat"
           },
+          "stockSelections": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/StockSelection"
+            },
+            "type": "object",
+            "title": "Stockselections"
+          },
           "previousId": {
             "anyOf": [
               {
@@ -35881,6 +36372,16 @@
               }
             ],
             "title": "Evidenceid"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StockSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -37114,6 +37615,110 @@
           "departureChangeC"
         ],
         "title": "StationDelta"
+      },
+      "StockSelection": {
+        "properties": {
+          "evidenceId": {
+            "type": "string",
+            "title": "Evidenceid"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date",
+            "title": "Asof"
+          },
+          "membersOf": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Membersof"
+          },
+          "checkedIndexes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Checkedindexes"
+          },
+          "periodEnd": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Periodend"
+          },
+          "availableAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Availableat"
+          },
+          "profitPoints": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profitpoints"
+          },
+          "cashFlowPoints": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cashflowpoints"
+          },
+          "indexPoints": {
+            "type": "integer",
+            "title": "Indexpoints"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "evidenceId",
+          "asOf",
+          "membersOf",
+          "checkedIndexes",
+          "periodEnd",
+          "availableAt",
+          "profitPoints",
+          "cashFlowPoints",
+          "indexPoints",
+          "score"
+        ],
+        "title": "StockSelection"
       },
       "StrategyReplay": {
         "properties": {

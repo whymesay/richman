@@ -7,7 +7,7 @@ from .research_analysis import MACRO_NAMES
 _PROVIDERS = {
     "demo", "alpaca", "massive", "yfinance", "alpha_vantage", "finnhub", "aihot", "binance",
     "binance-futures", "okx", "coinbase", "polymarket", "skewtape", "fred", "sec", "gdelt_cloud",
-    "rss", "calendar",
+    "rss", "calendar", "alphapilot",
 }
 
 

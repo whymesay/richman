@@ -134,12 +134,14 @@ class ClaudeRecord(BaseModel):
     estimatedUsd: float | None
 
 
-def _local_action(request: Request):
+def _local_action(request: Request, *, authenticated_proxy: bool = False):
     # Custom header defeats cross-origin form submits. Vite changes Host on proxying.
     if request.headers.get("X-Richman-Action") != "research" or request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
         raise HTTPException(403, "research_local_only")
     allowed = {"127.0.0.1", "localhost", "::1"}
-    if not request.client or request.client.host not in allowed or request.url.hostname not in allowed:
+    if not request.client or request.url.hostname not in allowed:
+        raise HTTPException(403, "research_local_only")
+    if request.client.host not in allowed and not authenticated_proxy:
         raise HTTPException(403, "research_local_only")
     origin = request.headers.get("origin")
     if origin:

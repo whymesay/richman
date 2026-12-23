@@ -204,6 +204,7 @@ class CloudAcceptanceTest(TestCase):
         self.assertEqual(request.body["model"], MODEL)
         self.assertIs(request.body["store"], False)
         self.assertEqual(request.body["tools"], [])
+        self.assertNotIn("max_output_tokens", request.body)
         self.assertNotIn("previous_response_id", request.body)
         output_format = request.body["text"]["format"]
         self.assertEqual(output_format["type"], "json_schema")

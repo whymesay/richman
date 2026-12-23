@@ -36,7 +36,7 @@ import { markDestination, radarPath } from './marketLinks';
 import { SignalExplorer, SignalList } from './SignalList';
 import { RadarBrief } from './signals/RadarInbox';
 import type { Inbox } from './signals/contract';
-import { reportPath } from './researchActions';
+import { reportPath, reportTasksPath } from './researchActions';
 import {
   ArchiveForm, ArchivePager, CalendarList, Claims, DataTable, EventList, EvidenceLinks, EvidenceRow, Feedback, MethodLabel,
   NewResearchNotice, Panel, SourcesTable, ThesisReviewDetails, archiveClearPath, formatNumber, labelSymbol,
@@ -499,22 +499,57 @@ function ReportContent({ report, marks = report.marks, archived = false, selecti
     ? [probabilitySignal, ...report.signals.filter((signal) => signal.kind !== 'probability').slice(0, 2)]
     : report.signals.slice(0, 3);
 
+  const highlights = marks.length > 0 && <MarketHighlights key={`markets-${report.period}`} report={report} marks={marks}
+    selection={selection} period={report.period} />;
+  const statistics = <>
+    <dl className="dash-kpis">
+      <div className="dash-kpi"><dt>观测标的</dt><dd>{report.marks.length}</dd></div>
+      <div className="dash-kpi"><dt>规则信号</dt><dd>{report.signals.length}</dd></div>
+      <div className="dash-kpi"><dt>收录情报</dt><dd>{report.events.length}</dd></div>
+    </dl>
+    <dl className="research-list">
+      <div className="dash-telemetry-item">
+        <dt>{report.period === 'weekly' ? '周累计状态' : '日线状态'}</dt>
+        <dd>{report.dailyStatusLabel ?? report.statusLabel}</dd>
+      </div>
+      {intraday.length > 0 && <div className="dash-telemetry-item">
+        <dt>生成时的分钟线</dt>
+        <dd>{intraday.length === 1 ? `${labelSymbol(intraday[0].id.replace(/:intraday$/, ''))} ${signed(intraday[0].move)}` :
+          `${intraday.length} 项`} · 延迟行情</dd>
+      </div>}
+      <div className="dash-telemetry-item">
+        <dt>研究焦点</dt>
+        <dd>
+          {report.focus.length ? report.focus.join('、') : '暂无'}
+        </dd>
+      </div>
+      {!archived && <div className="dash-telemetry-item"><dt>报告生成</dt><dd><UtcTime value={report.createdAt} /></dd></div>}
+      {report.freshnessCheckedAt && <div className="dash-telemetry-item"><dt>时效核对</dt><dd><UtcTime value={report.freshnessCheckedAt} /></dd></div>}
+    </dl>
+  </>;
+  const checks = <>
+    {report.reading.risks.length > 0 && <section className="research-subsection"><h3>风险与不确定性</h3>
+      <Claims items={report.reading.risks} evidence={report.evidence} reportId={report.id} /></section>}
+    {report.reading.nextChecks.length > 0 && <section className="research-subsection"><h3>下一步核对</h3>
+      <Claims items={report.reading.nextChecks} evidence={report.evidence} reportId={report.id} section="nextChecks" /></section>}
+  </>;
   return <div className="research-stack research-report">
     {!archived && <PeriodFocus key={report.period} report={report} period={report.period} marks={marks} switching={switching} />}
-    {marks.length > 0 && <MarketHighlights key={`markets-${report.period}`} report={report} marks={marks}
-      selection={selection} period={report.period} />}
+    {!archived && highlights}
     {!archived && <RadarBrief inbox={inbox} />}
     {!archived && priority === 'market' && <HomeFinance report={report} marks={marks} cashflow={companion === 'cashflow'} />}
-    <section className="research-lead" aria-labelledby="research-lead-title">
+    <section className="research-lead" data-archived={archived} aria-labelledby="research-lead-title">
       <div className="research-lead-primary">
         <div className="research-meta">
-          <span className="research-lead-period"><Sparkles size={16} aria-hidden="true" />{periodLabel[report.period]}研判</span>
+          <span className="research-lead-period"><Sparkles size={16} aria-hidden="true" />{archived ? '研究结论' : periodLabel[report.period] + '研判'}</span>
+          {archived && <UtcTime value={report.createdAt} />}
           <ReportTiming report={report} />
           <MethodLabel method={report.method} />
           {report.model && <span>{report.model}</span>}
           {report.marks.some((mark) => mark.source === 'demo') && <FixtureBadge />}
         </div>
         <h2 id="research-lead-title">{report.reading.headline}</h2>
+        {archived && report.reading.summary.length > 0 && <h3 className="report-basis">关键依据</h3>}
         <Claims items={report.reading.summary} evidence={report.evidence} reportId={report.id} section="summary" />
         {report.method === 'rules' && report.modelDiagnostic && <p className="research-note">
           {report.modelDiagnostic.model && <>{report.modelDiagnostic.model} · </>}{modelDiagnosticLabel(report.modelDiagnostic)}
@@ -527,33 +562,12 @@ function ReportContent({ report, marks = report.marks, archived = false, selecti
         </section>}
       </div>
       <aside className="research-lead-aside" aria-label="报告概况">
-        <dl className="dash-kpis">
-          <div className="dash-kpi"><dt>观测标的</dt><dd>{report.marks.length}</dd></div>
-          <div className="dash-kpi"><dt>规则信号</dt><dd>{report.signals.length}</dd></div>
-          <div className="dash-kpi"><dt>收录情报</dt><dd>{report.events.length}</dd></div>
-        </dl>
-        <dl className="research-list">
-          <div className="dash-telemetry-item">
-            <dt>{report.period === 'weekly' ? '周累计状态' : '日线状态'}</dt>
-            <dd>{report.dailyStatusLabel ?? report.statusLabel}</dd>
-          </div>
-          {intraday.length > 0 && <div className="dash-telemetry-item">
-            <dt>生成时的分钟线</dt>
-            <dd>{intraday.length === 1 ? `${labelSymbol(intraday[0].id.replace(/:intraday$/, ''))} ${signed(intraday[0].move)}` :
-              `${intraday.length} 项`} · 延迟行情</dd>
-          </div>}
-          <div className="dash-telemetry-item">
-            <dt>研究焦点</dt>
-            <dd>
-              {report.focus.length ? report.focus.join('、') : '暂无'}
-            </dd>
-          </div>
-          <div className="dash-telemetry-item"><dt>报告生成</dt><dd><UtcTime value={report.createdAt} /></dd></div>
-          {report.freshnessCheckedAt && <div className="dash-telemetry-item"><dt>时效核对</dt><dd><UtcTime value={report.freshnessCheckedAt} /></dd></div>}
-        </dl>
+        {archived && checks}
+        {archived ? <details className="research-details"><summary>报告概况</summary>{statistics}</details> : statistics}
       </aside>
       {!archived && <ResearchShortcuts />}
     </section>
+    {archived && highlights}
 
     <div className="dash-bento">
       <div className="dash-col">
@@ -589,9 +603,9 @@ function ReportContent({ report, marks = report.marks, archived = false, selecti
             </span>
           </li>)}</ul> : <p className="research-muted">{report.previousId ? '本轮暂无同源、可比较的数据变动。' : '首份报告将作为后续比较的基准。'}</p>}
         </Panel>
-        <Panel title="下一步核对"><Claims items={report.reading.nextChecks} evidence={report.evidence} reportId={report.id} section="nextChecks" />
+        {!archived && <Panel title="下一步核对"><Claims items={report.reading.nextChecks} evidence={report.evidence} reportId={report.id} section="nextChecks" />
           {report.reading.risks.length > 0 && <div className="research-subsection"><h3>风险与不确定性</h3><Claims items={report.reading.risks} evidence={report.evidence} reportId={report.id} /></div>}
-        </Panel>
+        </Panel>}
       </div>
     </div>
 
@@ -860,6 +874,7 @@ export function ReportPage() {
   const { state } = useLocation();
   const search = typeof state?.historySearch === 'string' ? state.historySearch : '';
   return <><PageHeading title={`${periodLabel[report.period]}研究记录`} description="归档保留报告生成时的判断、行情和证据版本。">
+    <Link className="research-ghost-link" to={reportTasksPath(report.id)}>查看本期自主研究</Link>
     <Link className="research-ghost-link" to={`/screener?reportId=${encodeURIComponent(report.id)}`}>筛选本期标的</Link>
     <Link className="research-ghost-link" to={{ pathname: '/history', search }}>返回研究历史</Link>
   </PageHeading><ReportContent report={report} archived /></>;

@@ -95,3 +95,12 @@
 @media (max-width: 480px) {
   .autopilot-queue-controls { grid-template-columns: minmax(0, 1fr); }
 }
+
+.autopilot-research .research-list-item {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; align-items: start; gap: 12px;
+}
+.autopilot-research p, .autopilot-research .research-meta { margin: 3px 0 0; }
+@media (max-width: 800px) {
+  .autopilot-research .research-list-item { grid-template-columns: max-content minmax(0, 1fr); gap: 4px 10px; }
+  .autopilot-research .research-meta { grid-column: 2; }
+}

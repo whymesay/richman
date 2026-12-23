@@ -18,7 +18,8 @@ from backend.credentials import CredentialStore
 from backend.integrations import IntegrationEdit, Integrations
 
 
-def configure_acp_settings(credentials: CredentialStore, command: str, command_args: str) -> Integrations:
+def configure_acp_settings(credentials: CredentialStore, command: str, command_args: str,
+                           model: str | None = None) -> Integrations:
     """Persist the acceptance adapter through the same System Settings store as the app."""
     settings = Integrations(credentials, automatic=False)
     edit = IntegrationEdit(
@@ -26,9 +27,9 @@ def configure_acp_settings(credentials: CredentialStore, command: str, command_a
         changes={
             "claudeEnabled": "1",
             "claudeProfile": "local_gateway",
-            "claudeModel": "claude-agent-acp",
+            "claudeModel": model or None,
             "claudeAcpCommand": command,
-            "claudeAcpArgs": command_args,
+            "claudeAcpArgs": command_args or None,
         },
     )
     settings.save(edit, ())
@@ -39,6 +40,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Validate a real Claude ACP session through Richman autonomous tasks")
     parser.add_argument("--command", help="ACP executable, defaults to claude-agent-acp or npx")
     parser.add_argument("--args", dest="acp_args", help="ACP executable arguments")
+    parser.add_argument("--model", help="Override the model declared by the local gateway")
     parser.add_argument("--timeout", type=int, default=180, help="Maximum task wait in seconds")
     args = parser.parse_args()
 
@@ -46,7 +48,7 @@ def main() -> int:
     command_args = args.acp_args or ""
     if not command and (npx := shutil.which("npx")):
         command = npx
-        command_args = "--yes @zed-industries/claude-agent-acp"
+        command_args = "--yes @agentclientprotocol/claude-agent-acp@0.119.2"
     if not command:
         raise SystemExit("找不到 Claude ACP 适配器，请使用 --command")
 
@@ -57,7 +59,7 @@ def main() -> int:
         )
         database = Path(folder) / "research.sqlite3"
         credentials = CredentialStore(database)
-        configure_acp_settings(credentials, command, command_args)
+        configure_acp_settings(credentials, command, command_args, args.model)
         app = create_app(credentials=credentials)
         with TestClient(app) as client:
             response = client.post("/api/v1/research/agent/tasks", json={

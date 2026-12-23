@@ -100,7 +100,7 @@ export function AgentEvidence({ trace, packet }: { trace: AgentTrace; packet: Pa
     {trace.steps.map(step => step.loadShape && <LoadProfile key={step.topic} study={step.loadShape} />)}
     {trace.steps.map(step => step.rateHistory && <RateHistoryTable key={step.topic} history={step.rateHistory} archived />)}
     <details className="research-details">
-      <summary>Claude Code · {trace.turns} 轮交互 · {trace.steps.length} 次工具调用</summary>
+      <summary>Claude Code · {trace.turns == null ? '未报告交互轮次' : trace.turns + ' 轮交互'} · {trace.steps.length} 次工具调用</summary>
       {trace.recoveryOf && <span>上次网关调用未形成报告，回执用量为零。补入持仓同期行情后接续。</span>}
       {trace.previousId && <Link className="text-link" to={historyPath(trace.previousId)}>上次研究{trace.priorDate && " · " + trace.priorDate + " 的基准"}</Link>}
       <ol>{trace.steps.map((step, i) => <li key={i}>{tools[step.tool]} · {studyTopic(step.topic)} · {sourceState[step.outcome]}

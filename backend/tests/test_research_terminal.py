@@ -1686,6 +1686,11 @@ class ResearchTerminalTest(TestCase):
             payload = json.loads(json.loads(request.content)["messages"][1]["content"])
             price, = payload["evidence"]
             refs = [price["ref"]]
+            if "items" in payload:
+                self.assertNotIn(wrong, json.dumps(payload["items"], ensure_ascii=False))
+                self.assertTrue(all(item["refs"] == refs for item in payload["items"]))
+                self.assertFalse(next(item for item in payload["items"] if item["id"] == "summary2")["editable"])
+                return httpx.Response(200, json={"choices": [{"message": {"content": '{"edits":[]}'}}]})
             facts = payload.get("numericFacts", [])
             selected = {"text": "QQQ 单日收益 6%。", "evidenceIds": refs, "factRef": facts[0]["ref"]} if facts else None
             summary = [{"text": text, "evidenceIds": refs} for text in (wrong, valid, judgment)]
@@ -1726,6 +1731,9 @@ class ResearchTerminalTest(TestCase):
 
         def respond(request):
             payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            if "items" in payload:
+                self.assertEqual([row["title"] for row in payload["evidence"]], ["QQQ 盘中（延迟）"])
+                return httpx.Response(200, json={"choices": [{"message": {"content": '{"edits":[]}'}}]})
             self.assertIn("前收盘基准", payload["question"])
             minute = next(item for item in payload["evidence"] if item["title"] == "QQQ 盘中（延迟）")
             self.assertIn("2026-12-02 15:44 UTC", minute["detail"])
@@ -1768,10 +1776,13 @@ class ResearchTerminalTest(TestCase):
             nonlocal instant
             payload = json.loads(json.loads(request.content)["messages"][1]["content"])
             minute = next(item for item in payload["evidence"] if item["title"] == "QQQ 盘中（延迟）")
+            if "items" in payload:
+                self.assertTrue(all(item["refs"] == [minute["ref"]] for item in payload["items"]))
+                instant = returned_at
+                return httpx.Response(200, json={"choices": [{"message": {"content": '{"edits":[]}'}}]})
             answer = {"reading": {"headline": "QQQ 盘中下跌", "summary": [
                 {"text": "18:00 UTC 的 QQQ 延迟分钟线较前收盘下跌。", "evidenceIds": [minute["ref"]]},
             ], "risks": [], "nextChecks": []}}
-            instant = returned_at
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
         factory = httpx.AsyncClient
@@ -2099,7 +2110,7 @@ class ResearchTriggerTest(IsolatedAsyncioTestCase):
             ref, match = "E1", "E2"
             with self.assertRaisesRegex(ModelReadError, "^invalid_citations$"):
                 await tool.read([source, unrelated], "研究市场", hypothesis_statements={"H1": ("相关陈述", [source.id])})
-        self.assertTrue(all("tools" not in body and body["max_tokens"] == 1400 for body in seen))
+        self.assertTrue(all("tools" not in body and "max_tokens" not in body for body in seen))
 
 
 class CalendarAndFilingTest(TestCase):

@@ -1,11 +1,11 @@
 from datetime import date as Date
 from typing import Any, Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints, computed_field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, FiniteFloat, StringConstraints, computed_field
 
 from .credentials import CredentialProvider
 from .market import MarketPhase, equity_window
-from .models import SourceMeta, UtcDatetime
+from .models import ArticleReference, SourceMeta, UtcDatetime
 from .research_materials import ResearchMaterial
 from .polymarket import CONDITION_ID
 from .research_macro_events import CpiSourceStatus
@@ -21,6 +21,7 @@ Nature = Literal["official", "report", "rumor"]
 ThesisStatus = Literal["watch", "supported", "challenged", "invalidated"]
 Stance = Literal["support", "oppose", "unclassified"]
 MarkStatus = Literal["fresh", "stale", "empty", "unavailable"]
+AgentIssue = Literal["credentials", "configuration", "rate_limit", "timeout", "unavailable"]
 ModelStatus = Literal[
     "ok", "not_configured", "invalid_config", "busy", "no_evidence", "connection_failed", "timeout",
     "http_error", "invalid_json", "invalid_output", "invalid_citations",
@@ -72,7 +73,7 @@ class PolymarketEvidence(BaseModel):
 
 class EvidenceItem(BaseModel):
     id: str
-    kind: Literal["price", "news", "macro", "probability", "derivative", "fundamental", "calculation"]
+    kind: Literal["price", "volume", "news", "macro", "probability", "derivative", "fundamental", "calculation"]
     title: str
     source: str
     publishedAt: UtcDatetime | None = None
@@ -299,10 +300,16 @@ class ThesisReview(BaseModel):
     hypothesisReviews: list[HypothesisReview] = Field(default_factory=list)
 
 
+class ModelCooldown(BaseModel):
+    until: UtcDatetime
+    reason: AgentIssue
+
+
 class ModelDiagnostic(BaseModel):
     status: ModelStatus
     model: str | None = None
     httpStatus: int | None = None
+    cooldown: ModelCooldown | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ReportStamp(BaseModel):
@@ -419,6 +426,7 @@ class RunRecord(BaseModel):
 class StoredRun(RunRecord):
     monitorRevision: int | None = None
     scheduled: bool = False
+    bootstrap: bool = False
 
 
 class CalendarSubscriptionsEdit(Input):
@@ -457,10 +465,10 @@ class ResearchQuery(Input):
 
 class AgentTaskRequest(Input):
     question: Text
-    maxRounds: int = Field(default=4, ge=1, le=8)
-    maxToolCalls: int = Field(default=12, ge=1, le=24)
-    priority: int = Field(default=50, ge=0, le=100)
-    maxRetries: int = Field(default=2, ge=0, le=5)
+    maxRounds: int = Field(strict=True, default=10, ge=1, le=32)
+    maxToolCalls: int = Field(strict=True, default=24, ge=1, le=96)
+    priority: int = Field(strict=True, default=50, ge=0, le=100)
+    maxRetries: int = Field(strict=True, default=2, ge=0, le=5)
     scopes: list[Literal["public", "portfolio"]] = Field(default_factory=lambda: ["public"], max_length=2)
     template: Literal["cross_asset"] | None = None
 
@@ -476,6 +484,7 @@ class AgentToolDefinition(BaseModel):
 class AgentTaskStep(BaseModel):
     round: int = Field(ge=1)
     tool: str
+    requestedBy: Literal["model", "system"] = "model"
     arguments: dict[str, Any]
     status: Literal["ok", "error"]
     output: Any | None = None
@@ -484,21 +493,352 @@ class AgentTaskStep(BaseModel):
     durationMs: int = Field(ge=0)
 
 
+class AgentRecoveredQuery(Input):
+    tool: Literal["price_window", "relative_window", "risk_window", "volume_window", "macro_window",
+                  "previous_observations", "compare_report"]
+    arguments: dict[str, str | int]
+    evidenceIds: list[str] = Field(min_length=1)
+    fingerprint: str
+
+
+class AgentRecovery(AgentRecoveredQuery):
+    taskId: str
+    additionalQueries: list[AgentRecoveredQuery] = Field(default_factory=list, max_length=95,
+                                                        exclude_if=lambda value: not value)
+
+    @property
+    def queries(self) -> tuple[AgentRecoveredQuery, ...]:
+        return (self, *self.additionalQueries)
+
+
+class AgentOrigin(BaseModel):
+    reportId: str
+    reportAsOf: UtcDatetime | None = None
+    articleVersions: list[ArticleReference] = Field(default_factory=list, max_length=4)
+    asOf: UtcDatetime
+    topic: str
+    instruments: list[str]
+    trigger: Literal["signal", "disclosure", "baseline", "follow_up"]
+    reason: str
+    evidenceIds: list[str] = Field(min_length=1)
+    evidenceFingerprint: str | None = None
+    recovery: AgentRecovery | None = None
+    newEvidenceIds: list[str] = Field(default_factory=list)
+    focusEvidenceIds: list[str] = Field(default_factory=list)
+    volumeSignal: bool = False
+    previousTaskId: str | None = None
+    previousHeadline: str | None = None
+    previousCheck: str | None = None
+
+
+class AgentContrast(BaseModel):
+    kind: Literal["relative_return", "filing", "macro_revision"]
+    detail: str
+    evidenceIds: list[str] = Field(min_length=2, max_length=2)
+
+
+AgentDirection = Literal["higher", "lower", "unchanged"]
+
+
+class AgentDirectionCheck(Input):
+    evidenceId: str
+    referenceValue: int = Field(strict=True, ge=0, le=1)
+    direction: AgentDirection
+
+
+class AgentReview(BaseModel):
+    round: int = Field(ge=1)
+    outcome: Literal["revise", "draft", "verified", "insufficient"]
+    detail: str
+    directionChecks: list[AgentDirectionCheck] = Field(default_factory=list, max_length=120,
+                                                      exclude_if=lambda rows: not rows)
+
+
+class AgentModelCall(BaseModel):
+    """One request observed by Richman. Adapters may perform multiple internal turns."""
+
+    attempt: int = Field(ge=1)
+    round: int = Field(ge=1)
+    phase: Literal["analysis", "challenge"]
+    startedAt: UtcDatetime
+    durationMs: int = Field(ge=0)
+    outcome: Literal["tools", "final", "insufficient", "invalid", "timeout", "error"]
+    httpStatus: int | None = None
+    requestedModel: str | None = Field(default=None, max_length=120)
+    reportedModel: str | None = Field(default=None, max_length=120)
+    inputTokens: int | None = Field(default=None, ge=0)
+    outputTokens: int | None = Field(default=None, ge=0)
+    cacheReadTokens: int | None = Field(default=None, ge=0)
+    cacheWriteTokens: int | None = Field(default=None, ge=0)
+    estimatedUsd: FiniteFloat | None = Field(default=None, ge=0)
+
+
+def _integer_period(value: Any) -> int:
+    # Literal[1] alone accepts True and 1.0. Do not silently turn an invalid
+    # model argument into an actionable date or an observation window.
+    if type(value) is not int:
+        raise ValueError("invalid_period")
+    return value
+
+
+IntegerPeriod = BeforeValidator(_integer_period)
+AgentSessions = Annotated[Literal[1, 5, 20, 60], IntegerPeriod]
+
+
+class AgentCondition(Input):
+    evidenceId: str = Field(min_length=1, max_length=256)
+    direction: AgentDirection
+    sessions: AgentSessions | None = None
+    targetDate: Date | None = None
+
+
+AgentCheckResult = Literal["met", "missed", "pending", "revision", "incomparable", "unobserved"]
+
+
+class AgentComparison(BaseModel):
+    condition: AgentCondition
+    result: AgentCheckResult
+    observedId: str | None = None
+    deltaId: str | None = None
+    revisedInReportId: str | None = None
+    observedInReportId: str | None = None
+    fromSeries: bool = False
+
+
+class AgentCheckedOutcome(BaseModel):
+    sessions: AgentSessions | None = None
+    taskId: str
+    asOf: UtcDatetime
+    kind: Literal["price", "macro", "probability", "derivative"]
+    metric: str
+    expected: AgentDirection
+    observed: AgentDirection
+    result: Literal["met", "missed"]
+
+
+class AgentOutcomeWindow(BaseModel):
+    inspected: int = Field(ge=0, le=24)
+    items: list[AgentCheckedOutcome] = Field(max_length=24)
+
+
+class AgentRetestRequest(Input):
+    evidenceId: str = Field(min_length=1, max_length=256)
+    test: Literal["repeat", "change"]
+
+
+class AgentMetricCheck(Input):
+    sourceTaskId: str
+    sourceEvidenceId: str
+    title: str
+    value: FiniteFloat
+    unit: str
+    eventDate: Date
+    referenceValue: int = Field(strict=True, ge=0, le=1)
+    test: Literal["repeat", "change"]
+    tool: Literal["price_window", "relative_window", "risk_window", "volume_window"]
+    arguments: dict[str, str | int]
+    methodKey: str
+    status: Literal["pending", "continued", "changed", "unavailable", "incomparable"] = "pending"
+    observedEvidenceId: str | None = None
+    observedDate: Date | None = None
+    observedValue: FiniteFloat | None = None
+
+
+class AgentTracking(Input):
+    condition: AgentCondition | None = None
+    retest: AgentRetestRequest | None = Field(default=None, exclude_if=lambda value: value is None)
+    verdict: Literal["initial", "supported", "challenged", "inconclusive"]
+    watch: Literal["any", "price", "news", "fundamental", "macro", "probability", "derivative"]
+
+
+class AgentAutomationPolicy(Input):
+    revision: int = Field(strict=True, ge=0)
+    paused: bool = Field(strict=True)
+    allowAcp: bool = Field(strict=True)
+    acpRoute: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+class AgentProbeRequest(Input):
+    policy: AgentAutomationPolicy
+    provider: Literal["local_model", "acp"]
+    model: str
+    reviewModel: str | None = Field(default=None, max_length=120)
+
+
+class AgentProbeResult(BaseModel):
+    verified: bool
+    benchmarkCited: bool
+    drawdownCited: bool
+    challengePassed: bool
+    model: str
+    calls: list[AgentModelCall]
+    toolCalls: int
+    detail: str
+
+
+class AgentFailure(BaseModel):
+    code: AgentIssue
+    httpStatus: int | None = None
+    retryable: bool
+    retryAfterSeconds: int = Field(default=0, ge=0, le=604800)
+
+
+class AgentWebSource(Input):
+    url: str = Field(max_length=1024)
+    via: Literal["sitemap", "datacite", "openalex", "brave", "link", "revisit"]
+    trust: Literal["publisher", "curated", "unknown", "same_origin"]
+    result: Literal["matched", "rounded", "conflict", "unverified", "no_data", "unavailable", "blocked"]
+    value: FiniteFloat | None = None
+    digest: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    format: Literal["csv", "json", "html"] | None = None
+
+
+class AgentWebSearch(Input):
+    strategy: Literal["datasets", "publications"]
+    query: str = Field(max_length=200)
+    searchedAt: UtcDatetime
+    indexes: list[Literal["sitemap", "datacite", "openalex", "brave"]] = Field(max_length=4)
+    candidates: list[AgentWebSource] = Field(max_length=8)
+
+
+class AgentSourceCheck(Input):
+    reportId: str
+    topic: str
+    sessionDate: Date
+    checkedAt: UtcDatetime
+    primary: str
+    primaryValue: FiniteFloat
+    unit: str
+    alternate: str | None = None
+    alternateValue: FiniteFloat | None = None
+    tolerance: FiniteFloat = Field(ge=0)
+    state: Literal["matched", "conflict", "unavailable", "unsupported"]
+    gap: Literal["history", "single_source"]
+    sessions: int = Field(ge=0, le=61)
+    comparedSessions: int = Field(ge=0, le=61)
+    divergentDates: list[Date] = Field(max_length=61)
+    attempted: list[str] = Field(max_length=10)
+    search: AgentWebSearch | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: Literal["missing", "denied", "rate_limit", "timeout", "invalid", "unsupported"] | None = None
+
+
+class AgentAutomationStatus(BaseModel):
+    sourceChecks: list[AgentSourceCheck] = Field(default_factory=list, exclude_if=lambda values: not values)
+    newsEnabled: bool = False
+    policy: AgentAutomationPolicy
+    state: Literal["read_only", "scheduler_off", "paused", "model_required", "acp_approval",
+                   "waiting_report", "watching", "no_evidence", "degraded", "cooldown"]
+    blockedUntil: UtcDatetime | None = None
+    blockedReason: AgentIssue | None = None
+    blockedPhase: Literal["analysis", "challenge"] | None = None
+    model: str | None
+    reviewModel: str | None = Field(default=None, max_length=120)
+    provider: Literal["local_model", "acp"] | None
+    lastScanAt: UtcDatetime | None
+    lastReportId: str | None
+    nextScanAt: UtcDatetime | None
+    active: int
+    pending: int
+    tracked: int
+    completed: int
+    needsAttention: int
+    awaitingEvidence: int = Field(default=0, ge=0)
+    tokenLimit: int | None
+    adminRequired: bool
+
+
+AgentState = Literal["queued", "running", "completed", "failed", "needs_review", "cancelled"]
+AgentTopicFilter = Literal["all", "follow_up", "challenged", "missed", "events", "retests", "waiting", "attention"]
+
+
+class AgentEventWindow(BaseModel):
+    """A host-scheduled observation after a public disclosure, not a causal attribution."""
+
+    sourceTaskId: str
+    sourceEvidenceId: str
+    title: str
+    availableAt: UtcDatetime
+    entryDate: Date
+    endDate: Date
+    sessions: Annotated[Literal[1, 5], IntegerPeriod]
+    status: Literal["pending", "observed", "missing"] = "pending"
+    returnEvidenceId: str | None = None
+    relativeEvidenceId: str | None = None
+
+
+class AgentTopic(BaseModel):
+    topic: str
+    taskId: str
+    asOf: UtcDatetime
+    reason: str
+    status: AgentState
+    updates: int
+    headline: str | None
+    nextCheck: str | None
+    tracking: AgentTracking | None
+    previousTaskId: str | None
+    previousHeadline: str | None
+    issue: str | None
+    checkResult: AgentCheckResult | None = None
+    waitingForEvidence: bool = False
+    eventWindows: list[AgentEventWindow] = Field(default_factory=list)
+    metricChecks: list[AgentMetricCheck] = Field(default_factory=list, max_length=2, exclude_if=lambda rows: not rows)
+
+
+class AgentTopicPage(BaseModel):
+    reportId: str | None = None
+    unverifiedOnPage: int = Field(default=0, ge=0, le=8)
+    items: list[AgentTopic]
+    total: int
+    page: int
+    pages: int
+    filter: AgentTopicFilter
+    history: str | None = None
+    outcomes: AgentOutcomeWindow | None = None
+
+
+class AgentArchiveCorrection(BaseModel):
+    """A read-time restatement with references into the original task."""
+    kind: Literal["price_window", "drawdown", "insufficient"]
+    locations: list[str] = Field(min_length=1)
+    text: str = Field(min_length=1)
+    evidenceIds: list[str] = Field(min_length=1)
+
+
 class AgentTaskResult(BaseModel):
     id: str
     createdAt: UtcDatetime
     question: str
-    status: Literal["queued", "running", "completed", "failed", "needs_review", "cancelled"]
+    status: AgentState
     model: str | None = None
+    reviewModel: str | None = Field(default=None, max_length=120)
     template: Literal["cross_asset"] | None = None
     priority: int = Field(default=50, ge=0, le=100)
     attempts: int = Field(default=0, ge=0)
+    automaticRetries: int = Field(default=0, ge=0, le=5)
     nextRetryAt: UtcDatetime | None = None
+    retryBlocked: Literal["invalid_archive", "superseded", "expired"] | None = None
+    waitingForEvidence: bool = False
+    eventWindows: list[AgentEventWindow] = Field(default_factory=list)
+    metricChecks: list[AgentMetricCheck] = Field(default_factory=list, max_length=2, exclude_if=lambda rows: not rows)
     rounds: int = Field(ge=0)
     toolCalls: int = Field(ge=0)
     reading: Reading | None = None
     evidence: list[EvidenceItem] = Field(default_factory=list)
+    # Index in the original task, supplied only for a compact finding whose inputs were omitted.
+    evidenceNumbers: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # Derived on full detail reads. Never part of an archived finding or an input to a model.
+    archiveWarnings: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    archiveCorrections: list[AgentArchiveCorrection] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     steps: list[AgentTaskStep] = Field(default_factory=list)
+    modelCalls: list[AgentModelCall] = Field(default_factory=list)
+    origin: AgentOrigin | None = None
+    reviews: list[AgentReview] = Field(default_factory=list)
+    crossChecks: list[AgentContrast] = Field(default_factory=list)
+    tracking: AgentTracking | None = None
+    comparison: AgentComparison | None = None
+    priorOutcomes: AgentOutcomeWindow | None = None
+    failure: AgentFailure | None = None
     limitations: list[str] = Field(default_factory=list)
 
 
@@ -517,8 +857,52 @@ class AgentQueueMetrics(BaseModel):
     updatedAt: UtcDatetime
 
 
+class AgentQualityIssue(BaseModel):
+    reason: Literal["waiting", "insufficient", "invalid_reply", "service", "review", "archive"]
+    count: int = Field(ge=1)
+    latestTaskId: str | None = None
+
+
+class AgentFollowUp(BaseModel):
+    topic: str
+    taskId: str
+    sourceTaskId: str
+    sourceEvidenceId: str
+    observedEvidenceId: str
+    asOf: UtcDatetime
+    metric: str
+    referenceDirection: AgentDirection
+    observedDirection: AgentDirection
+    referenceValue: int | None = Field(default=None, ge=0, le=1)
+    result: Literal["met", "missed", "continued", "changed"]
+
+
+class AgentRunQuality(BaseModel):
+    sampled: int = Field(ge=1, le=24)
+    published: int = Field(ge=0)
+    revised: int = Field(ge=0)
+    checkedDirections: int = Field(ge=0)
+    automaticRetries: int = Field(ge=0)
+    issues: list[AgentQualityIssue]
+    followUps: list[AgentFollowUp] = Field(default_factory=list, max_length=48)
+    unverifiedFollowUps: int = Field(default=0, ge=0, le=48)
+    calls: int = Field(ge=0)
+    challengeCalls: int = Field(ge=0)
+    invalidReplies: int = Field(ge=0)
+    p50Ms: int | None = Field(default=None, ge=0)
+    p95Ms: int | None = Field(default=None, ge=0)
+    usageSamples: int = Field(ge=0)
+    inputTokens: int | None = Field(default=None, ge=0)
+    outputTokens: int | None = Field(default=None, ge=0)
+
+
 class AgentTaskMonitor(BaseModel):
     metrics: AgentQueueMetrics
+    quality: AgentRunQuality | None = Field(default=None, exclude_if=lambda value: value is None)
+    automation: AgentAutomationStatus | None = None
+    compact: bool = False
+    topics: AgentTopicPage | None = None
+    latestFinding: AgentTaskResult | None = None
     tasks: list[AgentTaskResult] = Field(default_factory=list, max_length=100)
 
 

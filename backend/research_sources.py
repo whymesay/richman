@@ -29,7 +29,7 @@ from .market import NEW_YORK
 from .models import SourceMeta, UtcDatetime
 from .provider_permissions import PermissionGate, response_retry_after
 from .research_materials import (
-    MaterialExcerpt, MaterialHTML, NoDoctype, ResearchMaterial, earnings_exhibit, earnings_outlook,
+    FinancialMetric, MaterialExcerpt, MaterialHTML, NoDoctype, ResearchMaterial, earnings_exhibit, earnings_outlook,
     filing_financials, memory_excerpts, prepared_remarks, remarks_pdf_url,
 )
 from .vendor_config import demo_data_enabled, vendor_order
@@ -592,18 +592,44 @@ def _gdelt_documents(rows: list, cik: str, instruments: list[str], cutoff: date)
 
 
 
-def _collect_mu_sec(client: httpx.Client, documents: list[SourceDocument], headers: dict[str, str]) -> None:
-    report = next((doc for doc in documents if (meta := doc.material) and meta.reportDate is not None
-                   and meta.form in ("10-Q", "10-K", "10-Q/A", "10-K/A") and not str(doc.url).endswith("-index.html")), None)
-    if report is not None:
-        url = str(report.url)
-        material = report.material
-        if material is not None and material.reportDate is not None:
-            financials = _fetch(client, url, lambda body: filing_financials(body, url, material.reportDate,
-                                annual=material.form in ("10-K", "10-K/A")), headers=headers, max_bytes=_MAX_FILING_BYTES)
-            if financials:
-                material.financials = financials
+@dataclass
+class _FilingMetrics:
+    lock: Lock = field(default_factory=Lock)
+    identity: tuple[str, date, str] | None = None
+    checked: datetime | None = None
+    metrics: list[FinancialMetric] = field(default_factory=list)
 
+
+def _read_statement(client: httpx.Client, documents: list[SourceDocument], headers: dict[str, str],
+                    cik: str, now: datetime, cache: _FilingMetrics, permissions: PermissionGate) -> None:
+    # Only use primary documents built from validated SEC submission metadata.
+    # Keep the original MU refresh cadence, including same-URL corrections.
+    legacy = cik == _MU_CIK
+    report = next((doc for doc in documents if (meta := doc.material) and meta.reportDate
+                   and meta.form in ("10-Q", "10-K", "10-Q/A", "10-K/A")
+                   and (legacy or now - timedelta(days=7) <= doc.publishedAt <= now
+                        and meta.filed and meta.reportDate <= meta.filed <= now.date())
+                   and not str(doc.url).endswith("-index.html")), None)
+    if not report:
+        return
+    url, material = str(report.url), report.material
+    identity = (url, material.reportDate, material.form)
+    with cache.lock:
+        interval = timedelta(hours=6) if cache.metrics else timedelta(minutes=10)
+        if (not legacy and cache.identity == identity and cache.checked is not None
+                and timedelta(0) <= now - cache.checked < interval):
+            material.financials = [metric.model_copy() for metric in cache.metrics]
+            return
+        metrics = _fetch(
+            client, url, lambda body: filing_financials(body, url, material.reportDate,
+                annual=material.form in ("10-K", "10-K/A"), expected_cik=None if legacy else cik),
+            headers=headers, max_bytes=_MAX_FILING_BYTES, capability="sec_statement", permissions=permissions,
+        )
+        cache.identity, cache.checked, cache.metrics = identity, now, metrics or []
+        material.financials = [metric.model_copy() for metric in cache.metrics]
+
+
+def _collect_mu_outlook(client: httpx.Client, documents: list[SourceDocument], headers: dict[str, str]) -> None:
     release = next((doc for doc in documents if doc.title.endswith(" 业绩公告")), None)
     if release is not None and release.material is not None:
         directory = str(release.url).rsplit("/", 1)[0]
@@ -852,6 +878,7 @@ class ResearchSources:
     _report_cache: dict[str, _ReportSeries] = field(
         default_factory=lambda: {key: _ReportSeries() for key in _DEFAULT_FRED_SERIES}, init=False, compare=False,
     )
+    _filing_cache: dict[str, _FilingMetrics] = field(default_factory=dict, init=False, compare=False)
     _permissions: PermissionGate = field(default_factory=PermissionGate, init=False, compare=False, repr=False)
 
     @property
@@ -1084,7 +1111,7 @@ class ResearchSources:
             if releases:
                 batch.calendar.extend(releases)
 
-    def _collect_filings(self, client: httpx.Client, batch: SourceBatch, now: datetime) -> None:
+    def _collect_filings(self, client: httpx.Client, batch: SourceBatch, now: datetime, *, statements: bool) -> None:
         cutoff = now.astimezone(NEW_YORK).date() - timedelta(days=1)
         for cik, instruments in self._companies.items():
             partial = []
@@ -1096,8 +1123,11 @@ class ResearchSources:
                         client, f"https://data.sec.gov/submissions/CIK{cik}.json",
                         lambda body: _sec_documents(body, cik, instruments, now), headers=headers,
                     )
-                    if cik == _MU_CIK and documents:
-                        _collect_mu_sec(client, documents, headers)
+                    if documents and (cik == _MU_CIK or statements):
+                        cache = self._filing_cache.setdefault(cik, _FilingMetrics())
+                        _read_statement(client, documents, headers, cik, now, cache, self._permissions)
+                        if cik == _MU_CIK:
+                            _collect_mu_outlook(client, documents, headers)
                 else:
                     source = f"{GDELT_FILINGS_SOURCE}{cik}"
                     result = self._gdelt_rows(client, "filings", {
@@ -1134,7 +1164,7 @@ class ResearchSources:
                 slot.series, slot.status = series.model_copy(deep=True), statuses[0].model_copy()
             return series, statuses
 
-    def collect(self, now: datetime) -> SourceBatch:
+    def collect(self, now: datetime, *, statements: bool = False) -> SourceBatch:
         """Collect bounded official and configured sources, treating a naive cutoff as UTC."""
         batch = SourceBatch(statuses=[_status(source, None) for source in self._config_errors])
         calendars = self._calendars() if self._calendars else ()
@@ -1163,7 +1193,7 @@ class ResearchSources:
             elif "fred" in self.macro_vendors:
                 self._collect_public_fred_calendar(client, batch, today)
             if self.filing_vendors:
-                self._collect_filings(client, batch, now)
+                self._collect_filings(client, batch, now, statements=statements)
             for source, feed in self._feeds:
                 documents = _fetch(client, str(feed.url), lambda body: _feed_documents(body, feed, source, now))
                 if documents:

@@ -46,6 +46,27 @@ class ArchiveTest(TestCase):
         self.archive = NewsArchive(self.store, self.settings, lambda: self.now, offline=False)
         self.id = identity(URL)
 
+    def test_first_reads_progress_ahead_of_old_rechecks_without_starving_revisions(self):
+        def read(url, reserve, agent):
+            reserve()
+            return Content(BODY)
+
+        old = [URL + suffix for suffix in ("-old-a", "-old-b")]
+        self.archive.save([story(url=url) for url in old])
+        with patch("backend.news_archive.download", side_effect=read):
+            self.archive.step()
+            self.archive.step()
+        self.now += timedelta(days=1, minutes=2)
+        archive = NewsArchive(self.store, self.settings, lambda: self.now, offline=False)
+        new = [URL + f"-new-{index}" for index in range(5)]
+        archive.save([story(url=url) for url in new])
+        with patch("backend.news_archive.download", side_effect=read) as fetch:
+            for _ in range(7):
+                archive.step()
+            self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                             [*new[:4], old[0], new[-1], old[1]])
+        self.assertEqual(search(archive).requests, 7)
+
     def test_manual_jobs_are_fifo_and_survive_restart_without_bypassing_limits(self):
         archive = self.archive
         self.settings.values.update(newsDailyLimit="1")

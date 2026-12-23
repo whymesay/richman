@@ -129,6 +129,7 @@ class ClaudeTest(TestCase):
         self.assertTrue({"--strict-mcp-config", "--safe-mode", "--restricted", "--no-session-persistence"} <= set(command))
         self.assertEqual(command[command.index("--max-budget-usd") + 1], "0.1")
         self.assertEqual(command[command.index("--max-turns") + 1], "1")
+        self.assertNotIn("CLAUDE_CODE_MAX_OUTPUT_TOKENS", options["env"])
         self.assertEqual(options["env"]["CLAUDE_CODE_MAX_RETRIES"], "0")
         self.assertEqual(options["env"]["MAX_STRUCTURED_OUTPUT_RETRIES"], "1")
         self.assertEqual(options["input"], PACKET.prompt().encode())

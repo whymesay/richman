@@ -11,8 +11,9 @@ import { readPreference, remember } from '../shared/preferences';
 import { Notice } from '../shared/surfaces';
 import { AmountPrivacy, useHiddenAmounts } from './AmountPrivacy';
 import { AutopilotAlerts } from './AutopilotAlerts';
-import { readAutopilot, saveAutopilotPreferences, type loadAutopilot } from './api';
-import { reportPath, thesisPath } from './researchActions';
+import { readAutopilot, saveAutopilotPreferences, taskAnswerPath, type loadAutopilot } from './api';
+import { agentTopicLabel, conditionResults, metricState, taskStatusLabel, verdictLabel } from './agentRecord';
+import { reportPath, reportTasksPath, thesisPath } from './researchActions';
 import { EvidenceLinks, formatNumber, Panel, periodLabel, ratio } from './ui';
 import type {
   AutopilotAction, AutopilotActionKind, AutopilotBaseCurrency, AutopilotDashboard,
@@ -221,6 +222,34 @@ function ActionQueue({ actions, reportId }: Pick<AutopilotDashboard, 'actions' |
 
 const refreshKey = 'richman.autopilot.enabled';
 
+function ReportResearch({ data, hidden }: { data: AutopilotDashboard; hidden: boolean }) {
+  const research = data.reportResearch;
+  if (!data.reportId || research?.reportId !== data.reportId || !research.total) return null;
+  return <Panel title="本期自主研究" headingId="report-research-title" action={<Link className="text-link" to={reportTasksPath(data.reportId)}>
+    查看全部 {research.total} 项 →
+  </Link>}>
+    {research.unverifiedOnPage > 0 && <p className="research-note">部分研究未通过归档核验，已隐藏相关结论。</p>}
+    <ul className="research-list autopilot-research">
+      {research.items.slice(0, 3).map(item => {
+        const missed = item.checkResult === 'missed';
+        const attention = missed || item.tracking?.verdict === 'challenged' || !!item.issue;
+        return <li key={item.taskId} className="research-list-item">
+          <span className="research-tag" data-tone={attention ? 'warn' : undefined}>
+            {missed ? '条件' + conditionResults.missed : item.tracking ? verdictLabel[item.tracking.verdict] : taskStatusLabel(item)}
+          </span>
+          <div>
+            <Link className="text-link" to={taskAnswerPath(item.taskId)}>{hidden ? agentTopicLabel(item.topic) : item.headline || item.reason}</Link>
+            {!hidden && item.metricChecks?.filter(check => check.status !== 'pending').map(check =>
+              <p className="research-muted" key={check.sourceTaskId}>指标复测 · {check.title} · {metricState[check.status]}</p>)}
+            {!hidden && (item.issue || item.nextCheck) && <p className="research-muted">{item.issue || item.nextCheck}</p>}
+          </div>
+          <span className="research-meta">证据截止 <UtcTime value={item.asOf} /></span>
+        </li>;
+      })}
+    </ul>
+  </Panel>;
+}
+
 export function AutopilotPage() {
   const initial = useLoaderData<typeof loadAutopilot>();
   const [enabled, setEnabled] = useState(() => readPreference(refreshKey) !== '0');
@@ -259,6 +288,7 @@ export function AutopilotPage() {
     <RefreshNotice subject="面板" refresh={refresh} />
     {pending && <Notice>新偏好已保存，面板仍显示上次研判。</Notice>}
     <PortfolioSummary data={data} />
+    <ReportResearch data={data} hidden={hidden} />
     <AutopilotAlerts data={data} />
     <AutopilotSettings data={data} refresh={refresh.retry} onSaved={next => {
       setSaved(next);

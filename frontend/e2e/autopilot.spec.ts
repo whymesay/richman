@@ -276,3 +276,48 @@ test('行动队列按中文别名和动作过滤，保留网址并跟随后台�
   await expect(rows).toHaveCount(base.actions.length);
   await expect(page).toHaveURL('/autopilot');
 });
+
+test('本期自主研究遵循原报告范围，结果与方向核查可直接回看', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const { base } = await dashboard(page);
+  base.reportId = 'report-id_01';
+  const entry = {
+    taskId: 'follow', topic: 'XNAS:MU', status: 'completed' as const, asOf: base.generatedAt,
+    reason: '价格异动', headline: '相对表现发生逆转', nextCheck: '下期收盘后核对。', issue: null,
+    previousTaskId: 'original', previousHeadline: '上期表现较强', updates: 2,
+    checkResult: 'missed' as const, tracking: { watch: 'price' as const, verdict: 'challenged' as const, condition: null },
+    waitingForEvidence: false,
+  };
+  base.reportResearch = { items: [entry], total: 1, pages: 1, page: 1, filter: 'all', reportId: base.reportId,
+    history: null, outcomes: null };
+  await page.route('**/api/v1/research/agent/tasks?limit=40&compact=true*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    const match = query.get('topicReport') === base.reportId;
+    const filter = query.get('topicFilter') || 'all';
+    return route.fulfill({ json: {
+      compact: true, tasks: [], latestFinding: null,
+      metrics: { queued: 0, running: 0, completed: 2, failed: 0, needsReview: 0, concurrency: 2 },
+      topics: { ...base.reportResearch, filter, reportId: query.get('topicReport'), items: match ? [entry] : [] },
+    } });
+  });
+  await page.goto('/autopilot');
+  const panel = page.getByRole('region', { name: '本期自主研究' });
+  await expect(panel).toContainText('条件未满足');
+  await expect(panel.getByRole('link', { name: entry.headline })).toHaveAttribute('href', '/workspace?agentTask=follow');
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await page.getByRole('button', { name: '隐藏自动驾驶金额' }).click();
+  await expect(panel).not.toContainText(entry.headline);
+  await expect(panel).not.toContainText(entry.nextCheck);
+  await panel.getByRole('link', { name: '查看全部 1 项' }).click();
+  await expect(page).toHaveURL('/agents?topicReport=report-id_01#agent-topics');
+  const section = page.locator('#agent-topics');
+  await expect(section).toContainText('本期自主研究 · 1 项');
+  await expect(section.getByRole('link', { name: '查看原报告' })).toHaveAttribute('href', '/history/report-id_01');
+  await expect(page.locator('#latest-findings')).toHaveCount(0);
+  await section.getByRole('link', { name: '条件未满足' }).click();
+  await expect(page).toHaveURL(/topicReport=report-id_01&topicFilter=missed#agent-topics/);
+  await expect(section).toContainText('条件核对 · 未满足');
+  await expect(section.getByRole('link', { name: '查看主题历史' })).toHaveAttribute('href', '/agents?topicHistory=XNAS%3AMU#agent-topics');
+  await expect(section.getByRole('link', { name: '← 返回所有主题' })).toHaveAttribute('href', '/agents#agent-topics');
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});

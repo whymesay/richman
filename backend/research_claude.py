@@ -29,6 +29,7 @@ from .research_capex import QUESTION as CAPEX_QUESTION, MAIN_REFS, CASH_REFS
 from .research_chip_signal import QUESTION as CHIP_QUESTION
 from .research_uprates import QUESTION as UPRATE_QUESTION
 from .research_funding import QUESTION as FUNDING_QUESTION
+from .research_model import MAX_RESPONSE_BYTES
 from .research_models import Input
 from .research_agent_models import AgentTrace, ClaudeReading
 from .research_receipt import ResearchReceipt, counter, pack_result, receipt, unpack_result
@@ -383,6 +384,10 @@ class ClaudeConfig:
     agent_enabled: bool = False
 
     @property
+    def installed(self) -> bool:
+        return bool(self.acp_executable or self.executable)
+
+    @property
     def configured(self) -> bool:
         return self.profile == "direct" or bool(self.provider_env)
 
@@ -394,6 +399,8 @@ class ClaudeConfig:
         # Keep the evidence cache stable so it never costs money to reopen a reading.
         terms = (key, self.enabled, self.configured, self.provider_env.get("ANTHROPIC_BASE_URL"),
                  self.per_call, self.daily, self.monthly, now.astimezone(UTC).date().isoformat(), retry)
+        if self.acp_executable:
+            terms += (self.acp_executable, self.acp_args)
         if revision != INITIAL:
             terms += (revision,)
         return sha256(json.dumps(terms).encode()).hexdigest()
@@ -469,7 +476,7 @@ def budget(db, config: ClaudeConfig, now: datetime) -> ClaudeBudget:
         policy = None
     if policy is None or not model_meter_ok(db, first):
         return ClaudeBudget(ledgerValid=False, enabled=False, profile=config.profile, configured=config.configured,
-                            installed=config.executable is not None, model=config.model, callLimitUsd=_usd(config.per_call),
+                            installed=config.installed, model=config.model, callLimitUsd=_usd(config.per_call),
                             dailyLimitUsd=_usd(config.daily), reservedUsd=0, callsToday=0, successesToday=0,
                             failedToday=0, pendingToday=0, estimatedTodayUsd=0, unpricedToday=0)
     costs = db.execute("""
@@ -505,7 +512,7 @@ def budget(db, config: ClaudeConfig, now: datetime) -> ClaudeBudget:
     current = days.get(today.isoformat(), UsageDay(day=today))
     result = ClaudeBudget(enabled=config.enabled and per_call != 0 and config.daily != 0,
                         profile=config.profile, configured=config.configured,
-                        installed=config.executable is not None, model=config.model, callLimitUsd=_usd(per_call),
+                        installed=config.installed, model=config.model, callLimitUsd=_usd(per_call),
                         dailyLimitUsd=_usd(daily), reservedUsd=current.reservedUsd, callsToday=current.calls,
                         successesToday=current.successes, failedToday=current.calls-current.successes-pending,
                         pendingToday=pending, estimatedTodayUsd=current.estimatedUsd, unpricedToday=current.unpriced,
@@ -713,11 +720,11 @@ def _invoke(config: ClaudeConfig, prompt: str, *, instructions: str = SYSTEM, sc
             instructions,
             schema or _response_schema(),
             lambda _action, _key: {},
-            with_tools=False,
+            with_tools=False, provider_env=config.provider_env,
             timeout=TIMEOUT,
         )
     command = [
-        config.executable, "--print", "--model", config.model if config.profile == "local_gateway" else MODEL, "--effort", "low", "--output-format", "json",
+        config.executable, "--print", "--model", config.model if config.profile == "local_gateway" else MODEL, "--output-format", "json",
         "--json-schema", schema or _response_schema(), "--max-turns", "1",
         "--restricted", "--safe-mode", "--tools", "", "--disable-slash-commands", "--permission-mode", "dontAsk",
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence",
@@ -726,7 +733,7 @@ def _invoke(config: ClaudeConfig, prompt: str, *, instructions: str = SYSTEM, sc
     # Claude Code uses the local login. No Richman credentials, MCP servers or working tree.
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "USER", "TMPDIR", "SystemRoot") if k in os.environ}
     env.update(config.provider_env)
-    env.update(CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", CLAUDE_CODE_MAX_OUTPUT_TOKENS="1200",
+    env.update(CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                CLAUDE_CODE_MAX_RETRIES="0", MAX_STRUCTURED_OUTPUT_RETRIES="1")
     try:
         # The CLI can include its current directory in model metadata. On POSIX
@@ -747,7 +754,7 @@ def _invoke(config: ClaudeConfig, prompt: str, *, instructions: str = SYSTEM, sc
 
 
 def _terminal(raw, returncode):
-    if len(raw) > 262144:
+    if len(raw) > MAX_RESPONSE_BYTES:
         raise ClaudeError("claude_invalid_response")
     result = json.loads(raw)
     # Some local installations emit the entire event array, including system

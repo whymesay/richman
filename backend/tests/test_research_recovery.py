@@ -19,7 +19,7 @@ from backend.research import ResearchEngine, next_run
 from backend.research_materials import ResearchMaterial, filing_financials
 from backend.research_models import MonitorDraft, ThesisDraft, ThesisHypothesis
 from backend.research_sources import SourceBatch, SourceDocument
-from backend.research_store import ResearchStore
+from backend.research_store import ResearchConflict, ResearchStore
 from backend.tests.test_research_materials import CIK, QUARTER, QUARTER_URL, quarter_html
 from backend.tests.test_research_terminal import timing_snapshot
 
@@ -44,6 +44,60 @@ class ResearchRecoveryTest(IsolatedAsyncioTestCase):
         sources = Mock(collect=Mock(return_value=SourceBatch()))
         return ResearchEngine(ResearchStore(self.database), {MU: instrument} if priced else {}, lambda _: snapshot,
                               sources=sources, clock=lambda: self.now)
+
+    async def test_first_publication_retries_without_blocking_due_monitors_or_reseeding(self):
+        engine = self.make_engine(priced=True)
+        engine.automatic = True
+        self.addCleanup(engine.store.close)
+        original = engine._produce
+        attempts = []
+        ticks = []
+
+        async def produce(run, *args):
+            attempts.append(run)
+            if len(attempts) <= 2:
+                raise TimeoutError
+            return await original(run, *args)
+
+        real_sleep = asyncio.sleep
+
+        async def advance(seconds):
+            if seconds != 30:
+                return await real_sleep(seconds)
+            ticks.append(self.now)
+            self.now += timedelta(seconds=30)
+            if len(ticks) == 5:
+                engine.automatic = False
+
+        with patch.object(engine, "seed_monitors", wraps=engine.seed_monitors) as seed, \
+                patch.object(engine, "_produce", produce), patch.object(engine, "_run_due_monitors") as due, \
+                patch("backend.research.asyncio.sleep", advance):
+            await engine._loop(self.markets)
+        self.assertEqual([run.startedAt for run in attempts], [ticks[0], ticks[1], ticks[3]])
+        self.assertEqual([run.retryAttempt for run in attempts], [0, 1, 2])
+        self.assertTrue(all(run.bootstrap for run in attempts))
+        self.assertEqual(seed.call_count, 1)
+        self.assertEqual(due.await_count, 5)
+        self.assertEqual(engine.store.latest().id, attempts[-1].id)
+
+    async def test_initial_backoff_survives_restarts_and_manual_publication_wins(self):
+        first = self.make_engine(priced=True)
+        self.addCleanup(first.store.close)
+        run = first.store.claim("close", self.now, None, None, bootstrap=True)
+        with self.assertRaisesRegex(ResearchConflict, "research_running"):
+            first.store.claim("close", self.now, None, None, bootstrap=True)
+        first.store.finish(run, self.now, status="failed", reason="research_failed")
+        second = self.make_engine(priced=True)
+        self.addCleanup(second.store.close)
+        self.now += timedelta(seconds=29)
+        with self.assertRaisesRegex(ResearchConflict, "initial_report_backoff"):
+            second.store.claim("close", self.now, None, None, bootstrap=True)
+        manual = await second.run("close", self.markets)
+        self.now += timedelta(minutes=1)
+        with self.assertRaisesRegex(ResearchConflict, "initial_report_exists"):
+            first.store.claim("close", self.now, None, None, bootstrap=True)
+        self.assertEqual(first.store.latest().id, manual.id)
+        self.assertEqual(len(first.store.history(10)), 1)
 
     def test_intraday_schedule_anchors_to_the_open_without_crossing_short_sessions_or_dst(self):
         task = MonitorDraft(name="美股盘中", trigger="intraday", intervalMinutes=30)

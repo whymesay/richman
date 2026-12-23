@@ -148,7 +148,7 @@ def _select(db, leads, now, config, *, agent_enabled):
         else:
             if row[0] == "linked" or (agent_enabled and agent.forecast_study(db, lead, now)):
                 status = "linked"
-            elif config.profile != "local_gateway" or not config.enabled or not config.configured or not config.executable:
+            elif config.profile != "local_gateway" or not config.enabled or not config.configured or not config.installed:
                 status = "disabled"
             elif limit == 0:
                 status = "local"
@@ -211,7 +211,7 @@ def _report(store, token, now, config, clock, *, aihot_enabled=False):
         if agent_enabled:
             cap = policy(db).dailyCalls
             if (not chosen and config.enabled and config.profile == "local_gateway"
-                    and config.configured and config.executable and (cap is None or count(db, now, "model") < cap)):
+                    and config.configured and config.installed and (cap is None or count(db, now, "model") < cap)):
                 pending = pending or agent.extend(store, db, batch, now, leads)
                 if pending:
                     chosen, prior = pending

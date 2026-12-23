@@ -1,5 +1,5 @@
 import { formatChange, formatPrice } from '../shared/price';
-import { useEffect, useId, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
 import { FileSearch } from 'lucide-react';
 import { Form, Link, isRouteErrorResponse, useLocation, useNavigation, useNavigationType, useRevalidator, useRouteError, useSearchParams } from 'react-router';
@@ -11,11 +11,13 @@ import { sourceLabel } from '../shared/sourceLabel';
 import { SearchField } from '../shared/search-field';
 import { RetryButton, StatePanel } from '../shared/states';
 import { Notice, TableFrame } from '../shared/surfaces';
+import { TrendLine } from '../shared/TrendLine';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
+import { formatVolume } from '../stocks/display';
 import { researchApi } from './api';
 import type { ClaimSource } from './api';
-import type { CalendarRelease, Claim, CounterEvidenceDecision, CounterEvidenceRef, Evidence, FinancialEvent, Method, ModelDiagnostic,
+import type { AgentIssue, CalendarRelease, Claim, CounterEvidenceDecision, CounterEvidenceRef, Evidence, FinancialEvent, Method, ModelDiagnostic,
   Monitor, Nature, Period, ReportClaimRef, ResearchMaterial, Thesis, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
 import { describeMacroSource } from './macroSources';
 import { citedInstruments, claimAnchor, claimDraftPath, claimPath, counterEvidenceDraftPath, dispositionLabel, eventDraftPath } from './researchActions';
@@ -119,11 +121,20 @@ export function labelSymbol(value: string) {
 export function MethodLabel({ method }: { method: Method }) {
   return <span className="research-tag">{method === 'local_model' ? '自部署模型' : '本地规则'}</span>;
 }
-export function modelDiagnosticLabel({ status, httpStatus }: ModelDiagnostic) {
+export const modelIssueLabel: Record<AgentIssue, string> = {
+  credentials: '模型鉴权失败。', configuration: '模型拒绝请求，请核对配置。', rate_limit: '模型服务限流。',
+  timeout: '模型响应超时。', unavailable: '模型服务暂时无法连接。',
+};
+
+export function modelDiagnosticLabel({ status, httpStatus, cooldown }: ModelDiagnostic) {
+  if (cooldown) return <>{modelIssueLabel[cooldown.reason]}
+    {httpStatus !== null && <>HTTP {httpStatus}。</>}
+    本期记录的最早重试时间为 <UtcTime value={cooldown.until} seconds />。
+  </>;
   return httpStatus === null ? modelStatusLabel[status] : `${modelStatusLabel[status]}（${httpStatus}）。`;
 }
 export function Panel({ title, action, headingId, children }: PropsWithChildren<{ title: string; action?: ReactNode; headingId?: string }>) {
-  return <section className="research-panel"><div className="research-panel-heading">
+  return <section className="research-panel" aria-labelledby={headingId}><div className="research-panel-heading">
     <h2 id={headingId} tabIndex={headingId ? -1 : undefined}>{title}</h2>{action}</div>{children}</section>;
 }
 
@@ -142,21 +153,25 @@ export function DataTable({ labels, children, caption, stickyFirst, numericColum
   );
 }
 
+export const EvidenceNumbers = createContext<ReadonlyMap<string, number> | null>(null);
+
 export type EvidenceLinkFor = (id: string) => Pick<LinkProps, 'to' | 'state' | 'replace' | 'preventScrollReset'>;
 
 export function EvidenceLinks({ ids, evidence = [], reportId, evidenceLink, iconOnly }: {
   ids: string[]; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor; iconOnly?: boolean;
 }) {
+  const numbers = useContext(EvidenceNumbers);
   if (!ids.length) return null;
   const titles = new Map(evidence.map((item) => [item.id, item.title]));
   const query = reportId ? `?reportId=${encodeURIComponent(reportId)}` : '';
-  return <span className="research-citations">{[...new Set(ids)].map((id, index) => (
-    <Link {...(evidenceLink?.(id) ?? { to: `/history/evidence/${encodeURIComponent(id)}${query}` })}
+  return <span className="research-citations">{[...new Set(ids)].map((id, index) => {
+    const number = numbers?.get(id) ?? index + 1;
+    return <Link {...(evidenceLink?.(id) ?? { to: `/history/evidence/${encodeURIComponent(id)}${query}` })}
       title={iconOnly ? `查看证据 · ${titles.get(id) ?? id}` : titles.get(id)}
-      key={id} aria-label={`证据 ${index + 1}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>
-      {iconOnly ? <FileSearch aria-hidden="true" size={16} /> : index + 1}
-    </Link>
-  ))}</span>;
+      key={id} aria-label={`证据 ${number}${titles.has(id) ? ` · ${titles.get(id)}` : ''}`}>
+      {iconOnly ? <FileSearch aria-hidden="true" size={16} /> : numbers ? `E${number}` : number}
+    </Link>;
+  })}</span>;
 }
 
 function MaterialDetails({ material, nature }: { material: ResearchMaterial; nature: Nature | null }) {
@@ -207,9 +222,127 @@ function MaterialDetails({ material, nature }: { material: ResearchMaterial; nat
   </>;
 }
 
+const smallRate = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 10 });
+
+export function evidenceValue(item: Pick<Evidence, 'value' | 'unit' | 'kind'>) {
+  if (item.value == null) return '—';
+  if (item.unit === 'probability') return ratio(item.value);
+  const reference = item.unit === '倍' ? 1 : 0;
+  // Rounded output must never say a displayed zero is above or below zero.
+  const nearReference = item.kind === 'calculation' && item.value !== reference
+    && Math.abs(item.value - reference) < 0.005;
+  const number = item.kind === 'price' ? formatPrice(item.value)
+    : item.kind === 'volume' ? formatVolume(item.value)
+    : item.kind === 'derivative' && item.unit === '%' && Math.abs(item.value) >= 1e-10 ? smallRate.format(item.value)
+    : item.kind === 'derivative' && item.unit === '%' && item.value !== 0 ? String(item.value)
+    : nearReference ? String(item.value) : formatNumber(item.value);
+  const unit = item.unit === 'percent' ? '%' : item.unit === 'value' ? null : item.unit;
+  return unit ? number + ' ' + unit : number;
+}
+
+function VolumeInputs({ samples, unit, evidenceLink }: {
+  samples: { id: string; day: string; value: number }[]; unit: string; evidenceLink: EvidenceLinkFor;
+}) {
+  const current = samples[samples.length - 1];
+  const previous = samples.slice(0, -1);
+  const mean = previous.reduce((sum, row) => sum + row.value / previous.length, 0);
+  const peak = Math.max(...samples.map(row => row.value));
+  const percent = (value: number) => `${peak ? 100 * (value / peak) : 0}%`;
+  return <>
+    <figure className="agent-close-history">
+      <figcaption>成交量 · {unit}　虚线为此前 {previous.length} 期均量</figcaption>
+      <div className="agent-volume-bars" aria-hidden="true">
+        {samples.map(row => <span key={row.id} style={{ height: percent(row.value) }} />)}
+        <i style={{ bottom: percent(mean) }} />
+      </div>
+      <div><span>{samples[0].day}</span><span>当期 {current.day}</span></div>
+    </figure>
+    <DataTable caption="成交量倍数的逐日输入" labels={['日期', `成交量（${unit}）`, '用途']} numericColumns={[1]}>
+      {samples.map(row => <tr key={row.id}>
+        <th scope="row"><Link className="text-link" {...evidenceLink(row.id)}>{row.day}</Link></th>
+        <td className="table-number">{Number.isInteger(row.value) ? formatVolume(row.value) : row.value}</td>
+        <td>{row === current ? '当期' : '计算均量'}</td>
+      </tr>)}
+    </DataTable>
+  </>;
+}
+
+function CalculationInputs({ ids, evidence, reportId, evidenceLink }: {
+  ids: string[]; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
+}) {
+  const fallback = <p>计算输入（按公式顺序）
+    <EvidenceLinks ids={ids} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></p>;
+  if (!evidenceLink || !evidence || (ids.length < 6 && ids.length !== 2)) return fallback;
+  const byId = new Map(evidence.map(item => [item.id, item]));
+  const first = byId.get(ids[0]);
+  if (ids.length === 2) {
+    const previous = byId.get(ids[1]);
+    const before = previous?.calculation?.inputEvidenceIds;
+    const after = first?.calculation?.inputEvidenceIds;
+    if (!previous?.calculation || !first?.calculation || !before || !after ||
+      ![6, 21, 61].includes(before.length) || before.length !== after.length || before.at(-1) !== after[0] ||
+      first.unit !== '%' || previous.unit !== '%' || first.value == null || previous.value == null ||
+      first.calculation.formula !== previous.calculation.formula || first.source !== previous.source ||
+      first.instruments.length !== 1 || previous.instruments.length !== 1 ||
+      first.instruments[0] !== previous.instruments[0]) return fallback;
+    const baseline = byId.get(before[0])?.eventDate;
+    const boundary = byId.get(after[0])?.eventDate;
+    const last = byId.get(after[after.length - 1])?.eventDate;
+    if (!baseline || !boundary || !last || baseline >= boundary || boundary >= last ||
+      previous.eventDate !== boundary || first.eventDate !== last) return fallback;
+    return <DataTable caption="相邻窗口的风险指标" labels={['窗口', '起止收盘日', '指标值']} numericColumns={[2]}>
+      {([['前期', baseline, previous], ['本期', boundary, first]] as const).map(([label, start, row]) => <tr key={row.id}>
+        <th scope="row"><Link className="text-link" {...evidenceLink(row.id)}>{label} · {before.length - 1} 期</Link></th>
+        <td>{start} 至 {row.eventDate}</td>
+        <td className="table-number">{evidenceValue(row)}</td>
+      </tr>)}
+    </DataTable>;
+  }
+  if (first?.kind === 'volume' && first.unit && ids.length === 21) {
+    const samples: { id: string; day: string; value: number }[] = [];
+    for (const id of ids) {
+      const item = byId.get(id);
+      const previous = samples.at(-1);
+      if (!item?.eventDate || item.kind !== 'volume' || item.value == null || item.value < 0 ||
+        item.source !== first.source || item.unit !== first.unit || item.instruments.length !== 1 ||
+        item.instruments[0] !== first.instruments[0] || (previous && previous.day >= item.eventDate)) return fallback;
+      samples.push({ id, day: item.eventDate, value: item.value });
+    }
+    return <VolumeInputs samples={samples} unit={first.unit} evidenceLink={evidenceLink} />;
+  }
+  const bars: { id: string; day: string; close: number; change: number | null; drawdown: number }[] = [];
+  let peak = 0;
+  for (const id of ids) {
+    const item = byId.get(id);
+    const previous = bars.at(-1);
+    if (!first || !item?.eventDate || item.kind !== 'price' || item.value == null || item.value <= 0 ||
+      item.source !== first.source || item.unit !== first.unit || item.instruments.length !== 1 ||
+      item.instruments[0] !== first.instruments[0] || (previous && previous.day >= item.eventDate)) return fallback;
+    peak = Math.max(peak, item.value);
+    bars.push({ id, day: item.eventDate, close: item.value, drawdown: item.value / peak - 1,
+      change: previous ? item.value / previous.close - 1 : null });
+  }
+  return <>
+    <figure className="agent-close-history">
+      <figcaption>窗口收盘价 · {first?.unit}</figcaption>
+      <TrendLine bars={bars} />
+      <div><span>{bars[0].day}</span><span>{bars.at(-1)?.day}</span></div>
+    </figure>
+    <DataTable caption="风险计算使用的逐日收盘价" labels={['交易日', '收盘价', '日收益', '回撤']} numericColumns={[1, 2, 3]}>
+      {bars.map(bar => <tr key={bar.id}>
+        <th scope="row"><Link className="text-link" {...evidenceLink(bar.id)}>{bar.day}</Link></th>
+        <td className="table-number">{bar.close}</td>
+        <td className="table-number">{ratio(bar.change)}</td>
+        <td className="table-number">{ratio(bar.drawdown)}</td>
+      </tr>)}
+    </DataTable>
+  </>;
+}
+
 export function EvidenceRow({ item, evidence, reportId, evidenceLink, embedded = false }: {
   embedded?: boolean; item: Evidence; evidence?: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor;
 }) {
+  const number = useContext(EvidenceNumbers)?.get(item.id);
   const url = safeSourceUrl(item.url);
   const local = item.url?.match(/^\/(?:stocks|crypto|prediction-markets|api\/v1\/demo\/news)\/[\w%:.-]+$/)?.[0];
   const { filing, calculation } = item;
@@ -221,10 +354,11 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink, embedded =
   return (
     <li className="research-list-item">
       <div className="research-row-title">
+        {number != null && <span className="research-tag">E{number}</span>}
         {url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{item.title} ↗</a>
           : local?.startsWith('/api/') ? <a className="text-link" href={local} target="_blank" rel="noreferrer">{item.title} ↗</a>
             : local ? <Link className="text-link" to={local}>{item.title}</Link> : <strong>{item.title}</strong>}
-        {item.value !== null && <strong>{item.kind === 'price' ? formatPrice(item.value) : formatNumber(item.value)} {item.unit}</strong>}
+        {item.value !== null && <strong>{evidenceValue(item)}</strong>}
       </div>
       <p className="research-muted">{sourceLabel[item.source] ?? item.source} {item.eventDate && `· ${item.eventDate}`} {item.publishedAt && <>· 发布 <UtcTime value={item.publishedAt} /></>}</p>
       {item.observedAt && <p className="research-muted">采集 <UtcTime value={item.observedAt} /></p>}
@@ -273,8 +407,8 @@ export function EvidenceRow({ item, evidence, reportId, evidenceLink, embedded =
                 href={`${researchApi}/evidence/${encodeURIComponent(item.id)}${reportId ? `?reportId=${encodeURIComponent(reportId)}` : ''}`}>
                 查看完整精度数据（JSON） ↗</a></p>}
             </>)}
-        {calculation.inputEvidenceIds.length > 0 && <p>计算输入（按公式顺序）
-          <EvidenceLinks ids={calculation.inputEvidenceIds} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></p>}
+        {calculation.inputEvidenceIds.length > 0 && <CalculationInputs ids={calculation.inputEvidenceIds}
+          evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} />}
       </>}
     </li>
   );
@@ -295,14 +429,16 @@ function ClaimContent({ item, evidence, reportId, evidenceLink }: {
   </>;
 }
 
-export function Claims({ items, evidence, reportId, evidenceLink, section }: {
+export function Claims({ items, evidence, reportId, evidenceLink, section, annotation }: {
   items: Claim[]; evidence: Evidence[]; reportId?: string; evidenceLink?: EvidenceLinkFor; section?: ReportClaimRef['section'];
+  annotation?: (item: Claim) => ReactNode;
 }) {
   if (!items.length) return <p className="research-muted">暂无可引用的结论。</p>;
   return <ul className="research-claims">{items.map((item, claimIndex) => {
     const reference = reportId && section ? { reportId, section, claimIndex } : null;
     return <li key={claimIndex} id={section && claimAnchor(section, claimIndex)} tabIndex={section ? -1 : undefined}>
       <span className="research-claim-copy"><ClaimContent item={item} evidence={evidence} reportId={reportId} evidenceLink={evidenceLink} /></span>
+      {annotation?.(item)}
       {reference && item.evidenceIds.length > 0 && <div className="research-actions research-claim-actions">
         <Link className="text-link" to={claimDraftPath('/agents', reference)}>建立监控</Link>
         {citedInstruments(evidence, item.evidenceIds).length > 0 &&

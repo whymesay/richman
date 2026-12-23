@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS news_import(kind TEXT PRIMARY KEY, cursor INTEGER NOT
 CREATE TABLE IF NOT EXISTS news_budget(day TEXT PRIMARY KEY, requests INTEGER NOT NULL);
 """
 type State = Literal["pending", "ready", "retry", "failed", "fetching"]
+FIRST_READS_PER_RECHECK = 4
 
 
 class ArticleVersion(BaseModel):
@@ -189,6 +190,7 @@ class NewsArchive:
         self.clock = clock
         self.offline = offline
         self._checking = Lock()
+        self._first_reads = 0
 
     @property
     def enabled(self):
@@ -368,11 +370,20 @@ class NewsArchive:
             row = db.execute(f"""SELECT a.id,a.url,a.attempts FROM news_manual m
                 JOIN news_article a ON a.id=m.article WHERE {eligible} ORDER BY m.seq LIMIT 1""", args).fetchone()
             if not row:
-                row = db.execute(f"""SELECT a.id,a.url,a.attempts FROM news_article a
-                    WHERE {eligible} ORDER BY a.due,a.rowid LIMIT 1""", args).fetchone()
+                # A flood of 24-hour rechecks must not block new disclosures.
+                # Keep FIFO within each class and leave room for revisions.
+                prefer_new = self._first_reads < FIRST_READS_PER_RECHECK
+                row = db.execute(f"""
+                    SELECT a.id,a.url,a.attempts,v.origin='metadata'
+                    FROM news_article a JOIN news_version v ON v.seq=a.current
+                    WHERE {eligible}
+                    ORDER BY ((v.origin='metadata')=?) DESC,a.due,a.rowid LIMIT 1
+                """, (*args, prefer_new)).fetchone()
+                if row:
+                    self._first_reads = self._first_reads + 1 if row[3] else 0
             if not row:
                 return
-            article, url, attempts = row
+            article, url, attempts = row[:3]
             db.execute("UPDATE news_article SET state='fetching',lease=?,due=? WHERE id=?",
                        (token, (now + timedelta(minutes=2)).isoformat(), article))
         content = None

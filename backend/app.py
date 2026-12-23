@@ -93,10 +93,12 @@ def create_app(
     async def lifespan(app: FastAPI):
         try:
             async with prediction_lifespan(app), app.state.research.schedule(app.state.prediction_markets):
-                await app.state.agent_tasks.start()
-                yield
+                try:
+                    await app.state.agent_tasks.start()
+                    yield
+                finally:
+                    await app.state.agent_tasks.close()
         finally:
-            await app.state.agent_tasks.close()
             app.state.research.store.close()
             if app.state.research.public_store is not app.state.research.store:
                 app.state.research.public_store.close()
@@ -393,11 +395,14 @@ def create_app(
         minute_closes=minute_closes, credentials=credential_store, feed_preferences=feed_preferences, integrations=integrations,
         web_push=app.state.web_push,
     )
+    if market_services is not None and not demo_data_enabled() and not store.read_only:
+        from .research_agent_acquisition import Acquisition
+        app.state.research.acquisition = Acquisition(app.state.research)
     app.state.agent_tasks = ResearchTaskManager(
         lambda: app.state.research,
         lambda: getattr(app.state, "prediction_markets", None),
         app.state.research.store,
-        clock=app.state.research.now,
+        clock=lambda: app.state.research.now(),
         model_getter=lambda: app.state.research.local_model or app.state.research.acp_agent_model,
     )
     app.include_router(prediction_router)

@@ -48,6 +48,8 @@ test('generates a demo report and reopens its archived evidence', async ({ page 
   await expect(savedReport).toHaveAttribute('href', savedReportPath);
   await savedReport.click();
   await expect(main.getByRole('heading', { name: '盘后研究记录' })).toBeVisible();
+  await expect(main.getByRole('link', { name: '查看本期自主研究' })).toHaveAttribute('href',
+    `/agents?topicReport=${reportId}#agent-topics`);
   await expect(headline).toHaveText(title);
   await citation.click();
   await expect(page).toHaveURL(evidenceUrl);

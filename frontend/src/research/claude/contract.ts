@@ -182,7 +182,7 @@ export interface AgentTrace {
     refs: string[];
   }[];
   evidence: { ref: string; topic: string; fact: PublicFact }[];
-  turns: number;
+  turns: number | null;
   previousId: string | null;
   recoveryOf?: string | null;
   priorDate: string | null;

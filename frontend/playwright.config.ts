@@ -13,7 +13,7 @@ export default defineConfig({
   use: { baseURL: preview, browserName: 'chromium', trace: 'retain-on-failure' },
   webServer: [
     {
-      command: `bash frontend/e2e/start-backend.sh ${backendPort}`,
+      command: `bash frontend/e2e/start-backend.sh ${backendPort} ${previewPort}`,
       cwd: fileURLToPath(new URL('..', import.meta.url)),
       url: `${backend}/api/v1/research/status`,
       gracefulShutdown,

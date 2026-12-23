@@ -64,7 +64,7 @@ export interface Study {
   assessment: { view: 'support' | 'challenge' | 'unknown'; nextDays: number;
     points: { topic: Topic; text: string; refs: string[]; ticker: string | null }[] };
 }
-export interface Automation { paused: boolean; dailyCalls: number; revision: number }
+export interface Automation { paused: boolean; dailyCalls: number | null; revision: number }
 export interface AgentState {
   settings: Automation; provider: string | null; model: string | null; enabled: boolean; globalPause: boolean;
   tracked: boolean; pinned: boolean; used: number; state: string; issue: string | null; checkedAt: string | null;

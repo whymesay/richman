@@ -1,10 +1,11 @@
 import sqlite3
 import time
-from collections.abc import Collection, Generator, Iterator
+from collections.abc import Callable, Collection, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
+from itertools import islice
 from json import dumps, loads
 from pathlib import Path
 from threading import Lock
@@ -17,6 +18,7 @@ from . import research_macro_archive as cpi_archive
 from .company_records import COMPANY_SCHEMA
 from .news_archive import SCHEMA as NEWS_SCHEMA
 from .models import Instrument, Overview
+from .research_agent_archive import MAX_AGE, read_agent_result
 from .research_claude import CLAUDE_SCHEMA
 from .research_radar_store import RADAR_SCHEMA
 from .research_public import PUBLIC_SCHEMA
@@ -30,8 +32,10 @@ from .research_earnings_archive import EARNINGS_SCHEMA
 from . import research_positions as positions_db
 from .research_positions import POSITIONS_SCHEMA
 from .research_metrics import BacktestResult, PortfolioPosition, Prediction, PredictionEvaluation, backtest_direction
+from .research_model import ModelReadError, model_failure, service_id
 from .research_models import (
-    AnswerPage, AnswerSummary, EvidenceItem, FinancialEvent, MarketMark, ModelDiagnostic, Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
+    AnswerPage, AnswerSummary, EvidenceItem, FinancialEvent, MarketMark, ModelCooldown, ModelDiagnostic,
+    Monitor, MonitorDraft, MonitorEdit, Nature, NotificationDelivery, ReportSummary,
     AgentTaskRequest, AgentTaskResult, ResearchPeriod, ResearchReport, RunRecord, SavedCounterEvidenceDecision, StoredEventAnalysis,
     StoredFinancialEvent, StoredRun, Thesis, ThesisDraft, ThesisEdit, WorkspaceResult,
 )
@@ -74,9 +78,46 @@ CREATE TABLE IF NOT EXISTS autopilot_push_event (
 CREATE TABLE IF NOT EXISTS research_agent_task (
     id TEXT PRIMARY KEY, created TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL, request TEXT,
     priority INTEGER NOT NULL DEFAULT 50, attempts INTEGER NOT NULL DEFAULT 0,
-    available_at TEXT, lease_until TEXT, worker_id TEXT
+    available_at TEXT, lease_until TEXT, worker_id TEXT, isolated INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS research_agent_task_created ON research_agent_task(created DESC);
+CREATE INDEX IF NOT EXISTS research_agent_task_recent ON research_agent_task(status, created DESC, id DESC);
+CREATE TABLE IF NOT EXISTS research_agent_control (
+    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL DEFAULT 0,
+    paused INTEGER NOT NULL DEFAULT 0, allow_acp INTEGER NOT NULL DEFAULT 0,
+    last_report TEXT, scanned TEXT, topics INTEGER, acp_route TEXT, article_seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS research_agent_backoff (
+    service TEXT PRIMARY KEY, until TEXT NOT NULL, reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS research_agent_source (
+    version TEXT PRIMARY KEY, report_id TEXT NOT NULL REFERENCES research_report(id),
+    topic TEXT NOT NULL, checked TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS research_agent_source_lookup ON research_agent_source(report_id,topic,checked DESC);
+CREATE TABLE IF NOT EXISTS research_agent_web_raw (
+    digest TEXT PRIMARY KEY, body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS research_agent_web_search (
+    version TEXT PRIMARY KEY, report_id TEXT NOT NULL REFERENCES research_report(id),
+    topic TEXT NOT NULL, searched TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS research_agent_web_lookup ON research_agent_web_search(report_id,topic,searched DESC);
+CREATE TABLE IF NOT EXISTS research_agent_source_job (
+    report_id TEXT NOT NULL REFERENCES research_report(id), topic TEXT NOT NULL, owner TEXT NOT NULL,
+    retry_at TEXT NOT NULL, PRIMARY KEY(report_id,topic)
+);
+CREATE TABLE IF NOT EXISTS research_agent_pending (
+    topic TEXT PRIMARY KEY, priority INTEGER NOT NULL, observed TEXT NOT NULL,
+    fingerprint TEXT NOT NULL, origin TEXT NOT NULL, kinds TEXT NOT NULL, first_seen TEXT
+);
+CREATE TABLE IF NOT EXISTS research_agent_origin (
+    task_id TEXT PRIMARY KEY REFERENCES research_agent_task(id),
+    topic TEXT NOT NULL, fingerprint TEXT NOT NULL, report_id TEXT NOT NULL REFERENCES research_report(id),
+    UNIQUE(topic, fingerprint)
+);
+CREATE INDEX IF NOT EXISTS research_agent_topic ON research_agent_origin(topic);
+CREATE INDEX IF NOT EXISTS research_agent_report ON research_agent_origin(report_id);
 CREATE TABLE IF NOT EXISTS research_delivery (
     signal_id TEXT NOT NULL, channel_id TEXT NOT NULL, report_id TEXT NOT NULL REFERENCES research_report(id),
     channel TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
@@ -223,6 +264,134 @@ def _row(row: sqlite3.Row | None, model: type[Model]) -> Model | None:
 
 def _rows(cursor: sqlite3.Cursor, model: type[Model]) -> list[Model]:
     return [model.model_validate_json(row[0]) for row in cursor]
+
+
+_RECOVERY_NOTICE = "进程重启后已恢复任务，任务将从最新请求重新执行。"
+
+# A manual retry of an old hypothesis must not race a later assignment on the same topic.
+_SUPERSEDED = """EXISTS (
+    SELECT 1 FROM research_agent_origin o JOIN research_agent_origin newer
+    ON newer.topic=o.topic AND newer.rowid>o.rowid WHERE o.task_id=research_agent_task.id
+)"""
+
+
+def _task_timestamp(value) -> datetime | None:
+    # A damaged scheduling field must not make unrelated rows unreadable or
+    # turn an unknown instant into the current time.
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed.astimezone(UTC) if parsed.tzinfo else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _agent_view(row) -> AgentTaskResult | None:
+    task_id, created, status, data, newer, topic, report_id = row
+    task = read_agent_result(data, task_id, status, topic=topic, report_id=report_id)
+    if not task:
+        # Never publish corrupt content or silently reconstruct its original permissions.
+        stamp = _task_timestamp(created)
+        if stamp is None or not isinstance(task_id, str):
+            return None
+        return AgentTaskResult(id=task_id, createdAt=stamp, question="无法校验任务归档", status="failed",
+                               rounds=0, toolCalls=0, retryBlocked="invalid_archive")
+    if newer and not task.retryBlocked and status in ("failed", "needs_review", "cancelled"):
+        task.retryBlocked = "superseded"
+    return task
+
+
+def _isolate_agent_task(db, task_id: str) -> None:
+    # Preserve raw bytes for local recovery. Never infer isolation from the embedded
+    # status, which might itself be a malformed or expired version of the task.
+    db.execute("""UPDATE research_agent_task SET status='failed',isolated=1,available_at=NULL,worker_id=NULL,lease_until=NULL
+                  WHERE id=? AND status IN ('queued','running')""", (task_id,))
+
+
+def _expire_queued(db, task: AgentTaskResult, now: datetime) -> bool:
+    """Retire only queued automatic work under the same lock as dispatch or claim."""
+    origin = task.origin
+    if not origin or (origin.reportAsOf or origin.asOf) >= now - MAX_AGE:
+        return False
+    expired = task.model_copy(update={
+        "status": "cancelled", "retryBlocked": "expired", "nextRetryAt": None, "waitingForEvidence": False,
+        "limitations": [*task.limitations, "排队期间原报告已超过 48 小时，任务已取消。"],
+    })
+    if not db.execute("""
+        UPDATE research_agent_task SET status='cancelled',data=?,available_at=NULL,lease_until=NULL,worker_id=NULL
+        WHERE id=? AND status='queued'
+    """, (expired.model_dump_json(), task.id)).rowcount:
+        return False
+    # Release only this scheduling key. A fresh report may legitimately
+    # repeat a slow-moving observation that was never investigated.
+    db.execute("UPDATE research_agent_origin SET fingerprint=? WHERE task_id=?", (key("expired", task.id), task.id))
+    return True
+
+
+_STALE_QUEUE = """
+    FROM research_agent_task t JOIN research_agent_origin o ON o.task_id=t.id
+    JOIN research_report r ON r.id=o.report_id WHERE t.status='queued' AND r.created<?
+"""
+
+
+def has_stale_queue(db, now: datetime) -> bool:
+    return bool(db.execute("SELECT 1 " + _STALE_QUEUE + " LIMIT 1", (_iso(now - MAX_AGE),)).fetchone())
+
+
+def expire_stale_queue(db, now: datetime) -> None:
+    rows = db.execute("SELECT t.id,t.data,o.topic,o.report_id,r.created " + _STALE_QUEUE,
+                      (_iso(now - MAX_AGE),)).fetchall()
+    for task_id, data, topic, report_id, created in rows:
+        task = read_agent_result(data, task_id, "queued", topic=topic, report_id=report_id)
+        if not task or _task_timestamp(created) != (task.origin.reportAsOf or task.origin.asOf):
+            _isolate_agent_task(db, task_id)
+            continue
+        _expire_queued(db, task, now)
+
+
+# SQLite orders a damaged timestamp such as "unknown" after every valid
+# ISO timestamp. Do not allow it to reserve a worker or hide a job forever.
+_LEASE_TIME = "lease_until GLOB '????-??-??T*' AND julianday(lease_until) IS NOT NULL"
+_DUE_TASK = """(available_at IS NULL OR available_at <= ? OR julianday(available_at) IS NULL
+               OR available_at NOT GLOB '????-??-??T*')"""
+_EXPIRED_TASK = f"lease_until IS NOT NULL AND (lease_until <= ? OR NOT ({_LEASE_TIME}))"
+
+
+def _requeue_running(db, now: datetime, *, expired: bool = False, owner: str | None = None) -> list[AgentTaskResult]:
+    """Recover running rows under the caller's write lock without repairing corrupt identities or statuses."""
+    if expired:
+        where, args = _EXPIRED_TASK, (_iso(now),)
+    elif owner is not None:
+        where, args = "worker_id = ?", (owner,)
+    else:
+        where, args = "lease_until IS NULL", ()
+    rows = db.execute(f"""
+        SELECT id, data, attempts, lease_until FROM research_agent_task
+        WHERE status = 'running' AND {where} ORDER BY priority DESC, created, id
+    """, args).fetchall()
+    recovered = []
+    for task_id, data, attempts, lease in rows:
+        try:
+            state = AgentTaskResult.model_validate_json(data)
+            if (state.id != task_id or state.status != "running" or state.attempts != attempts or state.retryBlocked
+                    or state.archiveWarnings or state.archiveCorrections or state.evidenceNumbers
+                    or lease is not None and _task_timestamp(lease) is None):
+                raise ValueError
+        except (TypeError, ValueError):
+            _isolate_agent_task(db, task_id)
+            continue
+        state = state.model_copy(update={
+            "status": "queued", "nextRetryAt": None,
+            "limitations": list(dict.fromkeys([*state.limitations, _RECOVERY_NOTICE])),
+        })
+        db.execute("""
+            UPDATE research_agent_task
+            SET status = 'queued', data = ?, available_at = ?, lease_until = NULL, worker_id = NULL
+            WHERE id = ? AND status = 'running'
+        """, (state.model_dump_json(), _iso(now), task_id))
+        recovered.append(state)
+    return recovered
 
 
 def _calendar_subscriptions(db: sqlite3.Connection) -> list[CalendarSubscription]:
@@ -431,6 +600,17 @@ class ResearchStore:
                         db.execute("ALTER TABLE research_agent_task ADD COLUMN lease_until TEXT")
                     if "worker_id" not in task_columns:
                         db.execute("ALTER TABLE research_agent_task ADD COLUMN worker_id TEXT")
+                    if "isolated" not in task_columns:
+                        db.execute("ALTER TABLE research_agent_task ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0")
+                    pending_columns = {row[1] for row in db.execute("PRAGMA table_info(research_agent_pending)")}
+                    if "first_seen" not in pending_columns:
+                        db.execute("ALTER TABLE research_agent_pending ADD COLUMN first_seen TEXT")
+                        db.execute("UPDATE research_agent_pending SET first_seen=observed")
+                    control_columns = {row[1] for row in db.execute("PRAGMA table_info(research_agent_control)")}
+                    if "acp_route" not in control_columns:
+                        db.execute("ALTER TABLE research_agent_control ADD COLUMN acp_route TEXT")
+                    if "article_seq" not in control_columns:
+                        db.execute("ALTER TABLE research_agent_control ADD COLUMN article_seq INTEGER NOT NULL DEFAULT 0")
                     # Create this index only after legacy archives have received
                     # the priority column. SQLite evaluates CREATE INDEX before
                     # the migration block when it is part of the schema script.
@@ -699,10 +879,26 @@ class ResearchStore:
             db.executemany("INSERT INTO research_calendar_subscription VALUES (?, ?)",
                            ((index, subscription.model_dump_json()) for index, subscription in enumerate(subscriptions)))
 
-    def claim(self, period: ResearchPeriod, now: datetime, task: Monitor | None, next_at: datetime | None) -> StoredRun:
+    def claim(self, period: ResearchPeriod, now: datetime, task: Monitor | None, next_at: datetime | None,
+              *, bootstrap: bool = False) -> StoredRun:
         attempt = 0
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if bootstrap:
+                # Claim the first publication exactly as we would a scheduled
+                # run. A second server or a manual run can have published first.
+                if db.execute("SELECT 1 FROM research_report LIMIT 1").fetchone():
+                    raise ResearchConflict("initial_report_exists")
+                prior = _row(db.execute("""
+                    SELECT data FROM research_run WHERE status='failed' AND task_id IS NULL
+                    AND CASE WHEN json_valid(data) THEN json_extract(data,'$.bootstrap') = 1 END
+                    ORDER BY started DESC, rowid DESC LIMIT 1
+                """).fetchone(), StoredRun)
+                if prior and prior.completedAt:
+                    delay = min(900, 30 * 2 ** min(5, max(0, prior.retryAttempt)))
+                    if now < prior.completedAt + timedelta(seconds=delay):
+                        raise ResearchConflict("initial_report_backoff")
+                    attempt = prior.retryAttempt + 1
             _expire_runs(db, now)
             if db.execute("SELECT 1 FROM research_run WHERE status = 'running' LIMIT 1").fetchone():
                 raise ResearchConflict("research_running")
@@ -726,7 +922,8 @@ class ResearchStore:
                            (_iso(current.nextRunAt), current.model_dump_json(exclude=MONITOR_RECOVERY_FIELDS), current.id))
                 _save_monitor_recovery(db, current)
             run = StoredRun(id=uuid4().hex, period=period, taskId=task.id if task else None, startedAt=now,
-                            monitorRevision=task.revision if task else None, scheduled=next_at is not None, retryAttempt=attempt)
+                            monitorRevision=task.revision if task else None, scheduled=next_at is not None,
+                            retryAttempt=attempt, bootstrap=bootstrap)
             db.execute("INSERT INTO research_run VALUES (?, ?, ?, ?, ?)",
                        (run.id, run.taskId, _iso(now), run.status, run.model_dump_json()))
         return run
@@ -809,18 +1006,37 @@ class ResearchStore:
         lease_until: datetime | None = None,
         worker_id: str | None = None,
         attempts: int | None = None,
-    ) -> None:
-        """Persist a task snapshot and its durable queue metadata."""
+        owner: str | None = None,
+        lease_clock: Callable[[], datetime] | None = None,
+        expected: tuple[str, int] | None = None,
+        backoff: tuple[str, datetime, str] | None = None,
+    ) -> bool:
+        """A late worker or stale control request may never overwrite a newer claim."""
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
-                "SELECT available_at, lease_until, worker_id, attempts FROM research_agent_task WHERE id = ?",
+                "SELECT available_at, lease_until, worker_id, attempts, status FROM research_agent_task WHERE id = ?",
                 (task.id,),
             ).fetchone()
+            if owner is not None:
+                # Read the clock after acquiring the write lock. A slow or
+                # suspended worker must not revive an already expired lease.
+                now = lease_clock() if lease_clock else datetime.now(UTC)
+                if (not existing or existing[2] != owner or existing[4] != "running"
+                        or existing[3] != task.attempts or not (expires := _task_timestamp(existing[1]))
+                        or expires <= now or task.status == "running" and lease_until and lease_until <= now):
+                    return False
+            if expected is not None and (not existing or (existing[4], existing[3]) != expected):
+                return False
+            if expected is not None and task.status == "queued" and (task.retryBlocked or db.execute(
+                f"SELECT 1 FROM research_agent_task WHERE id=? AND (isolated OR {_SUPERSEDED})", (task.id,),
+            ).fetchone()):
+                return False
             if existing:
                 if available_at is None:
-                    available_at = datetime.fromisoformat(existing[0]) if existing[0] else None
+                    available_at = _task_timestamp(existing[0])
                 if lease_until is None and task.status == "running":
-                    lease_until = datetime.fromisoformat(existing[1]) if existing[1] else None
+                    lease_until = _task_timestamp(existing[1])
                 if worker_id is None and task.status == "running":
                     worker_id = existing[2]
                 if attempts is None:
@@ -845,100 +1061,187 @@ class ResearchStore:
                 _iso(available_at) if available_at else None, _iso(lease_until) if lease_until else None, worker_id,
             ))
 
+            if backoff:
+                service, until, reason = backoff
+                self._defer_service(db, service, until, reason)
+            return True
+
+    @staticmethod
+    def _defer_service(db, service: str, until: datetime, reason: str) -> None:
+        db.execute("""
+            INSERT INTO research_agent_backoff(service,until,reason) VALUES(?,?,?)
+            ON CONFLICT(service) DO UPDATE SET until=excluded.until,reason=excluded.reason
+            WHERE excluded.until > research_agent_backoff.until
+        """, (service, _iso(until), reason))
+
+    def model_backoff(self, model, now: datetime) -> ModelCooldown | None:
+        if self.read_only:
+            return None
+        with self.connect() as db:
+            row = db.execute("SELECT until,reason FROM research_agent_backoff WHERE service=? AND until>?",
+                             (service_id(model), _iso(now))).fetchone()
+        return ModelCooldown(until=row[0], reason=row[1]) if row else None
+
+    def model_cooldown(self, model, now: datetime) -> datetime | None:
+        backoff = self.model_backoff(model, now)
+        return backoff.until if backoff else None
+
+    def record_model_failure(self, model, now: datetime, error: ModelReadError) -> ModelCooldown | None:
+        # Bad citations or malformed prose are specific to the task. Only
+        # service failures should hold other automatic consumers.
+        if self.read_only or error.context_exceeded or error.status not in ("http_error", "timeout", "connection_failed"):
+            return
+        failure, _ = model_failure(error)
+        delay = max(failure.retryAfterSeconds, 30 if failure.retryable else 300)
+        with self.connect() as db:
+            self._defer_service(db, service_id(model), now + timedelta(seconds=delay), failure.code)
+        return self.model_backoff(model, now)
+
+    def renew_agent_lease(self, task_id: str, owner: str, attempt: int, until: datetime, *,
+                          lease_clock: Callable[[], datetime] | None = None) -> bool:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = lease_clock() if lease_clock else datetime.now(UTC)
+            if until <= now:
+                return False
+            return bool(db.execute(f"""
+                UPDATE research_agent_task SET lease_until=?
+                WHERE id=? AND status='running' AND worker_id=? AND attempts=? AND {_LEASE_TIME} AND lease_until>?
+            """, (_iso(until), task_id, owner, attempt, _iso(now))).rowcount)
+
     def claim_next_agent_task(
-        self, worker_id: str, now: datetime, lease_until: datetime,
+        self, worker_id: str, now: datetime, lease_until: datetime, automatic: str | None = None,
+        service: str | None = None, max_running: int | None = None, review_service: str | None = None,
     ) -> tuple[AgentTaskResult, AgentTaskRequest] | None:
         """Atomically recover expired leases and claim the highest-priority due task."""
         now_value = _iso(now)
         # Avoid taking a write lock during the idle polling interval. This matters for
         # the shared in-memory store used by local tests and keeps regular reads smooth.
+        # Recheck pause and ACP consent under the same write lock as the claim.
+        eligible = """(
+            NOT EXISTS (SELECT 1 FROM research_agent_origin WHERE task_id=research_agent_task.id)
+            OR EXISTS (SELECT 1 FROM research_agent_control WHERE id=1 AND paused=0
+                       AND (?='local_model' OR (?='acp' AND allow_acp=1 AND acp_route=?))
+                       AND NOT EXISTS (SELECT 1 FROM research_agent_backoff WHERE service IN (?, ?) AND until>?))
+        )"""
+        def busy(db):
+            return max_running is not None and db.execute(f"""
+                SELECT count(*) FROM research_agent_task WHERE status='running' AND lease_until>? AND {_LEASE_TIME}
+            """, (now_value,)).fetchone()[0] >= max_running
+
         with self.connect() as db:
-            candidate = db.execute("""
+            if busy(db):
+                return None
+            candidate = db.execute(f"""
                 SELECT 1 FROM research_agent_task
-                WHERE (status = 'queued' AND (available_at IS NULL OR available_at <= ?))
-                   OR (status = 'running' AND (lease_until IS NULL OR lease_until <= ?))
+                WHERE (status = 'queued' AND {_DUE_TASK} AND {eligible})
+                   OR (status = 'running' AND {_EXPIRED_TASK})
                 LIMIT 1
-            """, (now_value, now_value)).fetchone()
+            """, (now_value, automatic, automatic, service, service, review_service, now_value, now_value)).fetchone()
         if candidate is None:
             return None
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("""
-                UPDATE research_agent_task
-                SET status = 'queued', lease_until = NULL, worker_id = NULL,
-                    available_at = coalesce(available_at, ?)
-                WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?
-            """, (now_value, now_value))
-            row = db.execute("""
-                SELECT id, data, request, attempts FROM research_agent_task
-                WHERE status = 'queued' AND (available_at IS NULL OR available_at <= ?)
-                ORDER BY priority DESC, created, id
-                LIMIT 1
-            """, (now_value,)).fetchone()
-            if row is None:
+            _requeue_running(db, now, expired=True)
+            # A second process may have claimed the last slot during the lock upgrade.
+            if busy(db):
                 return None
-            task_id, data, request_data, attempts = row
-            state = AgentTaskResult.model_validate_json(data).model_copy(update={
-                "status": "running", "attempts": attempts + 1, "nextRetryAt": None,
-            })
-            db.execute("""
-                UPDATE research_agent_task
-                SET status = 'running', data = ?, attempts = ?, available_at = NULL,
-                    lease_until = ?, worker_id = ?
-                WHERE id = ? AND status = 'queued'
-            """, (state.model_dump_json(), state.attempts, _iso(lease_until), worker_id, task_id))
-            if request_data is None:
-                request = AgentTaskRequest(question=state.question, priority=state.priority)
-            else:
-                request = AgentTaskRequest.model_validate_json(request_data)
-            return state, request
+            # Isolate broken requests in small batches so a malformed high-priority
+            # row cannot kill a worker or starve healthy tasks behind it.
+            for _ in range(16):
+                row = db.execute(f"""
+                    SELECT id, data, request, attempts, available_at FROM research_agent_task
+                    WHERE status = 'queued' AND {_DUE_TASK} AND {eligible}
+                    ORDER BY priority DESC, created, id LIMIT 1
+                """, (now_value, automatic, automatic, service, service, review_service, now_value)).fetchone()
+                if row is None:
+                    return None
+                task_id, data, request_data, attempts, available = row
+                origin = db.execute("SELECT topic,report_id FROM research_agent_origin WHERE task_id=?",
+                                    (task_id,)).fetchone()
+                try:
+                    state = AgentTaskResult.model_validate_json(data)
+                    request = (AgentTaskRequest.model_validate_json(request_data) if request_data is not None else
+                               AgentTaskRequest(question=state.question, priority=state.priority, template=state.template))
+                    if (state.id != task_id or state.status != "queued" or state.retryBlocked
+                            or state.archiveWarnings or state.archiveCorrections or state.evidenceNumbers
+                            or type(attempts) is not int or attempts != state.attempts or attempts >= 2**63 - 1
+                            or available is not None and _task_timestamp(available) is None
+                            or state.question != request.question or state.template != request.template
+                            or bool(state.origin) != bool(origin)
+                            or origin and ((state.origin.topic, state.origin.reportId) != tuple(origin)
+                                           or request.scopes != ["public"] or request_data is None)):
+                        raise ValueError
+                except (TypeError, ValueError):
+                    _isolate_agent_task(db, task_id)
+                    continue
+                if _expire_queued(db, state, now):
+                    continue
+                # The old conclusion and waiting notice belong to the previous attempt.
+                # Keep only explicit recovery notes, never an unverified draft.
+                state = state.model_copy(update={
+                    "status": "running", "attempts": attempts + 1, "nextRetryAt": None, "failure": None,
+                    "waitingForEvidence": False,
+                    "rounds": 0, "toolCalls": 0, "steps": [], "evidence": [], "reviews": [],
+                    "reading": None, "tracking": None, "comparison": None, "priorOutcomes": None, "eventWindows": [],
+                    "crossChecks": [], "metricChecks": [],
+                    "limitations": [line for line in state.limitations if line == _RECOVERY_NOTICE],
+                })
+                db.execute("""
+                    UPDATE research_agent_task
+                    SET status = 'running', data = ?, attempts = ?, available_at = NULL,
+                        lease_until = ?, worker_id = ?
+                    WHERE id = ? AND status = 'queued'
+                """, (state.model_dump_json(), state.attempts, _iso(lease_until), worker_id, task_id))
+                return state, request
+            return None
 
     def release_agent_leases(self, worker_id: str, now: datetime) -> None:
         with self.connect() as db:
-            db.execute("""
-                UPDATE research_agent_task
-                SET status = 'queued', lease_until = NULL, worker_id = NULL,
-                    available_at = coalesce(available_at, ?)
-                WHERE status = 'running' AND worker_id = ?
-            """, (_iso(now), worker_id))
+            db.execute("BEGIN IMMEDIATE")
+            _requeue_running(db, now, owner=worker_id)
 
     def recover_unleased_agent_tasks(self, now: datetime) -> list[AgentTaskResult]:
         """Recover legacy running rows that predate durable worker leases."""
-        recovered: list[AgentTaskResult] = []
         try:
             with self.connect() as db:
-                rows = db.execute("""
-                    SELECT id, data FROM research_agent_task
-                    WHERE status = 'running' AND lease_until IS NULL
-                    ORDER BY priority DESC, created, id
-                """).fetchall()
-            if not rows:
-                return recovered
-            with self.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                for task_id, data in rows:
-                    old_state = AgentTaskResult.model_validate_json(data)
-                    state = old_state.model_copy(update={
-                        "status": "queued",
-                        "limitations": [*old_state.limitations, "进程重启后已恢复任务，任务将从最新请求重新执行。"],
-                        "nextRetryAt": None,
-                    })
-                    cursor = db.execute("""
-                        UPDATE research_agent_task
-                        SET status = 'queued', data = ?, available_at = ?, lease_until = NULL, worker_id = NULL
-                        WHERE id = ? AND status = 'running' AND lease_until IS NULL
-                    """, (state.model_dump_json(), _iso(now), task_id))
-                    if cursor.rowcount:
-                        recovered.append(state)
+                return _requeue_running(db, now)
         except sqlite3.DatabaseError:
             return []
-        return recovered
+
+    def _legacy_task_fields(self, db) -> set[str] | None:
+        """Writable stores migrate before use. Inspect older read-only backups in place."""
+        if not self.read_only:
+            return None
+        return {column[1] for column in db.execute("PRAGMA table_info(research_agent_task)")}
+
+    def _agent_columns(self, db, *, latest=False) -> str | None:
+        # A legacy archive can be inspected without migrating its schema. The
+        # origin index, when present, is authoritative for the report binding.
+        fields = self._legacy_task_fields(db)
+        if fields is not None and not {"id", "created", "status", "data"} <= fields:
+            return None
+        legacy = fields is not None and "isolated" not in fields
+        # Validate the complete transcript, including model identities and
+        # tool rounds, before building a compact API view.
+        guard = "" if legacy else "isolated=0 AND "
+        newer = "0" if self.read_only or latest else _SUPERSEDED
+        identity = "NULL,NULL" if legacy else """
+            (SELECT topic FROM research_agent_origin WHERE task_id=research_agent_task.id),
+            (SELECT report_id FROM research_agent_origin WHERE task_id=research_agent_task.id)"""
+        return f"id,created,status,CASE WHEN {guard}json_valid(data) THEN data END,{newer},{identity}"
 
     def agent_task(self, task_id: str) -> AgentTaskResult | None:
         for attempt in range(3):
             try:
                 with self.connect() as db:
-                    return _row(db.execute("SELECT data FROM research_agent_task WHERE id = ?", (task_id,)).fetchone(), AgentTaskResult)
+                    columns = self._agent_columns(db)
+                    if columns is None:
+                        return None
+                    row = db.execute(f"SELECT {columns} FROM research_agent_task WHERE id=?",
+                                     (task_id,)).fetchone()
+                    return _agent_view(row) if row else None
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() or attempt == 2:
                     return None
@@ -947,44 +1250,88 @@ class ResearchStore:
                 return None
 
     def agent_task_request(self, task_id: str) -> AgentTaskRequest | None:
-        try:
-            with self.connect() as db:
-                row = db.execute("SELECT request FROM research_agent_task WHERE id = ?", (task_id,)).fetchone()
-                return None if row is None or row[0] is None else AgentTaskRequest.model_validate_json(row[0])
-        except sqlite3.DatabaseError:
-            return None
-
-    def agent_tasks(self, status: str | None = None, limit: int = 40) -> list[AgentTaskResult]:
-        limit = min(max(limit, 1), 100)
         with self.connect() as db:
-            if status is None:
-                rows = db.execute(
-                    "SELECT data FROM research_agent_task ORDER BY created DESC, id DESC LIMIT ?", (limit,),
-                ).fetchall()
-            else:
-                rows = db.execute(
-                    "SELECT data FROM research_agent_task WHERE status = ? ORDER BY created DESC, id DESC LIMIT ?",
-                    (status, limit),
-                ).fetchall()
-        return [AgentTaskResult.model_validate_json(data) for data, in rows]
+            guard = " AND isolated=0"
+            fields = self._legacy_task_fields(db)
+            if fields is not None:
+                if "request" not in fields:
+                    return None
+                if "isolated" not in fields:
+                    guard = ""
+            row = db.execute(f"SELECT request FROM research_agent_task WHERE id=?{guard}", (task_id,)).fetchone()
+            if row is None:
+                raise ValueError("agent_request_unavailable")
+            return None if row[0] is None else AgentTaskRequest.model_validate_json(row[0])
+
+    def agent_tasks(self, status: str | None = None, limit: int = 40, *, compact: bool = False) -> list[AgentTaskResult]:
+        limit = min(max(limit, 1), 100)
+        where = "WHERE status = ?" if status is not None else ""
+        with self.connect() as db:
+            columns = self._agent_columns(db)
+            if columns is None:
+                return []
+            rows = db.execute(f"""
+                SELECT {columns} FROM research_agent_task {where} ORDER BY created DESC, id DESC
+            """, (status,) if status is not None else ())
+            # A row with neither a valid payload nor a usable timestamp cannot
+            # be displayed. It must not consume a page slot ahead of healthy work.
+            tasks = list(islice(filter(None, map(_agent_view, rows)), limit))
+        if compact:
+            for task in tasks:
+                task.evidence = []
+                task.reviews = []
+                task.steps = []
+                task.modelCalls = []
+                task.priorOutcomes = None
+        return tasks
+
+    def latest_agent_finding(self) -> AgentTaskResult | None:
+        with self.connect() as db:
+            columns = self._agent_columns(db, latest=True)
+            if columns is None:
+                return None
+            rows = db.execute(f"""
+                SELECT {columns} FROM research_agent_task
+                WHERE status='completed' AND CASE WHEN json_valid(data) THEN json_array_length(data,'$.reading.summary')>0 END
+                ORDER BY created DESC, id DESC
+            """)
+            result = next((task for task in map(_agent_view, rows) if task and task.status == "completed"), None)
+        if not result:
+            return None
+        result.reviews = []
+        result.steps = []
+        result.modelCalls = []
+        result.priorOutcomes = None
+        reading = result.reading
+        if reading:
+            refs = {ref for claim in [*reading.summary, *reading.risks, *reading.nextChecks, *reading.pendingJudgments]
+                    for ref in claim.evidenceIds}
+            result.evidenceNumbers = [n for n, item in enumerate(result.evidence, 1) if item.id in refs]
+            result.evidence = [item for item in result.evidence if item.id in refs]
+        return result
 
     def agent_task_metrics(self, now: datetime, concurrency: int) -> dict:
-        now_value = _iso(now)
+        counts = {}
+        oldest = next_retry = None
+        workers = 0
         with self.connect() as db:
-            counts = {status: count for status, count in db.execute(
-                "SELECT status, count(*) FROM research_agent_task GROUP BY status"
-            )}
-            oldest = db.execute(
-                "SELECT min(created) FROM research_agent_task WHERE status = 'queued'"
-            ).fetchone()[0]
-            next_retry = db.execute(
-                "SELECT min(available_at) FROM research_agent_task "
-                "WHERE status = 'queued' AND available_at IS NOT NULL AND available_at > ?", (now_value,)
-            ).fetchone()[0]
-            workers = db.execute(
-                "SELECT count(DISTINCT worker_id) FROM research_agent_task "
-                "WHERE status = 'running' AND worker_id IS NOT NULL"
-            ).fetchone()[0]
+            # Read-only backups can predate the queue, retries or leases.
+            fields = self._legacy_task_fields(db)
+            if fields is None or {"created", "status"} <= fields:
+                counts = dict(db.execute("SELECT status, count(*) FROM research_agent_task GROUP BY status"))
+                oldest = db.execute(
+                    "SELECT min(created) FROM research_agent_task WHERE status = 'queued' AND julianday(created) IS NOT NULL"
+                ).fetchone()[0]
+            if fields is None or {"available_at", "status"} <= fields:
+                next_retry = db.execute(
+                    "SELECT min(available_at) FROM research_agent_task "
+                    "WHERE status = 'queued' AND available_at > ? AND julianday(available_at) IS NOT NULL", (_iso(now),)
+                ).fetchone()[0]
+            if fields is None or {"worker_id", "status"} <= fields:
+                workers = db.execute(
+                    "SELECT count(DISTINCT worker_id) FROM research_agent_task "
+                    "WHERE status = 'running' AND worker_id IS NOT NULL"
+                ).fetchone()[0]
         metrics = {status: counts.get(status, 0) for status in (
             "queued", "running", "completed", "failed", "needs_review", "cancelled",
         )}
@@ -992,8 +1339,8 @@ class ResearchStore:
             "total": sum(counts.values()),
             "activeWorkers": workers or 0,
             "concurrency": concurrency,
-            "oldestQueuedAt": datetime.fromisoformat(oldest) if oldest else None,
-            "nextRetryAt": datetime.fromisoformat(next_retry) if next_retry else None,
+            "oldestQueuedAt": _task_timestamp(oldest),
+            "nextRetryAt": _task_timestamp(next_retry),
             "updatedAt": now,
         })
         return metrics
@@ -1183,6 +1530,26 @@ class ResearchStore:
                 SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id WHERE r.report_id = ?
             """, (report_id,))
             return {snapshot.instrument.id: snapshot for snapshot in _rows(query, Overview)}
+
+    def session_snapshot(
+        self, instrument_id: str, source: str, day: date, available: datetime, now: datetime,
+    ) -> Overview | None:
+        """Find a complete-session candidate even if a later poll temporarily lost the close."""
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT s.id, s.data FROM report_snapshot r JOIN market_snapshot s ON s.id=r.snapshot_id
+                WHERE r.instrument_id=? AND r.observed BETWEEN ? AND ? AND json_valid(s.data)
+                  AND json_extract(s.data, '$.marketMeta.source')=?
+                  AND json_extract(s.data, '$.marketMeta.status')='fresh'
+                  AND json_extract(s.data, '$.bars[#-1].sessionDate')=?
+                ORDER BY r.observed DESC, r.rowid DESC LIMIT 1
+            """, (instrument_id, _iso(available), _iso(now), source, day.isoformat())).fetchone()
+        if not row or not isinstance(row[1], str) or sha256(row[1].encode()).hexdigest() != row[0]:
+            return None
+        try:
+            return Overview.model_validate_json(row[1])
+        except ValueError:
+            return None
 
     def snapshot(self, instrument_id: str, *, before: datetime | None = None) -> Overview | None:
         with self.connect() as db:

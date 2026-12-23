@@ -215,7 +215,7 @@ def stop(processes: list[subprocess.Popen]) -> None:
             process.wait()
 
 
-def serve(api_port: int, port: int, mode: str, landing: str = "/") -> None:
+def serve(api_port: int, port: int, mode: str, landing: str = "/", *, research_demo: bool = False) -> None:
     vite = ROOT / "frontend/node_modules/vite/bin/vite.js"
     node = shutil.which("node")
     if not node or not vite.is_file():
@@ -244,10 +244,12 @@ def serve(api_port: int, port: int, mode: str, landing: str = "/") -> None:
             raise SystemExit("前端构建失败，请检查上面的日志。")
         processes = []
         try:
-            processes.append(subprocess.Popen([
-                sys.executable, "-m", "uvicorn", "backend.app:app", "--host", HOST, "--port", str(api_port),
-                "--log-level", "warning",
-            ], cwd=ROOT, env={**os.environ, "RICHMAN_PORT": str(port)}))
+            api = [sys.executable, "-m", "uvicorn", "backend.app:app", "--host", HOST, "--port", str(api_port),
+                   "--log-level", "warning"]
+            if research_demo:
+                api = [sys.executable, "scripts/preview_research.py", "--serve", "--port", str(api_port),
+                       "--web-port", str(port)]
+            processes.append(subprocess.Popen(api, cwd=ROOT, env={**os.environ, "RICHMAN_PORT": str(port)}))
             wait_for(f"{backend}/api/v1/research/status", processes)
             processes.append(subprocess.Popen([
                 node, str(vite), "preview", temp, "--config", str(frontend / "vite.config.ts"),
@@ -267,10 +269,11 @@ def main() -> None:
     flags = parser.add_mutually_exclusive_group()
     flags.add_argument("--sample", action="store_true", help="使用带示例持仓、资产、负债和月度收支的临时离线库")
     flags.add_argument("--demo", action="store_true", help="使用无持仓的临时离线库")
+    flags.add_argument("--research-demo", action="store_true", help="用合成行情和模拟回复演练三期自主研究")
     parser.add_argument("--port", type=int, help="前端端口，正式版 5174，演示版 5173")
     parser.add_argument("--api-port", type=int, help="后端端口，正式版 8001，演示版 8000")
     args = parser.parse_args()
-    offline = args.demo or args.sample
+    offline = args.demo or args.sample or args.research_demo
     api_port = (8000 if offline else 8001) if args.api_port is None else args.api_port
     port = (5173 if offline else 5174) if args.port is None else args.port
     if not offline:
@@ -283,6 +286,10 @@ def main() -> None:
                 del os.environ[key]
         os.environ.update(RICHMAN_DATA_MODE="demo",
                           RICHMAN_RESEARCH_DB=str(Path(temp) / "research.sqlite3"))
+        if args.research_demo:
+            serve(api_port, port, "自主研究演练 · 合成回复 · 退出后不保存", "/agents#agent-automation",
+                  research_demo=True)
+            return
         if args.sample:
             sys.path.insert(0, str(ROOT))
             seed_sample(Path(temp))

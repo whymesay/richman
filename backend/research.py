@@ -4,7 +4,6 @@ import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, time, timedelta
-from itertools import chain, islice
 from os import getenv
 from pathlib import Path
 from threading import Lock
@@ -19,7 +18,10 @@ from .crypto import CRYPTO_VENDORS, VENDORS_BY_QUOTE
 from .exchange_rates import ExchangeRates
 from .feed_preferences import FeedPreferences
 from .integrations import IntegrationEdit, Integrations, IntegrationView, associations_for
-from .market import EQUITY_BAR_DELAY, NEW_YORK, IntradayPrice, equity_calendar, equity_window
+from .market import (
+    EQUITY_BAR_DELAY, NEW_YORK, IntradayPrice, current_price_session, equity_calendar, equity_hours,
+    equity_window, with_archived_market,
+)
 from .market_vendors import EQUITY_VENDORS, NEWS_VENDORS
 from .models import Instrument, Overview, SourceMeta
 from .news_archive import NewsArchive
@@ -29,6 +31,7 @@ from .notifications import (
 from .polymarket import PREDICTION_VENDORS, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
 from .research_agent_acp import ACPResearchModel
+from .research_agent_news import report_news
 from .research_quote_alerts import QuoteAlerts, QuoteReader
 from .research_alerts import AlertQuote, active_alerts, alert_quotes, evaluate_earnings_alerts
 from .research_analysis import (
@@ -43,12 +46,13 @@ from .research_earnings_archive import EarningsArchive, EarningsCalendar
 from .research_macro_sync import CpiSync, ExpectationProvider
 from .research_market_inputs import btc_window_evidence, complete_set_signal, derivative_signals, derivatives
 from .research_metrics import Prediction, PredictionEvaluation, evaluate_prediction, pending_prediction_status
-from .research_model import LocalResearchModel, ModelReadError, ModelReading
+from .research_model import UNVERIFIED_HEADLINE, LocalResearchModel, ModelReadError, ModelReading
 from .research_models import (
     Claim, EventConclusion, EvidenceItem, MarketMark, ModelDiagnostic, Monitor, MonitorDraft,
     PolymarketAssociation, Reading, ResearchPeriod, ResearchReport, Signal, SourceSettings, StoredEventAnalysis,
     StoredRun, ToolFinding, WorkspacePlan, WorkspaceResult,
 )
+from .research_investigation import valid_mark
 from .research_numbers import market_numeric_claims
 from .research_quality_capture import quality_sample
 from .research_query import InvalidWorkspaceDateRange, correlation_findings, plan_workspace, research_tools, sec_findings
@@ -174,6 +178,7 @@ class ResearchEngine:
         self.minute_closes = minute_closes
         self._automatic_default = automatic
         self._settings_changed: Callable[[], None] | None = None
+        self.on_research_update: Callable[[], None] | None = None
         self.credentials = credentials if credentials is not None else CredentialStore(store.path)
         self._credential_lock = Lock()
         self.integrations = integrations or Integrations(self.credentials, automatic=automatic)
@@ -205,6 +210,7 @@ class ResearchEngine:
 
     def _apply_integrations(self) -> None:
         config = self.integrations.values
+        self.acquisition = None
         self.automatic = self._automatic_default if self.news_archive.offline else (
             config.get("RICHMAN_RESEARCH_AUTO", "1" if self._automatic_default else "0") == "1"
         )
@@ -427,6 +433,8 @@ class ResearchEngine:
             # tasks. A disable lets active work finish before its next check.
             if self._settings_changed is None:
                 return
+            if self.on_research_update:
+                self.on_research_update()
             if company_agent.enabled(self):
                 start("company", company_agent.run, self)
             if self.radar_enabled:
@@ -479,15 +487,21 @@ class ResearchEngine:
             await asyncio.sleep(15 * 60)
 
     async def _loop(self, markets: PredictionMarkets):
-        first = True
+        seeded = False
+        bootstrap = True
         while self.automatic:
             try:
-                if first:
+                if not seeded:
                     await run_in_threadpool(self.seed_monitors)
-                    first = False
-                    if await run_in_threadpool(self.store.latest) is None and self.automatic:
+                    seeded = True
+                if bootstrap and self.automatic:
+                    try:
                         period = "intraday" if demo_data_enabled() else equity_window(self.now()).phase
-                        await self.run(period, markets)
+                        bootstrap = await self.run(period, markets, bootstrap=True) is None
+                    except ResearchConflict as error:
+                        bootstrap = str(error) != "initial_report_exists"
+                    except Exception:
+                        LOGGER.warning("Initial research failed. The scheduler will retry with backoff")
                 if self.automatic:
                     await self._run_due_monitors(markets, background=True)
             except ResearchConflict:
@@ -566,38 +580,74 @@ class ResearchEngine:
 
     def _collect_sources(self):
         with self.news_archive.collecting():
+            if self.automatic and not self.news_archive.offline and isinstance(self.sources, ResearchSources):
+                return self.sources.collect(self.now(), statements=True)
             return self.sources.collect(self.now())
 
-    def _collect_snapshots(self, target: list[str], quality: list[dict]) -> dict[str, Overview]:
+    def _recover_session(self, current: Overview) -> Overview | None:
+        """A partial refresh can omit a close that this feed already published and we archived."""
+        instrument, meta = current.instrument, current.marketMeta
+        if meta.status != "stale" or meta.source == "demo" or not current.bars:
+            return None
+        now = self.now()
+        day = current_price_session(instrument.assetClass, now, completed_equity=True)
+        if current.bars[-1].sessionDate >= day:
+            return None
+        if instrument.assetClass == "equity":
+            close = equity_hours(day)[1]
+            available = close + EQUITY_BAR_DELAY
+        else:
+            available = close = datetime.combine(day + timedelta(days=1), time.min, UTC)
+        archived = self.store.session_snapshot(instrument.id, meta.source, day, available, now)
+        if (not archived or archived.marketMeta.through != close or not archived.marketMeta.fetchedAt
+                or not available <= archived.marketMeta.fetchedAt <= now):
+            return None
+        return with_archived_market(current, archived)
+
+    def _collect_snapshots(self, target: list[str], quality: list[dict]) -> tuple[dict[str, Overview], list[str]]:
         snapshots = {}
+        recovered = []
         for asset in target:
             if asset in self.instruments and (snapshot := self._snapshot(asset, quality=quality)) is not None:
+                # Preserve the upstream status in the quality log even when the archive can repair the input.
+                if replacement := self._recover_session(snapshot):
+                    snapshot = replacement
+                    recovered.append(f"{snapshot.instrument.symbol}（{snapshot.bars[-1].sessionDate}）")
                 snapshots[asset] = snapshot
-        return snapshots
+        return snapshots, recovered
 
     async def _synthesize(
         self, evidence: list[EvidenceItem], question: str, events: dict[str, list[str]] | None = None,
         *, findings: list[ToolFinding] | None = None,
         hypothesis_statements: dict[str, tuple[str, list[str]]] | None = None,
         plan: WorkspacePlan | None = None,
-        numeric_claims: list[Claim] | None = None,
+        numeric_claims: list[Claim] | None = None, background: bool = False,
     ) -> tuple[ModelReading | None, ModelDiagnostic]:
         model = self.local_model
         if model is None:
             return None, ModelDiagnostic(status="invalid_config" if self.model_config_error else "not_configured")
-        if self.news_archive.enabled:
+        archive_enabled = self.news_archive.enabled
+        if archive_enabled:
             evidence = [item for item in evidence if item.kind != "news" or item.source == "demo"
                         or item.material and (item.material.has_original_detail or item.material.outlook)]
             if not evidence:
                 return None, ModelDiagnostic(status="no_evidence", model=model.name)
-        if self.model_lock.locked():
+        if background and (cooldown := await run_in_threadpool(self.store.model_backoff, model, self.now())):
+            return None, ModelDiagnostic(status="busy", model=model.name, cooldown=cooldown)
+        if self.model_lock.locked() or self.local_model is not model:
             return None, ModelDiagnostic(status="busy", model=model.name)
         async with self.model_lock:
             try:
                 reading = await model.read(evidence, question, events, findings=findings, hypothesis_statements=hypothesis_statements,
-                                           plan=plan, numeric_claims=numeric_claims or ())
+                                           plan=plan, numeric_claims=numeric_claims or (),
+                                           can_retry=lambda: (self.local_model is model and (not background or self.automatic)
+                                                              and (not archive_enabled or self.news_archive.enabled)))
             except ModelReadError as error:
-                return None, ModelDiagnostic(status=error.status, model=model.name, httpStatus=error.http_status)
+                cooldown = None
+                if background and self.local_model is model:
+                    cooldown = await run_in_threadpool(self.store.record_model_failure, model, self.now(), error)
+                return None, ModelDiagnostic(status=error.status, model=model.name, httpStatus=error.http_status,
+                                             cooldown=cooldown)
         return reading, ModelDiagnostic(status="ok", model=model.name)
 
     async def test_model(self) -> ModelDiagnostic:
@@ -607,15 +657,16 @@ class ResearchEngine:
 
     async def run(
         self, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None = None, *, scheduled: bool = False,
+        bootstrap: bool = False,
     ) -> ResearchReport | None:
         now = self.now()
         scheduled_at = next_run(monitor, now) if scheduled and monitor else None
-        run = await run_in_threadpool(self.store.claim, period, now, monitor, scheduled_at)
+        run = await run_in_threadpool(self.store.claim, period, now, monitor, scheduled_at, bootstrap=bootstrap)
         try:
             if scheduled and monitor and _missed_session(monitor, now):
                 await run_in_threadpool(self.store.finish, run, now, status="skipped", reason="outside_market_session")
                 return None
-            report = await self._produce(run, period, markets, monitor, scheduled)
+            report = await self._produce(run, period, markets, monitor, scheduled, bootstrap)
         except asyncio.CancelledError:
             with suppress(ResearchConflict):
                 await run_in_threadpool(self.store.finish, run, self.now(), status="failed", reason="run_interrupted")
@@ -624,6 +675,8 @@ class ResearchEngine:
             with suppress(ResearchConflict):
                 await run_in_threadpool(self.store.finish, run, self.now(), status="failed", reason="research_failed")
             raise
+        if report is not None and self.on_research_update:
+            self.on_research_update()
         return report
 
     async def _observe_probability(
@@ -663,7 +716,8 @@ class ResearchEngine:
         next_window = ProbabilityWindow(marks=[*recent, mark], alerted_direction=direction) if rolling else None
         return previous, ProbabilityObservation(series, mark, evidence, tracking is not None, next_window), reason
 
-    async def _produce(self, run: StoredRun, period: ResearchPeriod, markets: PredictionMarkets, monitor: Monitor | None, scheduled: bool) -> ResearchReport | None:
+    async def _produce(self, run: StoredRun, period: ResearchPeriod, markets: PredictionMarkets,
+                       monitor: Monitor | None, scheduled: bool, bootstrap: bool = False) -> ResearchReport | None:
         condition = (monitor.conditionId if monitor else None) or self.condition
         tracking = monitor.polymarketTracking if monitor else None
         deadline = tracking.marketEndUtc if tracking else None
@@ -735,9 +789,12 @@ class ResearchEngine:
             *(item.instrumentId for item in positions), *(asset for thesis in theses for asset in thesis.instruments),
             *(asset for item in pending for asset in (item.instrumentId, item.benchmarkId) if asset),
         ]))
-        snapshots, fresh_sources = await asyncio.gather(
+        (snapshots, recovered), fresh_sources = await asyncio.gather(
             run_in_threadpool(self._collect_snapshots, target, quality), run_in_threadpool(self._collect_sources),
         )
+        repairs = []
+        if self.acquisition and (scheduled or bootstrap):
+            repairs = await run_in_threadpool(self.acquisition.repair, watched, snapshots)
         old_batch = await run_in_threadpool(self.store.source_batch, prior.id) if prior else SourceBatch()
         now = self.now()
         failed_feeds = {meta.source for meta in fresh_sources.statuses if meta.status == "unavailable"}
@@ -751,7 +808,8 @@ class ResearchEngine:
         report = await self._publish(run, monitor, scheduled, prior, task_prior, pending, snapshots, batch,
                                      probability, quote_previous, observation, extras, arb, quotes,
                                      target=target, tracking_alert=tracking is not None and reason is None,
-                                     quality=quality, quote_ms=quote_ms)
+                                     quality=quality, quote_ms=quote_ms, background=scheduled or bootstrap,
+                                     recovered=recovered, repairs=repairs)
         if report and any(rule.kind == "earnings" for rule in alerts):
             try:
                 calendar = await run_in_threadpool(self.earnings.calendar)
@@ -768,7 +826,8 @@ class ResearchEngine:
         observation: ProbabilityObservation | None,
         extras: tuple[list[MarketMark], list[EvidenceItem]], arb: tuple[Signal, EvidenceItem] | None,
         quotes: list[AlertQuote],
-        *, target: list[str], tracking_alert: bool, quality: list[dict], quote_ms: float | None,
+        *, target: list[str], tracking_alert: bool, quality: list[dict], quote_ms: float | None, background: bool,
+        recovered: list[str], repairs: list[str] | None = None,
     ) -> ResearchReport | None:
         period = run.period
         now = self.now()
@@ -777,6 +836,7 @@ class ResearchEngine:
         news = collect_news(snapshots, batch, now)
         if self.news_archive.enabled:
             news = await run_in_threadpool(self.news_archive.enrich, news, now)
+        news = report_news(news, snapshots)
         archived = await run_in_threadpool(self.store.evidence, [article.id for article in news])
         existing = await run_in_threadpool(self.store.event_candidates, news, archived)
         names = {asset: instrument.name for asset, instrument in self.instruments.items()}
@@ -876,6 +936,11 @@ class ResearchEngine:
         relations, analogues = relationships(snapshots)
         limits = ["美股日线在实际收盘满 20 分钟后更新。盘中报告有可用的 Alpaca 延迟分钟线时同时显示，相关性和历史对照仍以完整日线计算。",
                   "跨市场比较使用共同交易日期，各市场收盘时点不同。相似日期按同方向及涨跌幅接近程度匹配，因果关系待验证。"]
+        if repairs:
+            limits.append("日线缺失或不足，已按完整交易序列补采 " + "、".join(repairs) + "。")
+        if recovered:
+            limits.append("最新拉取的日线缺少已收盘交易日。" + "、".join(recovered)
+                          + " 采用同一来源在收盘后归档的整段行情和指标，保留原采集时间。新闻单独更新。")
         if not batch.macro:
             limits.append("宏观观测暂缺。可配置宏观数据来源以核对利率、美元、通胀和就业数据。")
         if any(mark.source == "demo" for mark in marks) or any(item.source == "demo" for item in evidence):
@@ -907,13 +972,15 @@ class ResearchEngine:
                                      *statement_refs, *(ref for ids in event_refs.values() for ref in ids),
                                      *(ref for claim in materials for ref in claim.evidenceIds),
                                      *(mark.evidenceId for mark in marks), *old_ids, *article_ids])
-        question = f"生成{period}市场综述。关注主题状态、主要变化、潜在反证以及下一项检查。"
+        question = (f"生成{period}市场综述。关注主题状态、主要变化、潜在反证以及下一项检查。"
+                    "区分美股交易日和加密市场 UTC 日，明确收盘日期。仅概括有证据的跟踪范围。"
+                    "不要把补录正文当成新事件，不将不同日期、盘前期货和现货收盘拼成一段走势。")
         if materials:
             question += "分别指出新增披露、影响哪条假设及还需什么数据。区分已披露财务数据、管理层指引和媒体转述。"
         if period == "intraday":
             question += "盘中延迟行情请注明时点和前收盘基准，完整日线状态请注明对应交易日。"
         if monitor and monitor.prompt:
-            question += f" 任务要求：{monitor.prompt}"
+            question = f"优先回答跟踪问题「{monitor.prompt}」。若缺少直接证据，明确指出缺口。{question}"
         numeric_claims = market_numeric_claims(marks, changes, article_ids, period) if model else []
         if tracking_signal:
             prioritized = dict.fromkeys(tracking_refs)
@@ -925,8 +992,10 @@ class ResearchEngine:
         synthesis, model_diagnostic = await self._synthesize(
             [article_ids[ref] for ref in prioritized if ref in article_ids], question, event_refs,
             hypothesis_statements={alias: (statement[2], statements[statement]) for alias, statement in statement_keys.items()},
-            numeric_claims=numeric_claims,
+            numeric_claims=numeric_claims, background=background,
         )
+        if synthesis and synthesis._scope_note:
+            limits.append(synthesis._scope_note)
         new_analyses = {}
         if synthesis and model is not None:
             analyzed_at = self.now()
@@ -982,8 +1051,18 @@ class ResearchEngine:
         if synthesis:
             reading = (synthesis.reading.model_copy(update={"headline": reading.headline})
                        if index_intraday else synthesis.reading)
+            # The full text belongs in the evidence reader. Appending a raw
+            # syndication header to a model summary can duplicate a cited
+            # story and displace a finding. Keep the verified numeric rows.
+            structured = {item.id for item in evidence if item.material and
+                          (item.material.financials or item.material.outlook)}
+            materials = [claim for claim in materials if structured.intersection(claim.evidenceIds)]
         if materials:
-            reading = reading.model_copy(update={"summary": [*materials, *reading.summary][:5]})
+            # Keep the model's supporting facts next to its conclusion, even on disclosure-heavy days.
+            lead = 2 if synthesis else 0
+            reading = reading.model_copy(update={
+                "summary": [*reading.summary[:lead], *materials, *reading.summary[lead:]][:5],
+            })
         if tracking_signal:
             reading = reading.model_copy(update={
                 "headline": tracking_signal.title,
@@ -993,6 +1072,32 @@ class ResearchEngine:
                                [Claim(text="核对同窗口成交方向、盘口深度、对应公告和结算来源，确认变化原因所需的证据。",
                                       evidenceIds=tracking_signal.evidenceIds)]),
             })
+        if synthesis and (not reading.summary or reading.headline == UNVERIFIED_HEADLINE):
+            watched = set(monitor.instruments) if monitor else set()
+            eligible = {mark.evidenceId for mark in marks if (item := article_ids.get(mark.evidenceId))
+                        and valid_mark(mark, item, created_at)
+                        and (not watched or watched.intersection(item.instruments))}
+            observations = [row for row in numeric_claims if len(row.evidenceIds) == 1
+                            and row.evidenceIds[0] in eligible]
+            if reading.summary:
+                # Only promote an exact, already cited observation. Do not extract
+                # numbers from the rejected title or imply a market-wide move.
+                lead = next((row for row in reading.summary if row in observations and row.numericFact
+                             and row.numericFact.metric in ("daily_return", "weekly_return")
+                             and row.numericFact.endDate), None)
+                if lead:
+                    title = f"{lead.numericFact.endDate} · {lead.text}"
+                    if len(title) <= 90:
+                        reading = reading.model_copy(update={"headline": title})
+            elif observations:
+                # A partial reply may still have useful cited risks and checks.
+                updates = {"summary": observations[:2]}
+                if reading.headline == UNVERIFIED_HEADLINE:
+                    updates["headline"] = "本期观测已核对，模型结论仍待验证"
+                reading = reading.model_copy(update=updates)
+                limits.append("模型未给出可核验的摘要。此处仅列程序核对的本期观测，保留有引用的风险和待查事项。")
+            else:
+                limits.append("模型未给出可核验的摘要，当前范围也没有可补充的有效行情指标。")
         sources = [status.model_copy(update={"venue": status.venue or asset})
                    for asset, snapshot in snapshots.items() for status in (snapshot.marketMeta, snapshot.newsMeta)] + batch.statuses
         if probability:
@@ -1140,7 +1245,7 @@ class ResearchEngine:
             tool.numericClaims = [claim for claim in tool.numericClaims if all(ref in known for ref in claim.evidenceIds)]
         tool_items = {ref: known[ref] for ref in tool_refs if ref in known}
         if not reviewed:
-            matches = list(islice(tool_items.values(), 36 if financial else 22))
+            matches = list(tool_items.values())
         else:
             assets = set(matched_assets)
             terms = set(re.findall(r"[A-Za-z0-9]+|[㐀-鿿]{2,}", question.lower()))
@@ -1153,7 +1258,9 @@ class ResearchEngine:
                 return len(assets.intersection(item.instruments)) * 8 + sum(term in text for term in terms)
 
             relevant = sorted((item for item in known.values() if item.id not in tool_items and relevance(item)), key=relevance, reverse=True)
-            matches = list(islice(chain(tool_items.values(), relevant), 22))
+            # Keep every requested tool result and its operands, then fill the
+            # usual retrieval window with additional matches from the archive.
+            matches = [*tool_items.values(), *relevant[:max(0, 22 - len(tool_items))]]
             if not matches and report is not None:
                 matches = [item for item in report.evidence if item.kind != "news" and visible(item)][:8]
         numeric_claims = (market_numeric_claims(report.marks, report.changes, {item.id: item for item in matches}, report.period)
@@ -1164,10 +1271,12 @@ class ResearchEngine:
             summary=[Claim(text=item.title + (f"，{item.value:.2f} {item.unit or ''}".rstrip() if item.value is not None else ""),
                            evidenceIds=[item.id]) for item in matches[:5]],
         )
-        # Keep tool citations and calculation inputs beyond the evidence window sent to the model.
+        # Preserve all selected evidence even if the model rejected the full context.
         tool_items.update((item.id, item) for item in matches)
         limitations = (["检索范围为已入库的研究快照和情报。"] if synthesis else
                        ["目前使用本地证据检索。可配置本地模型生成引用驱动的综合解读。"])
+        if synthesis and synthesis._scope_note:
+            limitations.append(synthesis._scope_note)
         if plan.kind == "earnings_event_study" and not matched_assets:
             limitations.append("财报事件研究需要指定已注册的美股标的。")
         elif plan.kind == "price_replay" and not any(item.tool == "price_replay" for item in tools):

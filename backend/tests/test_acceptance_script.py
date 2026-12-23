@@ -20,6 +20,20 @@ class AcceptanceScriptTest(TestCase):
         }):
             self.assertIsNone(ACPResearchModel.from_settings({}))
 
+    def test_gateway_defaults_and_no_arguments_are_valid(self):
+        with TemporaryDirectory() as folder:
+            store = CredentialStore(Path(folder) / "research.sqlite3")
+            with patch("backend.research_agent_acp._gateway_env", return_value={
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "configured/route",
+            }) as gateway:
+                settings = configure_acp_settings(store, "/tmp/settings-acp", "")
+                model = ACPResearchModel.from_settings(settings.values)
+                gateway.assert_called_once_with(None)
+                self.assertEqual(model.name, "configured/route")
+                self.assertEqual(model.args, ())
+                settings = configure_acp_settings(store, "/tmp/settings-acp", "", "other/route")
+                self.assertEqual(settings.values["RICHMAN_CLAUDE_MODEL"], "other/route")
+
     def test_acp_acceptance_persists_settings_without_feature_environment_variables(self):
         with TemporaryDirectory() as folder:
             database = Path(folder) / "research.sqlite3"

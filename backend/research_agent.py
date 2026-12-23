@@ -14,6 +14,7 @@ from .research_agent_series import aligned_companions, comparable, compare, hist
 from .research_grid import SUBJECT as GRID_SUBJECT, TIMEZONE, grid_facts, load_signal
 from .research_grid_replay import read_hours
 from .research_grid_demand import daily_rows, persistence_packet
+from .research_agent_models import MAX_AGENT_FACTS, MAX_AGENT_STEPS
 from .research_agent_models import Confirmation, CrossUpdate, proposal_fact, supports_cross, test_boundary, test_hit, test_options, valid_test
 from .research_load_shape import TOPIC as SHAPE_TOPIC
 from .research_rate_history import TOPIC as HISTORY_TOPIC
@@ -28,7 +29,9 @@ from .research_radar_store import active
 
 INSTRUCTIONS = SYSTEM + (
     " 你负责持续跟踪研究。先从清单自主选一个能质疑主线的主题，调用 evidence 或 web_fetch 查证，"
-    "如有 prior 则先用 previous 复核上次跟踪指标。可并行取证，最多三轮工具、四次调用。"
+    f"如有 prior 则先用 previous 复核上次跟踪指标。可并行取证，最多 {MAX_AGENT_STEPS} 次调用、"
+    f"{MAX_AGENT_FACTS} 条补充观测。优先比较同口径历史，寻找能推翻初步解释的独立来源，"
+    "线索冲突时核对时段及口径。证据充分或无进一步可查资料时结束，避免重复调用。"
     "可选 trajectory 用 watchable 中的 X 编号调取同口径历史。样本内极值不代表概率，使用时引用前后两个 X。"
     "滚动窗口会重叠，变化量与相邻变化量之差不代表当日利率变化，不能当独立样本。"
     "每次都评估 opportunity，含风险事件中可能受益的另一环节。与主判断分别检验，不强求看多。"
@@ -658,7 +661,7 @@ class Investigation:
         if not doc or (self.native_step and self.native_step.topic != doc.topic):
             return {"allow": False}
         if event == "PreToolUse":
-            if self.native_step or len(self.steps) >= 3:
+            if self.native_step or len(self.steps) >= MAX_AGENT_STEPS - 1:
                 return {"allow": False}
             allowed = web.authorize(self.store, self.token, self.clock, doc)
             self.native_pending = allowed
@@ -695,7 +698,7 @@ class Investigation:
         can_supply = action == "web_fetch" and topic in self.missing
         if (action not in ("web_fetch", "evidence", "previous", "trajectory", "sensitivity", "precedents")
                 or (topic not in self.catalog and not can_supply)
-                or len(self.steps) >= 4 or len(self.rows) >= 24):
+                or len(self.steps) >= MAX_AGENT_STEPS or len(self.rows) >= MAX_AGENT_FACTS):
             return {"status": "not_available"}
         now = self.clock().astimezone(UTC)
         with self.store.connect() as db:
@@ -705,7 +708,7 @@ class Investigation:
         status = "snapshot"
         series = None
         if anchor:
-            rows = history(anchor, packet.facts, min(10, 25 - len(self.rows)))
+            rows = history(anchor, packet.facts, min(10, MAX_AGENT_FACTS + 1 - len(self.rows)))
             series = compare(rows)
             if not series:
                 return {"status": "insufficient_history"}
@@ -727,18 +730,18 @@ class Investigation:
                     self.watchable.difference_update({r.ref for r in self.rows if r.topic == topic})
             rows = _slim(packet, topic) if packet else []
             atomic = topic in GRID_REVIEWS or topic in (HISTORY_TOPIC, SHAPE_TOPIC, "pjmBounds", "supplyLoad", "ticSectors", "policyBridge", "ticPace", "positionBackdrop", "muQuarter", "muCash", "ticResidual", "sofrOrigin", "reserveFunding", "chipRates", "rateBridge", "pjmEarly")
-            if atomic and len(rows) + len(self.rows) > 24:
+            if atomic and len(rows) + len(self.rows) > MAX_AGENT_FACTS:
                 return {"status": "not_available"}
             if topic == "collectionStress":
                 # Never truncate a pair of scenario inputs and outputs.
-                rows = rows[:2 * ((24 - len(self.rows)) // 2)]
+                rows = rows[:2 * ((MAX_AGENT_FACTS - len(self.rows)) // 2)]
         references = []
         output = []
         latest = newest(packet) if packet else []
         for fact in rows:
             existing = next((r for r in self.rows if r.topic == topic and r.fact == fact), None)
             if not existing:
-                if len(self.rows) >= 24:
+                if len(self.rows) >= MAX_AGENT_FACTS:
                     break
                 existing = AgentEvidence(ref=f"X{len(self.rows)+1}", topic=topic, fact=fact)
                 self.rows.append(existing)

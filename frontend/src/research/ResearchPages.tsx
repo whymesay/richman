@@ -17,7 +17,8 @@ import { WatchlistPanel } from './WatchlistPanel';
 import { LoadingSkeleton, StatePanel } from '../shared/states';
 import { Notice } from '../shared/surfaces';
 import type { Instrument } from '../stocks/contract';
-import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace, submitWorkspace } from './api';
+import type { loadEvents, loadInstrumentSettings, loadMacro, loadMonitors, loadSettings, loadTheses, loadWorkspace } from './api';
+import type { submitWorkspace } from './agents/api';
 import { readMacroPage, readResearch, readTasks, syncCpi, writeResearch } from './api';
 import { WorkspaceDates } from './WorkspaceDates';
 import { AnswerList } from './AnswerHistory';
@@ -415,8 +416,8 @@ export function AgentsPage() {
   const action = useResearchAction();
   const [runId, setRunId] = useState<string | null>(null);
   const planning = action.busy && runId === null;
-  const refresh = usePageRefresh(initial, (_, signal) => readTasks({ signal, cache: 'no-store' }), action.busy ? 0 : 5_000);
-  const { monitors, runs } = refresh.data;
+  const refresh = usePageRefresh(initial, (current, signal) => readTasks({ signal, cache: 'no-store' }, current), action.busy ? 0 : 5_000);
+  const { monitors, runs, reports, report } = refresh.data;
   const monitorNames = new Map(monitors.map(({ id, name }) => [id, name]));
   const latestReportId = runs.find((run) => run.status === 'completed')?.id;
   const initialReportId = initial.runs.find((run) => run.status === 'completed')?.id;
@@ -430,7 +431,7 @@ export function AgentsPage() {
     editor.current?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
     editor.current?.scrollIntoView({ block: 'start' });
   }, [draft, version]);
-  return <><PageHeading title="自动研究任务" description="配置跟踪条件，查看执行记录和关联报告。">
+  return <><PageHeading title="自动研究任务" description="查看自主分析和市场报告的结论，管理跟踪任务。">
     <Link className="research-ghost-link" to="/alerts">提醒中心</Link>
     <span className="research-tag" data-tone={settings.automatic ? undefined : 'quiet'}>
       后台调度{settings.automatic ? '运行中' : '已暂停 · 仍可手动运行'}
@@ -440,8 +441,10 @@ export function AgentsPage() {
     <RefreshNotice subject="研究任务" refresh={refresh} />
     <NewResearchNotice reportId={latestReportId} initialId={initialReportId} />
     <Feedback {...action} /><Feedback message={saved ? '自动研究任务已保存。' : undefined} />
-    <AgentQueuePanel initial={agentMonitor} />
-    <div className="research-grid research-grid-wide">
+    <AgentQueuePanel initial={agentMonitor} report={report} reportId={latestReportId ?? reports[0]?.id}
+      reportName={report?.taskId ? monitorNames.get(report.taskId) ?? '自动研究' : '市场研究'}
+      showResults={!sourceDraft} />
+    <div className="research-grid research-grid-wide research-following" id="monitor-settings" tabIndex={-1}>
       {sourceDraft && origin ? <Panel title={market ? '合约跟踪草稿' : '监控草稿'}>
         {source && <ArchivedClaim source={source} />}
         {market && <div className="research-origin">
@@ -475,6 +478,7 @@ export function AgentsPage() {
       </Panel>}
       <Panel title="研究任务" action={<span className="research-tag" data-tone="quiet">{monitors.length} 项</span>}>
         {monitors.length ? <ul className="research-list">{monitors.map((monitor) => {
+          const last = reports.find(item => item.taskId === monitor.id);
           const tracking = monitor.polymarketTracking;
           const deadline = tracking?.marketEndUtc;
           const expired = !!deadline && Date.parse(deadline) <= Date.now();
@@ -494,7 +498,9 @@ export function AgentsPage() {
               </Link>}</p>
             {tracking && <p className="research-meta"><span>{probabilityModeLabel[tracking.mode ?? 'adjacent']}</span>
               {deadline && <span>截止 <UtcTime value={deadline} /></span>}</p>}
-            {monitor.lastSuccessAt && <p className="research-meta"><span>最近成功 <UtcTime value={monitor.lastSuccessAt} /></span></p>}
+            {last ? <p className="agent-last-report"><Link className="text-link" to={reportPath(last.id)}>{last.headline} ↗</Link>
+              <span className="research-meta"><UtcTime value={last.createdAt} /><MethodLabel method={last.method} /></span></p>
+              : monitor.lastSuccessAt && <p className="research-meta"><span>最近成功 <UtcTime value={monitor.lastSuccessAt} /></span></p>}
             {monitor.lastError && <p className="research-meta"><span>{runReason[monitor.lastError] ?? monitor.lastError} · 已重试 {monitor.retryCount} 次</span>
               {monitor.nextRetryAt && <span>下次重试 <UtcTime value={monitor.nextRetryAt} /></span>}</p>}
             <div className="research-actions research-row-actions"><button className="secondary-button" type="button" aria-label={`编辑 ${monitor.name}`} disabled={!!sourceDraft || planning} onClick={() => startEdit(monitor)}>编辑</button>
@@ -504,8 +510,11 @@ export function AgentsPage() {
               <button className="secondary-button" type="button" aria-label={`${running ? '正在运行' : '立即运行'} ${monitor.name}`}
                 aria-busy={running} disabled={action.busy || expired} onClick={() => void action.execute(async () => {
                 setRunId(monitor.id);
-                await writeResearch<Report>(`/monitors/${monitor.id}/run`);
+                await writeResearch<Report>(`/monitors/${encodeURIComponent(monitor.id)}/run`);
                 await action.refresh();
+                const results = document.getElementById('latest-findings');
+                results?.scrollIntoView({ block: 'start' });
+                results?.focus({ preventScroll: true });
               }, '本次研究已写入历史。')}>{running ? '正在运行…' : '立即运行'}</button></div>
           </li>;
         })}</ul> : <StatePanel layout="compact" title="暂无自动研究任务" />}</Panel>
@@ -513,12 +522,13 @@ export function AgentsPage() {
     <div className="research-following"><Panel title="最近执行" action={<Link className="text-link" to="/history">研究历史 ↗</Link>}>
       {runs.length ? <DataTable labels={['时间', '任务', '类型', '执行状态', '详情', '通知']} caption="自动和手动研究运行">
         {runs.map((run) => <tr key={run.id}><th scope="row"><UtcTime value={run.startedAt} /></th>
-          <td>{run.taskId ? monitorNames.get(run.taskId) ?? '—' : '手动研究'}</td>
+          <td>{run.taskId ? monitorNames.get(run.taskId) ?? '—' : '市场研究'}</td>
           <td>{periodLabel[run.period]}{run.retryAttempt > 0 && ` · 重试 ${run.retryAttempt}`}</td>
           <td><span className="research-tag" data-tone={run.status === 'failed' ? 'danger' : run.status === 'skipped' ? 'quiet' : undefined}>
             {{ running: '执行中', completed: '已完成', skipped: '未触发', failed: '失败' }[run.status]}
           </span></td>
-          <td>{run.status === 'completed' ? <Link className="text-link" to={`/history/${run.id}`}>查看报告</Link> : runReason[run.reason ?? ''] ?? '—'}</td>
+          <td>{run.status === 'completed' ? <Link className="text-link" to={reportPath(run.id)}>
+            {reports.find(item => item.id === run.id)?.headline ?? '查看报告'}</Link> : runReason[run.reason ?? ''] ?? '—'}</td>
           <td>{run.deliveries.length ? <ul className="research-list">{run.deliveries.map((delivery) => <li key={`${delivery.signalId}:${delivery.channelId}`}>
             {delivery.channel} · {deliveryLabel[delivery.status]}
             {delivery.status === 'retry' && delivery.nextAttemptAt && <> · <UtcTime value={delivery.nextAttemptAt} /></>}

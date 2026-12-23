@@ -47,7 +47,7 @@ def suggested_peer(instrument: str, studies: list[Study]) -> Instrument | None:
 
 class Settings(Input):
     paused: bool = Field(strict=True)
-    dailyCalls: int = Field(strict=True, ge=0, le=24)
+    dailyCalls: int | None = Field(strict=True, ge=0, le=24)
     revision: int = Field(strict=True, ge=0)
 
 
@@ -76,9 +76,9 @@ def enabled(engine):
 def _settings(db, engine=None) -> Settings:
     row = db.execute("SELECT paused,daily_calls,revision FROM company_agent_settings WHERE id=1").fetchone()
     if row:
-        return Settings(paused=bool(row[0]), dailyCalls=row[1], revision=row[2])
+        return Settings(paused=bool(row[0]), dailyCalls=None if row[1] == -1 else row[1], revision=row[2])
     default_enabled = bool(engine and enabled(engine))
-    return Settings(paused=not default_enabled, dailyCalls=4, revision=0)
+    return Settings(paused=not default_enabled, dailyCalls=None, revision=0)
 
 
 def targets(engine):
@@ -90,7 +90,7 @@ def targets(engine):
 
 def _mode(engine, config):
     if config.enabled and config.profile == "local_gateway":
-        return ("claude", config.model) if config.configured and config.executable else (None, None)
+        return ("claude", config.model) if config.configured and config.installed else (None, None)
     if engine.local_model:
         return "local_model", engine.local_model.name
     return None, None
@@ -130,9 +130,11 @@ def configure(engine, change: Settings):
         prior = _settings(db, engine)
         if prior.revision != change.revision:
             raise ValueError("company_changed")
+        # Existing archives store a NOT NULL integer. Keep zero as the explicit rules-only mode.
         db.execute("INSERT OR REPLACE INTO company_agent_settings VALUES(1,?,?,?)",
-                   (change.paused, change.dailyCalls, prior.revision + 1))
-        if not change.paused and (prior.paused or change.dailyCalls > prior.dailyCalls):
+                   (change.paused, -1 if change.dailyCalls is None else change.dailyCalls, prior.revision + 1))
+        increased = prior.dailyCalls is not None and (change.dailyCalls is None or change.dailyCalls > prior.dailyCalls)
+        if not change.paused and (prior.paused or increased):
             db.execute("UPDATE company_job SET due=? WHERE lease IS NULL", (engine.now().astimezone(UTC).isoformat(),))
 
 
@@ -237,9 +239,9 @@ def _reserve(engine, instrument, lease, now, fingerprint):
                          (instrument, lease)).fetchone()
         if settings.paused or not job or not job[0] and instrument not in targets(engine):
             return "paused"
-        if not settings.dailyCalls:
+        if settings.dailyCalls == 0:
             return "rules_only"
-        if _used(db, now) >= settings.dailyCalls:
+        if settings.dailyCalls is not None and _used(db, now) >= settings.dailyCalls:
             return "daily_limit"
         if not db.execute("INSERT OR IGNORE INTO company_attempt VALUES (?,?,?,?)",
                           (uuid4().hex, instrument, now.date().isoformat(), fingerprint)).rowcount:
@@ -262,8 +264,10 @@ def _gateway(store, config, now, payload):
         remaining = [round(1e6 * (cap - used)) for cap, used in (
             (limits.dailyLimitUsd, limits.reservedUsd), (limits.month.limitUsd, limits.month.reservedUsd)
         ) if cap is not None]
-        reserve = min([300000, *remaining, *([round(limits.callLimitUsd*1e6)] if limits.callLimitUsd is not None else [])])
-        if reserve < 1000:
+        if limits.callLimitUsd is not None:
+            remaining.append(round(limits.callLimitUsd * 1e6))
+        cap = min(remaining, default=None)
+        if cap is not None and cap < 1000:
             raise cli.ClaudeError("claude_limit")
         cutoff = (now - timedelta(seconds=cli.TIMEOUT+30)).isoformat()
         db.execute("UPDATE claude_research_call SET state='expired' WHERE state='running' AND started<?", (cutoff,))
@@ -271,13 +275,15 @@ def _gateway(store, config, now, payload):
             raise cli.ClaudeError("claude_busy")
         db.execute("INSERT INTO radar_debit(id,day,kind,source) VALUES (?,?,'model','company')",
                    (call_id, now.date().isoformat()))
+        # A monthly-only ceiling is a period guard, not a per-request reservation.
+        reserve = cap if limits.callLimitUsd is not None or limits.dailyLimitUsd is not None else 0
         db.execute("""INSERT INTO claude_research_call(id,cache_key,started,reserved_micros,state)
                       VALUES(?,?,?,?,'running')""", (call_id, "company-" + call_id, now.isoformat(), reserve))
     charge = None
     status = "claude_invalid_response"
     receipt = cli.AttemptUsage(kind="attempt-v1", focus="quality")
     try:
-        raw = cli._invoke(replace(config, per_call=reserve), json.dumps(payload, ensure_ascii=False),
+        raw = cli._invoke(replace(config, per_call=cap), json.dumps(payload, ensure_ascii=False),
                           instructions=INSTRUCTIONS, schema=json.dumps(CompanyAssessment.model_json_schema()))
         charge = cli._micros(raw)
         usage = cli._reported_usage(raw)
@@ -298,9 +304,9 @@ def _gateway(store, config, now, payload):
                        (status, charge, receipt.model_dump_json(), call_id))
 
 
-def _finish(engine, instrument, lease, now, state, issue, study):
+def _finish(engine, instrument, lease, now, state, issue, study, *, cooldown=None):
     delay = 12 if state in ("ready", "unchanged") else 3
-    due = now + timedelta(hours=delay)
+    due = cooldown or now + timedelta(hours=delay)
     if issue and ("quota" in issue or issue == "daily_limit"):
         due = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     with engine.store.connect() as db:
@@ -331,8 +337,14 @@ async def tick(engine):
             await run_in_threadpool(_finish, engine, instrument, lease, now, "unchanged", issue, None)
             return True
         answer = None
+        cooldown = None
+        local = engine.local_model if provider == "local_model" else None
         if provider:
-            if provider == "local_model" and engine.model_lock.locked():
+            if local:
+                cooldown = await run_in_threadpool(engine.store.model_cooldown, local, engine.now())
+            if cooldown:
+                problem = "model_cooldown"
+            elif local and engine.model_lock.locked():
                 problem = "busy"
             else:
                 problem = await run_in_threadpool(_reserve, engine, instrument, lease, now, fingerprint)
@@ -343,15 +355,17 @@ async def tick(engine):
                 try:
                     if provider == "claude":
                         answer = await run_in_threadpool(_gateway, engine.public_store, config, now, payload)
-                    elif not engine.model_lock.locked() and engine.local_model:
+                    elif not engine.model_lock.locked() and local and engine.local_model is local:
                         async with engine.model_lock:
-                            raw = await engine.local_model.complete_json(INSTRUCTIONS, payload)
+                            raw = await local.complete_json(INSTRUCTIONS, payload)
                             answer = validate(CompanyAssessment.model_validate_json(raw), facts)
                     else:
                         problem = "busy"
                 except cli.ClaudeError as exc:
                     problem = str(exc)
                 except ModelReadError as exc:
+                    if local and engine.local_model is local:
+                        await run_in_threadpool(engine.store.record_model_failure, local, engine.now(), exc)
                     problem = exc.status
                 except ValueError:
                     problem = "invalid_output"
@@ -368,7 +382,7 @@ async def tick(engine):
                           method=provider if answer else "rules", model=model if answer else None,
                           previousId=last.id if last else None, assessment=result, evidence=facts, scenario=scenario,
                           fingerprint=fingerprint)
-        await run_in_threadpool(_finish, engine, instrument, lease, now, "ready", issue, study)
+        await run_in_threadpool(_finish, engine, instrument, lease, now, "ready", issue, study, cooldown=cooldown)
         if study and (peer := suggested_peer(instrument, [study])):
             await run_in_threadpool(feeds.refresh_peer, engine, peer, now)
     except Exception as exc:

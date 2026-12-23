@@ -17,6 +17,12 @@ from .research_load_shape import LoadShape, TOPIC as SHAPE_TOPIC
 from .research_rate_history import RateHistory, TOPIC as HISTORY_TOPIC
 
 
+# Bound execution and archive size independently of the model's token policy.
+MAX_AGENT_TURNS = 10
+MAX_AGENT_STEPS = 12
+MAX_AGENT_FACTS = 72
+
+
 class Assessment(Input):
     text: str = Field(min_length=1, max_length=350)
     refs: list[str] = Field(min_length=1, max_length=6)
@@ -281,10 +287,10 @@ class AgentTrace(AgentDecision):
     pursueRef: str | None = Field(default=None, pattern=r"^X[1-9][0-9]?$", exclude_if=lambda v: v is None)
     pursueEvent: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$", exclude_if=lambda v: v is None)
     proposedBy: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$", exclude_if=lambda v: v is None)
-    steps: list[AgentStep] = Field(min_length=1, max_length=4)
-    evidence: list[AgentEvidence] = Field(min_length=1, max_length=24)
-    # Claude Code counts the terminal StructuredOutput handoff in num_turns.
-    turns: int = Field(ge=2, le=5)
+    steps: list[AgentStep] = Field(min_length=1, max_length=MAX_AGENT_STEPS)
+    evidence: list[AgentEvidence] = Field(min_length=1, max_length=MAX_AGENT_FACTS)
+    # The CLI counts the terminal handoff. ACP does not require providers to report internal model turns.
+    turns: int | None = Field(ge=1, le=MAX_AGENT_TURNS + 1)
     previousId: str | None = Field(pattern=r"^[a-f0-9]{32}$")
     priorDate: date | None
     priorConfirmation: Confirmation | None = Field(default=None, exclude_if=lambda v: v is None)

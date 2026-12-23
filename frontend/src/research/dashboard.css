@@ -790,3 +790,11 @@
 .watch-glance > .research-row-title h2 { font-size: 1rem; margin: 0; }
 .tile-watch-link { position: relative; margin-inline-start: auto; color: var(--muted); font-size: .75rem; text-underline-offset: 3px; }
 .tile-trend > .lucide { justify-self: end; color: var(--accent-ink); }
+
+.report-basis { font-size: .875rem; margin-bottom: 6px; color: var(--secondary); }
+.research-lead-aside > .research-subsection { margin: 0 0 8px; }
+.research-lead-aside > .research-subsection:first-child { border-top: 0; padding-top: 0; }
+@container research-report (width > 42rem) {
+  .research-lead[data-archived="true"] { grid-template-columns: minmax(0, 1fr) minmax(16rem, 38%); }
+}
+.research-lead-aside .research-claim-actions a { font-size: .75rem; color: var(--secondary); }

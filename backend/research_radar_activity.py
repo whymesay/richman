@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from .models import UtcDatetime
+from .research_agent_models import MAX_AGENT_STEPS
 from .research_radar_feeds import NAMES as FEED_NAMES, candidate, request_plan
 from .research_uprates import SOURCE_KEY
 
@@ -26,7 +27,8 @@ def scan_version(db, now):
                             ORDER BY r.started DESC,r.rowid DESC LIMIT 1""").fetchone()
         if latest:
             steps = db.execute("""SELECT position,stamp,outcome,amount FROM radar_agent_log
-                                WHERE report=? ORDER BY position LIMIT 4""", (latest[0],)).fetchall()
+                                WHERE report=? AND position BETWEEN 1 AND ? ORDER BY position""",
+                               (latest[0], MAX_AGENT_STEPS)).fetchall()
     return sha256(repr((row, active, latest, steps)).encode()).hexdigest()[:32]
 
 

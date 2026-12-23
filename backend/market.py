@@ -318,6 +318,37 @@ def overview_for(instrument: Instrument, data: MarketData) -> Overview:
         data.news_meta.model_copy(update={"through": news[0].publishedAt})
         if news else empty_source(data.news_meta)
     )
+    return _assemble_overview(instrument, bars, indicators, news, market_meta, news_meta)
+
+
+def with_archived_market(current: Overview, archived: Overview) -> Overview | None:
+    """Reuse the full price history and its warmed indicators, independently of current news."""
+    if (current.instrument != archived.instrument or current.marketMeta.source != archived.marketMeta.source
+            or current.marketMeta.venue != archived.marketMeta.venue or len(archived.bars) < 2):
+        return None
+    dates = [bar.sessionDate for bar in archived.bars]
+    if dates != [point.sessionDate for point in archived.indicators] or dates != sorted(set(dates)):
+        return None
+    if current.instrument.assetClass == "equity":
+        if dates != list(_us_session_positions(archived.bars)):
+            return None
+    elif (dates[-1] - dates[0]).days != len(dates) - 1:
+        return None
+    # A split or correction in the overlapping history invalidates reuse.
+    prices = {bar.sessionDate: bar.close for bar in archived.bars}
+    if not current.bars or current.bars[-1].sessionDate not in prices or any(
+        prices[bar.sessionDate] != bar.close for bar in current.bars if bar.sessionDate in prices
+    ):
+        return None
+    combined = _assemble_overview(current.instrument, archived.bars, archived.indicators, current.news,
+                                  archived.marketMeta, current.newsMeta)
+    return combined.model_copy(update={"archivedNews": current.archivedNews})
+
+
+def _assemble_overview(
+    instrument: Instrument, bars: list[DailyBar], indicators: list[DailyIndicators], news: list[News],
+    market_meta: SourceMeta, news_meta: SourceMeta,
+) -> Overview:
     overview = OverviewData(
         instrument=instrument,
         bars=bars,

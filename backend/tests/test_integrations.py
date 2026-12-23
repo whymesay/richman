@@ -45,6 +45,38 @@ class IntegrationsTest(TestCase):
         result = client.put(PATH, json={"revision": revision, "changes": changes})
         self.assertEqual((result.status_code, result.content), (204, b""))
 
+    def test_clearing_explicit_output_limit_restores_unlimited_default(self):
+        with TestClient(create_app_from_env()) as client:
+            self.assertIsNone(self.view(client)["fields"]["localModelMaxTokens"]["value"])
+            self.save(client, {**MODEL, "localModelMaxTokens": "4096"})
+            self.assertEqual(client.app.state.research.local_model.max_tokens, 4096)
+            self.save(client, {"localModelMaxTokens": None})
+            self.assertIsNone(client.app.state.research.local_model.max_tokens)
+        with TestClient(create_app_from_env()) as restarted:
+            self.assertIsNone(restarted.app.state.research.local_model.max_tokens)
+            self.assertEqual(self.view(restarted)["fields"]["localModelMaxTokens"]["source"], "default")
+
+    def test_distinct_reviewer_is_optional_uses_the_same_credential_and_persists_across_restart(self):
+        with TestClient(create_app_from_env()) as client:
+            self.assertIsNone(self.view(client)["fields"]["localModelReviewer"]["value"])
+            self.save(client, {**MODEL, "localModelReviewer": "audit/second"})
+            client.put(f"{SETTINGS}/credentials/local_model", json={"key": "private-fixture"}).raise_for_status()
+            model = client.app.state.research.local_model
+            self.assertEqual((model.name, model.review_name), ("fixture-model", "audit/second"))
+            self.assertIsNone(model.max_tokens)
+            self.assertEqual(model.api_key, "private-fixture")
+            revision = self.view(client)["revision"]
+            for bad in ("FIXTURE-MODEL", "invalid\nidentifier", "r" * 121):
+                result = client.put(PATH, json={"revision": revision, "changes": {"localModelReviewer": bad}})
+                self.assertEqual(result.status_code, 422)
+                self.assertEqual(result.json()["detail"], "invalid_localModelReviewer")
+            self.assertEqual(client.app.state.research.local_model.review_name, "audit/second")
+        with TestClient(create_app_from_env()) as client:
+            self.assertEqual(client.app.state.research.local_model.review_name, "audit/second")
+            self.save(client, {"localModelReviewer": None})
+            self.assertIsNone(client.app.state.research.local_model.review_name)
+            self.assertIsNone(client.app.state.research.local_model.max_tokens)
+
     def test_models_are_used_on_new_requests_and_survive_credential_changes_and_restart(self):
         with TestClient(create_app_from_env()) as client:
             engine = client.app.state.research

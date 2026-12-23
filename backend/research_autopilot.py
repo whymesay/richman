@@ -17,7 +17,8 @@ from .research import ResearchEngine
 from .research_analysis import BENCHMARK_ID, DEFAULT_ASSETS, current_mark_status
 from .research_api import Engine
 from .research_metrics import PositionAnalysis, analyze_portfolio
-from .research_models import MarketMark, ResearchReport
+from .research_autonomy import topic_page
+from .research_models import AgentTopicPage, MarketMark, ResearchReport
 from .research_positions import PositionLedger
 from .research_push import WebPushService
 from .research_store import ResearchConflict
@@ -187,6 +188,7 @@ class AutopilotDashboard(BaseModel):
     automatic: bool
     reportId: str | None
     reportPeriod: str | None
+    reportResearch: AgentTopicPage | None = None
     method: Literal["rules", "local_model"]
     freshness: Literal["fresh", "mixed", "stale", "missing"]
     preferences: AutopilotPreferences
@@ -744,6 +746,7 @@ def dashboard_for(engine: ResearchEngine) -> AutopilotDashboard:
         generatedAt=now, asOf=max((item.asOf for item in actions if item.asOf), default=now),
         dataMode="demo" if demo_data_enabled() else "live", automatic=engine.automatic,
         reportId=report.id if report else None,
+        reportResearch=topic_page(engine.store, "all", 1, report_id=report.id) if report else None,
         reportPeriod=report.period if report else None, method=report.method if report else "rules",
         freshness=freshness, preferences=preferences, portfolio=portfolio, actions=actions,
         notifications=notifications, theses=theses, checkpoints=_checkpoints(now), limitations=limitations,

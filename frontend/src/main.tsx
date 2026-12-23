@@ -24,7 +24,7 @@ import { DirectoryLookup } from './stocks/DirectoryLookup';
 import {
   loadEarnings, loadEvents, loadNewsArchive, loadEvidence, loadHistory, loadLab, loadMacro, loadMonitors, loadOverview as loadResearchOverview,
   loadInstrumentSettings, loadPortfolio, loadPrediction, loadRadar, loadReport, loadRisk, loadScreener, loadSettings, loadTheses,
-  loadAnswers, loadWorkspace, submitWorkspace, workspacePath,
+  loadAnswers, loadWorkspace, workspacePath,
   loadAutopilot,
 } from './research/api';
 import { ResearchRouteError } from './research/ui';
@@ -770,7 +770,8 @@ const router = createBrowserRouter([
         lazy: page(async () => (await import('./research/claude/ClaudePage')).ClaudePage) },
       { path: '/workspace/history', loader: loadAnswers, errorElement: <ResearchRouteError />,
         lazy: page(async () => (await import('./research/AnswerHistory')).AnswerHistoryPage) },
-      { path: `${workspacePath}/:answerId?`, loader: loadWorkspace, action: submitWorkspace, shouldRevalidate: shouldRevalidateWorkspace,
+      { path: `${workspacePath}/:answerId?`, loader: loadWorkspace, shouldRevalidate: shouldRevalidateWorkspace,
+        action: async args => (await import('./research/agents/api')).submitWorkspace(args),
         errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).WorkspacePage) },
       { path: '/alerts', loader: loadAlerts, shouldRevalidate: revalidateFor('cursor'), errorElement: <ResearchRouteError />,
         lazy: page(async () => (await import('./research/AlertsPage')).AlertsPage) },

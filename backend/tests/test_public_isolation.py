@@ -49,6 +49,25 @@ class PublicIsolationTest(TestCase):
             self.assertEqual(os.environ["RICHMAN_RESEARCH_DB"], str(self.personal))
             self.assertEqual(os.environ["RICHMAN_PUBLIC_RESEARCH_DB"], str(self.public))
 
+    def test_research_demo_uses_an_isolated_archive_and_drops_live_settings(self):
+        os.environ.update(RICHMAN_LOCAL_MODEL="real", RICHMAN_AGENT_ADMIN_TOKEN="private", OPENAI_API_KEY="live")
+        argv = ["start_local.py", "--research-demo", "--api-port", "18076", "--port", "15176"]
+        with patch.object(start_local, "serve") as serve, patch("sys.argv", argv):
+            start_local.main()
+        serve.assert_called_once()
+        self.assertEqual(serve.call_args.args[:2], (18076, 15176))
+        self.assertEqual(serve.call_args.args[3], "/agents#agent-automation")
+        self.assertEqual(serve.call_args.kwargs, {"research_demo": True})
+        self.assertEqual(os.environ["RICHMAN_DATA_MODE"], "demo")
+        self.assertNotEqual(os.environ["RICHMAN_RESEARCH_DB"], str(self.personal))
+        for key in ("RICHMAN_LOCAL_MODEL", "RICHMAN_PUBLIC_RESEARCH_DB", "RICHMAN_AGENT_ADMIN_TOKEN", "OPENAI_API_KEY"):
+            self.assertNotIn(key, os.environ)
+        self.assertFalse(self.personal.exists())
+        self.assertFalse(self.public.exists())
+        for mode in ("--sample", "--demo"):
+            with self.subTest(mode=mode), patch("sys.argv", [*argv, mode]), self.assertRaises(SystemExit):
+                start_local.main()
+
     def test_launcher_keeps_a_private_build_until_both_servers_exit(self):
         vite = self.folder / "frontend/node_modules/vite/bin/vite.js"
         vite.parent.mkdir(parents=True)

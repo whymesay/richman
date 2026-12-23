@@ -88,7 +88,11 @@ _REVENUE = "RevenueFromContractWithCustomerExcludingAssessedTax"
 _GROSS = "GrossProfit"
 _INVENTORY = "InventoryNet"
 _CAPEX = "PaymentsToAcquirePropertyPlantAndEquipment"
-_USD_FIELDS = {_REVENUE, _GROSS, _INVENTORY, _CAPEX}
+_OPERATING_CASH = "NetCashProvidedByUsedInOperatingActivities"
+_USD_FIELDS = {
+    _REVENUE: "营业收入", _GROSS: "GAAP 毛利率", _INVENTORY: "期末库存", _CAPEX: "购置固定资产支出",
+    "OperatingIncomeLoss": "营业利润", "NetIncomeLoss": "净利润", _OPERATING_CASH: "经营活动现金流量净额",
+}
 _XML_NUMBER = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", re.ASCII)
 _MEMORY_TOPICS = (
     re.compile(r"\b(?:capacity|production|manufactur\w*|packaging|supply)\b|产能|产量|供给", re.I),
@@ -97,10 +101,21 @@ _MEMORY_TOPICS = (
 )
 
 
-def filing_financials(body: bytes, base: str, report_date: date, *, annual: bool) -> list[FinancialMetric]:
+def filing_financials(body: bytes, base: str, report_date: date, *, annual: bool,
+                      expected_cik: str | None = None) -> list[FinancialMetric]:
     root = ET.fromstring(body, parser=ET.XMLParser(target=NoDoctype()))
     contexts = {}
+    seen = set()
     for context in root.iter(f"{_XBRL}context"):
+        identifier = context.get("id")
+        if not identifier or identifier in seen:
+            contexts.pop(identifier, None)
+            continue
+        seen.add(identifier)
+        if expected_cik:
+            company = (context.findtext(f"{_XBRL}entity/{_XBRL}identifier") or "").strip()
+            if not re.fullmatch(r"[0-9]{1,10}", company) or company.zfill(10) != expected_cik:
+                continue
         if context.find(f".//{_XBRL}segment") is not None or context.find(f"{_XBRL}scenario") is not None:
             continue
         period = context.find(f"{_XBRL}period")
@@ -110,12 +125,13 @@ def filing_financials(body: bytes, base: str, report_date: date, *, annual: bool
             start = period.findtext(f"{_XBRL}startDate")
             end = period.findtext(f"{_XBRL}endDate") or period.findtext(f"{_XBRL}instant")
             if end:
-                contexts[context.get("id")] = (date.fromisoformat(start) if start else None, date.fromisoformat(end))
+                contexts[identifier] = (date.fromisoformat(start) if start else None, date.fromisoformat(end))
         except ValueError:
             continue
-    usd = {unit.get("id") for unit in root.iter(f"{_XBRL}unit")
-           if [child.text for child in unit if child.tag == f"{_XBRL}measure"] == ["iso4217:USD"]}
+    usd = {unit.get("id") for unit in root.iter(f"{_XBRL}unit") if unit.get("id")
+           and len(unit) == 1 and unit.findtext(f"{_XBRL}measure") == "iso4217:USD"}
     facts = {field: {} for field in _USD_FIELDS}
+    conflicts = set()
     for table_index, table in enumerate(root.iter("{http://www.w3.org/1999/xhtml}table")):
         for node in table.iter(f"{_IX}nonFraction"):
             field = node.get("name", "")
@@ -124,7 +140,8 @@ def filing_financials(body: bytes, base: str, report_date: date, *, annual: bool
             field = field.removeprefix("us-gaap:")
             period = contexts.get(node.get("contextRef"))
             scale = node.get("scale", "0")
-            if (field not in facts or period is None or period in facts[field] or node.get("unitRef") not in usd
+            if (field not in facts or period is None or node.get("unitRef") not in usd
+                    or node.get("sign") not in (None, "-") or (field, period) in conflicts
                     or scale not in ("0", "3", "6", "9") or node.get("format") not in (None, "ixt:num-dot-decimal")):
                 continue
             text = "".join(node.itertext()).strip()
@@ -133,34 +150,47 @@ def filing_financials(body: bytes, base: str, report_date: date, *, annual: bool
             value = Decimal(text.replace(",", "")).scaleb(int(scale))
             if node.get("sign") == "-":
                 value = -value
-            facts[field][period] = (value, node.get("id"), table_index)
+            if prior := facts[field].get(period):
+                if prior[0] != value:
+                    conflicts.add((field, period))
+                    del facts[field][period]
+                else:
+                    prior[2].add(table_index)
+            else:
+                facts[field][period] = (value, node.get("id"), {table_index})
 
     def periods(field: str):
         rows = facts[field]
         if field == _INVENTORY:
             current = (None, report_date)
-            table_index = rows[current][2] if current in rows else None
-            previous = max((period for period, fact in rows.items() if fact[2] == table_index and period[0] is None
+            tables = rows[current][2] if current in rows else set()
+            previous = max((period for period, fact in rows.items() if fact[2] & tables and period[0] is None
                             and 0 < (report_date - period[1]).days <= 380), key=lambda period: period[1], default=None)
             return current, previous
+        bounds = [(350, 380)] if annual else [(75, 105)]
+        if not annual and field in (_CAPEX, _OPERATING_CASH):
+            bounds.extend([(165, 200), (255, 290)])
         starts = [start for start, end in rows if end == report_date and start is not None
-                  and ((350 <= (end - start).days <= 380) if annual else 75 <= (end - start).days <= (290 if field == _CAPEX else 105))]
+                  and any(low <= (end - start).days <= high for low, high in bounds)]
         if not starts:
             return None, None
         start = min(starts)
         duration = (report_date - start).days
-        previous = next((period for period in rows if period[0] is not None
-                         and 350 <= (report_date - period[1]).days <= 380
-                         and abs((period[1] - period[0]).days - duration) <= 7), None)
-        return (start, report_date), previous
+        tables = rows[(start, report_date)][2]
+        previous = [period for period, fact in rows.items() if period[0] is not None and fact[2] & tables
+                    and period[1] < start and 350 <= (report_date - period[1]).days <= 380
+                    and abs((period[1] - period[0]).days - duration) <= 7]
+        return (start, report_date), previous[0] if len(previous) == 1 else None
 
     financials = []
-    for field, label in ((_REVENUE, "营业收入"), (_GROSS, "GAAP 毛利率"), (_INVENTORY, "期末库存"), (_CAPEX, "购置固定资产支出")):
+    for field, label in _USD_FIELDS.items():
         current, previous = periods(_REVENUE if field == _GROSS else field)
         if current not in facts[field]:
             continue
         value, anchor, _ = facts[field][current]
         prior = facts[field].get(previous)
+        if prior and not prior[2] & facts[field][current][2]:
+            prior = None
         previous_value = prior[0] if prior else None
         if field == _GROSS:
             revenue = facts[_REVENUE][current][0]

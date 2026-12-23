@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError
 from . import news_archive
 from .vendor_config import demo_data_enabled
 from .research_analysis import TOPICS
+from .research_agent_quality import reviewed_detail
 from .credentials import ApiCredential, CredentialProvider
 from .exchange_rates import FxCurrency, FxReference
 from .integrations import IntegrationEdit, IntegrationView, InvalidIntegration
@@ -41,7 +42,9 @@ from .research_metrics import (
     prediction_close_at, prediction_window, summarize_predictions, trailing_completed_closes,
 )
 from .research_models import (
-    AgentTaskMonitor, AgentTaskRequest, AgentTaskResult, AgentToolDefinition, AnswerFavorite, AnswerPage,
+    AgentAutomationPolicy, AgentAutomationStatus, AgentProbeRequest, AgentProbeResult,
+    AgentTaskMonitor, AgentTaskRequest, AgentTaskResult,
+    AgentToolDefinition, AgentTopicFilter, AnswerFavorite, AnswerPage,
     CalendarSubscriptionsEdit, Claim, CounterEvidenceDecision, EvidenceItem, FinancialEvent, Input, MarkStatus, ModelDiagnostic,
     Monitor, MonitorDraft, MonitorEdit, Nature, PlanInput, ReportClaimRef, ReportSummary, ResearchPeriod, ResearchQuery,
     ResearchReport, RunRecord, RunRequest, SavedCounterEvidenceDecision, SourceSettings, Thesis, ThesisDraft, ThesisEdit,
@@ -820,16 +823,77 @@ async def monitor_agent_tasks(
     manager: TaskManager,
     status: str | None = Query(default=None),
     limit: int = Query(default=40, ge=1, le=100),
+    compact: bool = Query(default=False, description="Omit queue evidence and steps. Include cited highlights and latest topics."),
+    topicFilter: AgentTopicFilter = "all",
+    topicPage: int = Query(default=1, ge=1, le=100000),
+    topicHistory: str | None = Query(default=None, min_length=1, max_length=256,
+                                     description="Show all assignments for an exact topic in the compact view."),
+    topicReport: str | None = Query(default=None, min_length=1, max_length=256,
+                                    description="Show only investigations linked to this archived report."),
 ) -> AgentTaskMonitor:
+    if topicHistory is not None and topicReport is not None:
+        raise HTTPException(422, "agent_topic_scope_conflict")
     if status is not None and status not in {"queued", "running", "completed", "failed", "needs_review", "cancelled"}:
         raise HTTPException(422, "invalid_agent_task_status")
-    return await manager.monitor(limit=limit, status=status)
+    return await manager.monitor(limit=limit, status=status, compact=compact,
+                                 topic_filter=topicFilter, topic_page=topicPage, topic_history=topicHistory,
+                                 topic_report=topicReport)
 
 
-def _require_agent_admin(request: Request) -> None:
+def _require_agent_admin(request: Request) -> bool:
     expected = os.getenv("RICHMAN_AGENT_ADMIN_TOKEN", "").strip()
-    if expected and not secrets.compare_digest(request.headers.get("X-Richman-Admin", ""), expected):
+    if expected and not secrets.compare_digest(request.headers.get("X-Richman-Admin", "").encode(), expected.encode()):
         raise HTTPException(403, "agent_admin_required")
+    return bool(expected)
+
+
+def _local_agent_action(request: Request) -> None:
+    from .research_claude_api import _local_action
+
+    # In Compose the otherwise loopback-only UI connects through the nginx
+    # container. Require both a verified administrator and the exact local
+    # browser origin, never trust a client-supplied forwarded address.
+    authenticated = _require_agent_admin(request)
+    local_proxy = (authenticated and os.getenv("RICHMAN_AGENT_LOCAL_PROXY") == "1"
+                   and request.headers.get("sec-fetch-site") == "same-origin"
+                   and request.headers.get("origin") == str(request.base_url).rstrip("/"))
+    _local_action(request, authenticated_proxy=local_proxy)
+
+
+@router.put("/agent/automation", response_model=AgentAutomationStatus, responses={
+    403: {"model": ApiError, "description": "Local administrator required."},
+    409: {"model": ApiError, "description": "Automation revision changed or archive is read-only."},
+})
+async def update_agent_automation(
+    edit: AgentAutomationPolicy, request: Request, manager: TaskManager,
+) -> AgentAutomationStatus:
+    _local_agent_action(request)
+    try:
+        return await manager.configure(edit)
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@router.post("/agent/probe", response_model=AgentProbeResult, responses={
+    403: {"model": ApiError, "description": "Local administrator required."},
+    409: {"model": ApiError, "description": "Automation changed, model unavailable, busy or cooling down."},
+})
+async def probe_agent(edit: AgentProbeRequest, request: Request, manager: TaskManager) -> AgentProbeResult:
+    """Test the selected model with synthetic archived observations, without saving a production task."""
+    _local_agent_action(request)
+    check = asyncio.create_task(manager.probe(edit))
+    try:
+        while not check.done():
+            await asyncio.wait({check}, timeout=0.5)
+            if not check.done() and await request.is_disconnected():
+                raise HTTPException(499, "agent_probe_cancelled")
+        return check.result()
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
+    finally:
+        if not check.done():
+            check.cancel()
+        await asyncio.gather(check, return_exceptions=True)
 
 
 @router.get("/agent/tasks/{task_id}", response_model=AgentTaskResult)
@@ -837,12 +901,16 @@ def agent_task(task_id: str, manager: TaskManager) -> AgentTaskResult:
     task = manager.get(task_id)
     if task is None:
         raise HTTPException(404, "agent_task_not_found")
-    return task
+    return reviewed_detail(task)
 
 
-@router.post("/agent/tasks/{task_id}/cancel", response_model=AgentTaskResult)
+@router.post("/agent/tasks/{task_id}/cancel", response_model=AgentTaskResult,
+             responses={409: {"model": ApiError, "description": "Read-only archive (agent_read_only)."}})
 async def cancel_agent_task(task_id: str, manager: TaskManager) -> AgentTaskResult:
-    task = await manager.cancel(task_id)
+    try:
+        task = await manager.cancel(task_id)
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
     if task is None:
         raise HTTPException(404, "agent_task_not_found")
     return task
@@ -850,11 +918,13 @@ async def cancel_agent_task(task_id: str, manager: TaskManager) -> AgentTaskResu
 
 @router.post("/agent/tasks/{task_id}/retry", status_code=202, response_model=AgentTaskResult,
              responses={403: {"model": ApiError, "description": "Administrator token required."},
-                        409: {"model": ApiError, "description": "Task cannot be retried in its current state."}})
+                        409: {"model": ApiError, "description": "Task cannot be retried in its current state or archive is read-only."}})
 async def retry_agent_task(task_id: str, request: Request, manager: TaskManager) -> AgentTaskResult:
     _require_agent_admin(request)
     try:
         task = await manager.retry(task_id)
+    except ResearchConflict as error:
+        raise HTTPException(409, str(error)) from None
     except AgentRetryRejected:
         raise HTTPException(409, "agent_task_not_retryable") from None
     if task is None:
@@ -865,7 +935,7 @@ async def retry_agent_task(task_id: str, request: Request, manager: TaskManager)
 @router.get("/agent/tasks/{task_id}/events", response_class=StreamingResponse,
             responses={404: {"model": ApiError, "description": "Unknown agent task (agent_task_not_found)."}})
 async def agent_task_events(task_id: str, manager: TaskManager) -> StreamingResponse:
-    if manager.get(task_id) is None:
+    if await asyncio.to_thread(manager.get, task_id) is None:
         raise HTTPException(404, "agent_task_not_found")
 
     async def events():
@@ -873,6 +943,8 @@ async def agent_task_events(task_id: str, manager: TaskManager) -> StreamingResp
             if state is None:
                 yield ": heartbeat\n\n"
             else:
+                if state.status == "completed":
+                    state = await asyncio.to_thread(reviewed_detail, state)
                 yield f"event: {state.status}\ndata: {state.model_dump_json()}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream",

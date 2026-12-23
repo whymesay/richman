@@ -33,7 +33,7 @@ const groups: Record<string, Group> = {
     description: '保存后应用到新请求和后台任务。关闭功能会停止后续调度，已开始的任务会完成。',
     fields: [
       { key: 'researchAuto', label: '后台自动研究', type: 'switch',
-        hint: '自动采集行情、新闻和财报，生成研究报告。首次开启可能立即采集并调用已配置的模型。关闭后仍可手动运行。' },
+        hint: '自动采集行情、新闻和财报，生成研究报告。配置兼容研究模型后，系统还会根据新证据自主选题和复核，可能立即产生多次调用。可在「自动研究任务」单独暂停。' },
       { key: 'researchDerivatives', label: '加密衍生品', type: 'derivatives', wide: true,
         hint: '启用后读取 BTC 和 ETH 永续标记价格、资金费率与未平仓量。' },
       { key: 'equityDirectory', label: '扩展美股目录', type: 'switch',
@@ -54,7 +54,7 @@ const groups: Record<string, Group> = {
       { key: 'radarEnabled', label: '主动预警', type: 'switch',
         hint: '按主动预警页的计划和额度采集公开信号、生成预警。该页可单独暂停采集。' },
       { key: 'newsArchiveEnabled', label: '新闻正文归档', type: 'switch', wide: true,
-        hint: '正式版自动采集公开原文并永久保存在本机。研究模型可引用正文摘录。关闭后停止采集和补采，已归档版本仍可检索。' },
+        hint: '正式版将公开原文归档在本机。持续自主研究可在正文入库后跟进相关标的，并向配置的模型发送摘录。关闭后停止采集和补采，旧版本仍可检索。' },
       { key: 'aihotEnabled', label: 'AIHOT 官方订阅', type: 'switch', wide: true,
         hint: '需开启主动预警。使用预警的数据额度采集美联储、美国能源信息署、英伟达、Google Cloud 和 Azure 的官方订阅。关闭后保留历史记录。' },
     ],
@@ -66,10 +66,13 @@ const groups: Record<string, Group> = {
       { key: 'localModelUrl', label: '自部署服务地址', type: 'url', placeholder: 'http://127.0.0.1:11434/v1',
         hint: '默认信任回环地址和 host.docker.internal。其他主机须在部署环境中授权。' },
       { key: 'localModel', label: '自部署模型名', placeholder: '例如 qwen3:8b', hint: '模型需支持 JSON 输出。清空地址与模型名可停用解读。' },
+      { key: 'localModelReviewer', label: '自主研究复核模型', placeholder: '留空时沿用研究模型', wide: true,
+        hint: '可选。填写同一服务的另一模型名，沿用地址和凭据。仅用于自主研究及多轮验收的反证复核。两阶段须返回不同模型名，否则暂停发布。' },
       { key: 'localModelTimeoutSeconds', label: '请求超时（秒）', type: 'seconds',
         hint: '从发出请求到收到完整回复的总时限。填写大于 0 的秒数。超时的研究报告会采用本地规则。' },
       { key: 'localModelMaxTokens', label: '生成上限（Token）', type: 'tokens',
-        hint: '对应 max_tokens，限制单次回复的输出量。上下文窗口由服务决定。本机只解析不超过 22,000 个字符的结构化回复。' },
+        placeholder: '默认不限',
+        hint: '留空时不设置输出上限。填写正整数对应 max_tokens，仅限制单次回复。模型服务仍有自身的上下文和输出限制。' },
       { key: 'openaiModel', label: 'OpenAI 模型名', hint: '仅用于单标的云端解读，需要 OpenAI 凭据。', wide: true },
     ],
   },
@@ -186,7 +189,7 @@ function ModelHistory() {
         <Link className="text-link" to={reportPath(report.id)}>{periodLabel[report.period]} · <UtcTime value={report.createdAt} /></Link>
         <div>{report.modelDiagnostic?.model && <>{report.modelDiagnostic.model} · </>}
           {report.method === 'local_model' ? '采用模型研判' : '采用本地规则'}
-          {report.modelDiagnostic && report.modelDiagnostic.status !== 'ok' && ` · ${modelDiagnosticLabel(report.modelDiagnostic)}`}
+          {report.modelDiagnostic && report.modelDiagnostic.status !== 'ok' && <> · {modelDiagnosticLabel(report.modelDiagnostic)}</>}
         </div>
       </li>)}</ol>
     </details>}
@@ -290,6 +293,9 @@ export function IntegrationEditor({ section, integrations, settings }: {
     {section === 'models' && <p className="research-note">
       {settings.localModel ? `当前研究模型 · ${settings.localModel}` : settings.modelConfigError
         ? <>配置无效，使用本地规则。请检查 <code>{settings.modelConfigError}</code>。</> : '当前使用本地规则。'}
+    </p>}
+    {(section === 'models' || section === 'features') && !dirty && <p className="research-note">
+      <Link className="text-link" to="/agents#agent-automation">查看自主研究状态与多轮验收 →</Link>
     </p>}
     {section === 'models' && <ModelHistory />}
     {section === 'models' && settings.credentials.includes('local_model') && <Notice tone="warning">

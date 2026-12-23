@@ -2,6 +2,7 @@ import { safeSourceUrl } from '../../shared/display';
 import { cashLines } from './cashLines';
 import { caveats, confirmation, gapLabels } from './opportunityGap';
 import { studyTopic } from './topics';
+import { downloadText } from '../downloadText';
 import { downloadCsv } from '../downloadCsv';
 import type { WatchRange, LoadShape, AgentTrace, ArchivedReading, Packet } from './contract';
 
@@ -35,7 +36,7 @@ export function agentLines(agent: AgentTrace) {
   const verdict = { supports: '证据支持', challenges: '出现反证', unresolved: '仍待验证' }[agent.verdict];
   const trigger = { increase: '上升', decrease: '下降', change: '发生变化' }[agent.trigger];
   const lines = [agent.recoveredTopic === 'muCash' ? '现金覆盖对单项调整敏感' : '跨来源核查 · ' + verdict, agent.comparison.text, '引用  ' + agent.comparison.refs.join('、'),
-    '下次核对  ' + agent.watchRef + ' · 关注' + trigger, '交互轮次  ' + agent.turns];
+    '下次核对  ' + agent.watchRef + ' · 关注' + trigger, '交互轮次  ' + (agent.turns ?? '未报告')];
   if (agent.crossWatch) lines.push('第二跟踪条件  ' + agent.crossWatch.ref +
     (agent.crossWatch.trigger === 'increase' ? ' 上升' : ' 下降'));
   if (agent.crossUpdate) {
@@ -130,10 +131,5 @@ export function exportReading({ packet, result }: Pick<ArchivedReading, 'packet'
       days + (fact.filed ? '  披露日 ' + fact.filed : ''), fact.basis + ' · ' + fact.source,
       safeSourceUrl(fact.url) ?? '无公开链接');
   });
-  const url = URL.createObjectURL(new Blob(['\ufeff', lines.join('\r\n')], { type: 'text/plain;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'richman-' + packet.focus + '-' + result.id + '.txt';
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadText(packet.focus + '-' + result.id, lines);
 }

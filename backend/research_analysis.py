@@ -367,14 +367,21 @@ def intraday_marks(
     return marks, evidence
 
 
+def macro_identity(topic: str, point: MacroPoint, source: str) -> tuple[str, str]:
+    """Keep the versioned value and its archive label bound together during replay."""
+    identity = ("macro", topic, point.date, point.vintageDate, point.value)
+    if source.startswith(GDELT_MACRO_SOURCE):
+        return key(*identity, source), f"GDELT Cloud 版本 {point.vintageDate.isoformat()}。"
+    return key(*identity), f"ALFRED 查询版本 {point.vintageDate.isoformat()}。"
+
+
 def macro_evidence(series: MacroSeries, point: MacroPoint, observed_at: datetime | None, source: str) -> EvidenceItem:
-    identity = ("macro", series.id, point.date, point.vintageDate, point.value)
-    gdelt = source.startswith(GDELT_MACRO_SOURCE)
+    identity, detail = macro_identity(series.id, point, source)
     return EvidenceItem(
-        id=key(*identity, source) if gdelt else key(*identity), kind="macro",
+        id=identity, kind="macro",
         title=MACRO_NAMES.get(series.id, series.title), source=source, eventDate=point.date,
         observedAt=observed_at, url=str(series.url), value=point.value, unit=_MACRO_UNITS.get(series.unit, "指数点"),
-        detail=f"GDELT Cloud 版本 {point.vintageDate.isoformat()}。" if gdelt else f"ALFRED 查询版本 {point.vintageDate.isoformat()}。",
+        detail=detail,
     )
 
 
@@ -762,7 +769,9 @@ def material_claims(items: list[EvidenceItem], last_at: datetime | None) -> list
             value = f"{metric.value:.2f}%" if metric.unit == "%" else f"{metric.value:,.0f} USD"
             change = metric.direction_statement()
             parts.append(f"{metric.label} {value}" + (f"（{change.removeprefix(metric.label)}）" if change else ""))
-        claims.append(Claim(text=f"新增 MU 财务披露（截至 {material.reportDate}） · " + "，".join(parts), evidenceIds=[item.id]))
+        issuer = item.instruments[0].split(":")[-1] if item.instruments else "公司"
+        claims.append(Claim(text=f"新增 {issuer} 财务披露（截至 {material.reportDate}） · " + "，".join(parts),
+                            evidenceIds=[item.id]))
         break
     for item in fresh:
         if item.material and (outlook := item.material.outlook):
@@ -775,8 +784,10 @@ def material_claims(items: list[EvidenceItem], last_at: datetime | None) -> list
     for item in fresh:
         if item.material and item.material.excerpts and not item.material.outlook and not item.material.financials:
             label = {"official": "新增官方披露摘录", "rumor": "新增待核实传闻", "report": "新增媒体报道，待核对原始出处"}.get(item.nature, "新增材料")
-            excerpt = item.material.excerpts[-1].text[:180]
-            claims.append(Claim(text=f"{label} · {item.title[:160]}。{excerpt}", evidenceIds=[item.id]))
+            # A raw article can start with a repeated headline, byline and
+            # navigation. Keep the body in its versioned reader.
+            title = " ".join(item.title.split())
+            claims.append(Claim(text=f"{label} · {title[:160]}", evidenceIds=[item.id]))
             break
     return claims
 

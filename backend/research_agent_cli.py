@@ -13,10 +13,19 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 
-from .research_claude import ClaudeError, MODEL, TIMEOUT, _terminal, cli_budget
+from .research_agent_models import MAX_AGENT_TURNS
+from .research_claude import ClaudeError, TIMEOUT, _terminal, cli_budget
 
 
 SUPPORTED = os.name == "posix" and hasattr(socketserver, "UnixStreamServer")
+
+
+def mcp_tool_names(precedents: bool) -> list[str]:
+    """Only the known functions of our explicitly installed read-only server."""
+    functions = ["evidence", "previous", "web_fetch", "trajectory", "sensitivity"]
+    if precedents:
+        functions.append("precedents")
+    return ["mcp__richman__" + name for name in functions]
 
 
 class _PublicRequest(socketserver.StreamRequestHandler):
@@ -83,7 +92,7 @@ def run_session(config, prompt, instructions, schema, exchange, *, native=False,
             instructions,
             schema,
             exchange,
-            precedents=precedents,
+            precedents=precedents, provider_env=config.provider_env,
             timeout=TIMEOUT,
         )
     if not SUPPORTED or config.profile != "local_gateway" or not config.configured or not config.executable:
@@ -93,19 +102,17 @@ def run_session(config, prompt, instructions, schema, exchange, *, native=False,
             with _bridge(Path(temp), exchange, precedents=precedents) as spec:
                 builtin = _native_fetch(Path(temp)) if native else ["--tools", ""]
                 command = [
-                    config.executable, "--print", "--model", MODEL, "--effort", "low",
-                    "--output-format", "json", "--json-schema", schema, "--max-turns", "4",
+                    config.executable, "--print", "--model", config.model,
+                    "--output-format", "json", "--json-schema", schema, "--max-turns", str(MAX_AGENT_TURNS),
                     "--restricted", *builtin, "--disable-slash-commands", "--setting-sources", "",
                     "--permission-mode", "dontAsk", "--strict-mcp-config", "--mcp-config", spec,
-                    "--allowedTools", "mcp__richman__evidence", "mcp__richman__previous", "mcp__richman__web_fetch",
-                    "mcp__richman__trajectory", "mcp__richman__sensitivity",
-                    *(["mcp__richman__precedents"] if precedents else []),
+                    "--allowedTools", *mcp_tool_names(precedents),
                     "--no-session-persistence", *cli_budget(config),
                     "--system-prompt", instructions,
                 ]
                 env = dict(PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME=temp, TMPDIR=temp,
                            TEMP=temp, TMP=temp, CLAUDE_CONFIG_DIR=temp + "/.claude",
-                           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", CLAUDE_CODE_MAX_OUTPUT_TOKENS="1200",
+                           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                            CLAUDE_CODE_MAX_RETRIES="0", MAX_STRUCTURED_OUTPUT_RETRIES="1",
                            CLAUDE_CODE_WEBFETCH_DEADLINE_MS="8000", ENABLE_TOOL_SEARCH="false", **config.provider_env)
                 with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

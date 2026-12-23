@@ -12,6 +12,6 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 
 env -i PATH="$PATH" \
-  RICHMAN_DATA_MODE=demo \
+  RICHMAN_DATA_MODE=demo RICHMAN_PORT="${2:-14173}" \
   RICHMAN_RESEARCH_DB="$demo_dir/research.sqlite3" \
   "$python" -m uvicorn backend.app:app --host 127.0.0.1 --port "$1"

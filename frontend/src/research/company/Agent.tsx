@@ -14,6 +14,7 @@ const views = { support: '支持原假设', challenge: '原假设受到挑战', 
 const issues: Record<string, string> = {
   daily_limit: '今日自动研判额度已用完', attempted: '今天已尝试分析这批材料', quota: '公开数据预算不足或采集暂停',
   claude_limit: '网关已暂停或余额不足', claude_unavailable: '网关未连接', claude_busy: '网关忙',
+  model_cooldown: '模型服务暂缓调用，本次使用本地规则',
   busy: '研究模型忙', http_error: '模型服务请求失败', connection_failed: '模型服务未连接', timeout: '模型响应超时',
   claude_timeout: '网关响应超时', claude_invalid_response: '网关响应无效', claude_call_limit: '达到单次预算',
   paused: '采集中途暂停或日期已变化', invalid_output: '模型输出未通过引用或格式检查', no_evidence: '未取得可用资料',
@@ -29,13 +30,13 @@ export function AutomationStatus({ expanded }: { expanded: boolean }) {
   const { page, run, busy } = useBook();
   const a = page.agent;
   const { paused, dailyCalls } = a.settings;
-  const [limit, setLimit] = useState(String(dailyCalls));
+  const [limit, setLimit] = useState(dailyCalls === null ? '' : String(dailyCalls));
   const status = page.demo ? '离线演示' : !a.enabled ? '后台未启动' : a.globalPause ? '全局暂停' :
     paused ? '自动研究已暂停' : !a.tracked ? '未跟踪' : a.state === 'running' ? '正在研究' :
       a.state === 'delayed' ? '等待重试' : a.checkedAt ? '自动跟踪中' : '等待首次采集';
   function save(stop: boolean) {
     run(async signal => {
-      await automate({ ...a.settings, paused: stop, dailyCalls: stop ? dailyCalls : Number(limit) }, signal);
+      await automate({ ...a.settings, paused: stop, dailyCalls: stop ? dailyCalls : limit === '' ? null : Number(limit) }, signal);
       return stop ? '已暂停所有公司的新任务' : '自动研究设置已保存';
     });
   }
@@ -43,7 +44,7 @@ export function AutomationStatus({ expanded }: { expanded: boolean }) {
     <div className="co-flex">
       <strong>{status}</strong>
       {page.demo ? <small>数据与结论均为虚构，未调用模型</small> :
-        <small>{a.provider === 'claude' ? '本机网关 · ' + a.model : a.provider === 'local_model' ? '兼容模型 · ' + a.model : '仅规则整理'} · 今日研判 {a.used} / {dailyCalls} 次</small>}
+        <small>{a.provider === 'claude' ? '本机网关 · ' + a.model : a.provider === 'local_model' ? '兼容模型 · ' + a.model : '仅规则整理'} · 今日研判 {a.used} 次 · {dailyCalls === null ? '每日不限' : '每日上限 ' + dailyCalls + ' 次'}</small>}
       {a.checkedAt && <small>上次检查 <UtcTime value={a.checkedAt} /></small>}
       {a.enabled && a.tracked && !paused && !a.globalPause && a.nextAt && a.state !== 'running' &&
         <small>下次检查 <UtcTime value={a.nextAt} /></small>}
@@ -55,13 +56,13 @@ export function AutomationStatus({ expanded }: { expanded: boolean }) {
         <>
           <p>当前范围 · {page.choices.filter(c => c.tracked).map(c => c.instrument.symbol).join('、') || '暂无公司，可固定跟踪当前公司'}</p>
           <p>模型仅接收股票代码、公开资料与历史自动研判。仓位、成本和个人笔记保留在本地。{a.provider ?
-            '调用可能计费，所有公司共用每日上限，按 UTC 重置。' : '未配置可用模型，将仅按规则计算指标。'}
-            {a.provider === 'claude' && <> 网关每次预算上限为 0.30 美元，同时受全局额度约束。 {a.model?.toLowerCase().includes('claude') ? '当前为 Claude 路由。' : '当前路由由系统设置决定。'}</>}</p>
+            '调用可能计费。所有公司共用可选的每日上限，按 UTC 重置。' : '未配置可用模型，将仅按规则计算指标。'}
+            {a.provider === 'claude' && <> 网关遵守已配置的单次、每日和每月额度。 {a.model?.toLowerCase().includes('claude') ? '当前为 Claude 路由。' : '当前路由由系统设置决定。'}</>}</p>
           {a.globalPause && <p className="co-warn">全局暂停中，恢复全局任务后才会继续。</p>}
           <div className="co-flex">
-            <label>每日研判次数 <input className="field-control" type="number" min={0} max={24} value={limit}
-              onChange={e => setLimit(e.target.value)} />（0 仅采集）</label>
-            <button className="research-primary" disabled={busy || !/^([0-9]|1[0-9]|2[0-4])$/.test(limit)}
+            <label>每日研判次数 <input className="field-control" type="number" min={0} max={24} placeholder="不限" value={limit}
+              onChange={e => setLimit(e.target.value)} />（留空不限，0 仅采集）</label>
+            <button className="research-primary" disabled={busy || (limit !== '' && !/^([0-9]|1[0-9]|2[0-4])$/.test(limit))}
               onClick={() => save(false)}>{paused ? '启用自动研究' : '保存额度'}</button>
             {!paused && <button className="secondary-button" disabled={busy} onClick={() => save(true)}>暂停自动研究</button>}
             <button className="secondary-button" disabled={busy} onClick={() => run(async signal => {

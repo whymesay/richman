@@ -14,7 +14,7 @@ from backend.app import create_app, _demo_provider
 from backend.company_financials import Filing, parse_facts
 from backend.company_records import Citation
 from backend.company_study import CompanyAssessment, materials, validate
-from backend.research_model import LocalResearchModel
+from backend.research_model import LocalResearchModel, ModelReadError
 from backend.research_store import ResearchStore
 from backend.tests.test_research_model import completion, model_server
 
@@ -177,6 +177,22 @@ class Notebook(TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_citations"):
             validate(answer, evidence)
 
+    def test_default_unlimited_company_calls_and_gateway_metering(self):
+        self.prepare()
+        self.assertIsNone(self.page()["agent"]["settings"]["dailyCalls"])
+        for revision, limit in enumerate([4, None]):
+            agent.configure(self.engine, agent.Settings(paused=False, dailyCalls=limit, revision=revision))
+            self.assertEqual(self.page()["agent"]["settings"]["dailyCalls"], limit)
+        config = cli.ClaudeConfig("fixture", True, None, None, profile="local_gateway", provider_env={"a": "b"})
+        raw = {"total_cost_usd": .42, "structured_output": AI, "modelUsage": {"fixture": {}}}
+        with (patch.object(cli.ClaudeConfig, "from_settings", return_value=config),
+              patch.object(cli, "gateway_reachable", return_value=True),
+              patch.object(cli, "_invoke", return_value=raw) as invoke):
+            self.assertEqual(self.tick()["studies"][0]["method"], "claude")
+            self.assertIsNone(invoke.call_args.args[0].per_call)
+        with self.public.connect() as db:
+            self.assertEqual(cli.budget(db, config, NOW).estimatedTodayUsd, .42)
+
     def test_claude_gateway_caps_charge_and_no_private_export(self):
         self.prepare()
         config = cli.ClaudeConfig("fixture", True, 900000, 400000, profile="local_gateway", provider_env={"a": "b"})
@@ -187,12 +203,12 @@ class Notebook(TestCase):
             state = self.tick()
             self.assertEqual(state["studies"][0]["method"], "claude", state["issue"])
             self.assertNotIn("private", invoke.call_args.args[1])
-            self.assertEqual(invoke.call_args.args[0].per_call, 300000)
+            self.assertEqual(invoke.call_args.args[0].per_call, 400000)
             self.assertEqual(self.tick(12)["state"], "unchanged")
             invoke.assert_called_once()
         with self.public.connect() as db:
             item = db.execute("SELECT state, packet, reserved_micros, actual_micros FROM claude_research_call").fetchone()
-            self.assertEqual(tuple(item), ("company_ok", None, 300000, 20000))
+            self.assertEqual(tuple(item), ("company_ok", None, 400000, 20000))
             self.assertEqual(cli.budget(db, config, NOW).successesToday, 1)
             self.assertEqual(db.execute("SELECT count(*) FROM company_study").fetchone()[0], 0)
 
@@ -230,6 +246,21 @@ class Notebook(TestCase):
             self.assertIn("候选同行 AMD", str(server.requests[-1]))
             fetch.assert_called_once_with("AMD", NOW)
             self.assertFalse(asyncio.run(agent.tick(self.engine)))
+
+    def test_shared_service_wait_does_not_reserve_a_company_call_and_resumes_after_the_deadline(self):
+        self.prepare()
+        with model_server((200, completion(json.dumps(AI)))) as server:
+            model = self.engine.local_model = LocalResearchModel(f"http://127.0.0.1:{server.server_port}/", "test")
+            self.store.record_model_failure(model, self.now, ModelReadError("http_error", 429, 125))
+            first = self.tick()
+            self.assertEqual(first["issue"], "model_cooldown")
+            self.assertEqual(first["studies"][0]["method"], "rules")
+            self.assertFalse(server.requests)
+            with self.store.connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM company_attempt").fetchone()[0], 0)
+            self.now += timedelta(seconds=126)
+            self.assertEqual(self.tick()["studies"][0]["method"], "local_model")
+            self.assertEqual(len(server.requests), 1)
 
     def test_same_day_failures_are_not_retried_and_model_never_replaces_private_reason(self):
         self.prepare()

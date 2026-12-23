@@ -12,7 +12,7 @@ from .aihot import parse_queries
 from .cloud import DEFAULT_MODEL
 from .credentials import CredentialStore
 from .notifications import research_report_base_url, validate_notification_urls
-from .research_model import DEFAULT_MAX_TOKENS, DEFAULT_TIMEOUT, LocalResearchModel
+from .research_model import DEFAULT_TIMEOUT, LocalResearchModel
 from .research_models import ConditionId, Input, PolymarketAssociation
 from .research_sources import validate_source_setting
 from .research_store import ResearchConflict
@@ -21,6 +21,7 @@ from .research_store import ResearchConflict
 _DEPLOYMENT = {
     "localModelUrl": "RICHMAN_LOCAL_MODEL_URL",
     "localModel": "RICHMAN_LOCAL_MODEL",
+    "localModelReviewer": "RICHMAN_LOCAL_REVIEW_MODEL",
     "localModelTimeoutSeconds": "RICHMAN_LOCAL_MODEL_TIMEOUT_SECONDS",
     "localModelMaxTokens": "RICHMAN_LOCAL_MODEL_MAX_TOKENS",
     "openaiModel": "OPENAI_MODEL",
@@ -109,7 +110,7 @@ def _validate(key: str, value: str, config: dict[str, str], instruments: Collect
             raise ValueError
         if key == "claudeAcpArgs":
             shlex.split(value)
-    elif key in ("openaiModel", "localModel", "claudeModel"):
+    elif key in ("openaiModel", "localModel", "localModelReviewer", "claudeModel"):
         if len(value) > 120 or not value.isprintable():
             raise ValueError
     elif key in ("secUserAgent", "secCiks", "researchRss"):
@@ -157,7 +158,7 @@ class Integrations:
         self._store = credentials
         self._environment = {name: value for name in _DEPLOYMENT.values() if (value := getenv(name, "").strip())}
         self._defaults = {
-            "localModelTimeoutSeconds": f"{DEFAULT_TIMEOUT:g}", "localModelMaxTokens": str(DEFAULT_MAX_TOKENS),
+            "localModelTimeoutSeconds": f"{DEFAULT_TIMEOUT:g}",
             "openaiModel": DEFAULT_MODEL, "researchAppUrl": research_report_base_url({}),
             "researchAuto": "1" if automatic else "0", "equityDirectory": "1",
             "companyAgent": "0", "radarEnabled": "0", "aihotEnabled": "0", "claudeEnabled": "0",

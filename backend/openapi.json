@@ -3466,6 +3466,90 @@
               "default": 40,
               "title": "Limit"
             }
+          },
+          {
+            "name": "compact",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Omit queue evidence and steps. Include cited highlights and latest topics.",
+              "default": false,
+              "title": "Compact"
+            },
+            "description": "Omit queue evidence and steps. Include cited highlights and latest topics."
+          },
+          {
+            "name": "topicFilter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "follow_up",
+                "challenged",
+                "missed",
+                "events",
+                "retests",
+                "waiting",
+                "attention"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "Topicfilter"
+            }
+          },
+          {
+            "name": "topicPage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000,
+              "minimum": 1,
+              "default": 1,
+              "title": "Topicpage"
+            }
+          },
+          {
+            "name": "topicHistory",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Show all assignments for an exact topic in the compact view.",
+              "title": "Topichistory"
+            },
+            "description": "Show all assignments for an exact topic in the compact view."
+          },
+          {
+            "name": "topicReport",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Show only investigations linked to this archived report.",
+              "title": "Topicreport"
+            },
+            "description": "Show only investigations linked to this archived report."
           }
         ],
         "responses": {
@@ -3475,6 +3559,129 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AgentTaskMonitor"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/agent/automation": {
+      "put": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Update Agent Automation",
+        "operationId": "update_agent_automation_api_v1_research_agent_automation_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentAutomationPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentAutomationStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Local administrator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Automation revision changed or archive is read-only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/agent/probe": {
+      "post": {
+        "tags": [
+          "Research terminal"
+        ],
+        "summary": "Probe Agent",
+        "description": "Test the selected model with synthetic archived observations, without saving a production task.",
+        "operationId": "probe_agent_api_v1_research_agent_probe_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentProbeResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Local administrator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Automation changed, model unavailable, busy or cooling down.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -3563,6 +3770,16 @@
               }
             }
           },
+          "409": {
+            "description": "Read-only archive (agent_read_only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3616,7 +3833,7 @@
             }
           },
           "409": {
-            "description": "Task cannot be retried in its current state.",
+            "description": "Task cannot be retried in its current state or archive is read-only.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5831,15 +6048,27 @@
         ],
         "summary": "Refresh",
         "operationId": "refresh_api_v1_research_claude_refresh_post",
+        "parameters": [
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/FeedRefresh"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -5918,6 +6147,18 @@
         ],
         "summary": "Fill Quarter",
         "operationId": "fill_quarter_api_v1_research_claude_quarters_post",
+        "parameters": [
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -5959,15 +6200,27 @@
         ],
         "summary": "Sync Decision",
         "operationId": "sync_decision_api_v1_research_claude_decision_post",
+        "parameters": [
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DecisionRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -6000,15 +6253,27 @@
         ],
         "summary": "Run Analysis",
         "operationId": "run_analysis_api_v1_research_claude_analyze_post",
+        "parameters": [
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ClaudeSubmission"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -6060,15 +6325,27 @@
         ],
         "summary": "Change Limits",
         "operationId": "change_limits_api_v1_research_claude_limits_put",
+        "parameters": [
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/LimitChange"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -6145,15 +6422,27 @@
         "summary": "Sync Board Source",
         "description": "Exactly one built-in feed. No user-supplied identifiers, contact strings, URLs or model calls.",
         "operationId": "sync_board_source_api_v1_research_claude_board_refresh_post",
+        "parameters": [
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BoardRefresh"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -6914,15 +7203,27 @@
         ],
         "summary": "Automation",
         "operationId": "automation_api_v1_research_companies_automation_put",
+        "parameters": [
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Settings"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "204": {
@@ -6956,6 +7257,16 @@
             "schema": {
               "type": "string",
               "title": "Instrument"
+            }
+          },
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
             }
           }
         ],
@@ -7221,6 +7532,16 @@
               "type": "string",
               "title": "Instrument"
             }
+          },
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
           }
         ],
         "responses": {
@@ -7463,6 +7784,655 @@
         ],
         "title": "AddressReview"
       },
+      "AgentArchiveCorrection": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "price_window",
+              "drawdown",
+              "insufficient"
+            ],
+            "title": "Kind"
+          },
+          "locations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Locations"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Text"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidenceids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "locations",
+          "text",
+          "evidenceIds"
+        ],
+        "title": "AgentArchiveCorrection",
+        "description": "A read-time restatement with references into the original task."
+      },
+      "AgentAutomationPolicy": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "allowAcp": {
+            "type": "boolean",
+            "title": "Allowacp"
+          },
+          "acpRoute": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acproute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "paused",
+          "allowAcp"
+        ],
+        "title": "AgentAutomationPolicy"
+      },
+      "AgentAutomationStatus": {
+        "properties": {
+          "sourceChecks": {
+            "items": {
+              "$ref": "#/components/schemas/AgentSourceCheck"
+            },
+            "type": "array",
+            "title": "Sourcechecks"
+          },
+          "newsEnabled": {
+            "type": "boolean",
+            "title": "Newsenabled",
+            "default": false
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AgentAutomationPolicy"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "read_only",
+              "scheduler_off",
+              "paused",
+              "model_required",
+              "acp_approval",
+              "waiting_report",
+              "watching",
+              "no_evidence",
+              "degraded",
+              "cooldown"
+            ],
+            "title": "State"
+          },
+          "blockedUntil": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blockeduntil"
+          },
+          "blockedReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "credentials",
+                  "configuration",
+                  "rate_limit",
+                  "timeout",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blockedreason"
+          },
+          "blockedPhase": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "analysis",
+                  "challenge"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blockedphase"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "reviewModel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewmodel"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "local_model",
+                  "acp"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "lastScanAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastscanat"
+          },
+          "lastReportId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastreportid"
+          },
+          "nextScanAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextscanat"
+          },
+          "active": {
+            "type": "integer",
+            "title": "Active"
+          },
+          "pending": {
+            "type": "integer",
+            "title": "Pending"
+          },
+          "tracked": {
+            "type": "integer",
+            "title": "Tracked"
+          },
+          "completed": {
+            "type": "integer",
+            "title": "Completed"
+          },
+          "needsAttention": {
+            "type": "integer",
+            "title": "Needsattention"
+          },
+          "awaitingEvidence": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Awaitingevidence",
+            "default": 0
+          },
+          "tokenLimit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokenlimit"
+          },
+          "adminRequired": {
+            "type": "boolean",
+            "title": "Adminrequired"
+          }
+        },
+        "type": "object",
+        "required": [
+          "policy",
+          "state",
+          "model",
+          "provider",
+          "lastScanAt",
+          "lastReportId",
+          "nextScanAt",
+          "active",
+          "pending",
+          "tracked",
+          "completed",
+          "needsAttention",
+          "tokenLimit",
+          "adminRequired"
+        ],
+        "title": "AgentAutomationStatus"
+      },
+      "AgentCheckedOutcome": {
+        "properties": {
+          "sessions": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  1,
+                  5,
+                  20,
+                  60
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
+          },
+          "taskId": {
+            "type": "string",
+            "title": "Taskid"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "price",
+              "macro",
+              "probability",
+              "derivative"
+            ],
+            "title": "Kind"
+          },
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "expected": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower",
+              "unchanged"
+            ],
+            "title": "Expected"
+          },
+          "observed": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower",
+              "unchanged"
+            ],
+            "title": "Observed"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "met",
+              "missed"
+            ],
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "taskId",
+          "asOf",
+          "kind",
+          "metric",
+          "expected",
+          "observed",
+          "result"
+        ],
+        "title": "AgentCheckedOutcome"
+      },
+      "AgentComparison": {
+        "properties": {
+          "condition": {
+            "$ref": "#/components/schemas/AgentCondition"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "met",
+              "missed",
+              "pending",
+              "revision",
+              "incomparable",
+              "unobserved"
+            ],
+            "title": "Result"
+          },
+          "observedId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedid"
+          },
+          "deltaId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deltaid"
+          },
+          "revisedInReportId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revisedinreportid"
+          },
+          "observedInReportId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedinreportid"
+          },
+          "fromSeries": {
+            "type": "boolean",
+            "title": "Fromseries",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "condition",
+          "result"
+        ],
+        "title": "AgentComparison"
+      },
+      "AgentCondition": {
+        "properties": {
+          "evidenceId": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Evidenceid"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower",
+              "unchanged"
+            ],
+            "title": "Direction"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  1,
+                  5,
+                  20,
+                  60
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
+          },
+          "targetDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetdate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "evidenceId",
+          "direction"
+        ],
+        "title": "AgentCondition"
+      },
+      "AgentContrast": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "relative_return",
+              "filing",
+              "macro_revision"
+            ],
+            "title": "Kind"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Evidenceids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "detail",
+          "evidenceIds"
+        ],
+        "title": "AgentContrast"
+      },
+      "AgentDirectionCheck": {
+        "properties": {
+          "evidenceId": {
+            "type": "string",
+            "title": "Evidenceid"
+          },
+          "referenceValue": {
+            "type": "integer",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Referencevalue"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower",
+              "unchanged"
+            ],
+            "title": "Direction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "evidenceId",
+          "referenceValue",
+          "direction"
+        ],
+        "title": "AgentDirectionCheck"
+      },
+      "AgentEventWindow": {
+        "properties": {
+          "sourceTaskId": {
+            "type": "string",
+            "title": "Sourcetaskid"
+          },
+          "sourceEvidenceId": {
+            "type": "string",
+            "title": "Sourceevidenceid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "availableAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Availableat"
+          },
+          "entryDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Entrydate"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Enddate"
+          },
+          "sessions": {
+            "type": "integer",
+            "enum": [
+              1,
+              5
+            ],
+            "title": "Sessions"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "observed",
+              "missing"
+            ],
+            "title": "Status",
+            "default": "pending"
+          },
+          "returnEvidenceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnevidenceid"
+          },
+          "relativeEvidenceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relativeevidenceid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sourceTaskId",
+          "sourceEvidenceId",
+          "title",
+          "availableAt",
+          "entryDate",
+          "endDate",
+          "sessions"
+        ],
+        "title": "AgentEventWindow",
+        "description": "A host-scheduled observation after a public disclosure, not a causal attribution."
+      },
       "AgentEvidence": {
         "properties": {
           "ref": {
@@ -7487,6 +8457,722 @@
           "fact"
         ],
         "title": "AgentEvidence"
+      },
+      "AgentFailure": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "credentials",
+              "configuration",
+              "rate_limit",
+              "timeout",
+              "unavailable"
+            ],
+            "title": "Code"
+          },
+          "httpStatus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Httpstatus"
+          },
+          "retryable": {
+            "type": "boolean",
+            "title": "Retryable"
+          },
+          "retryAfterSeconds": {
+            "type": "integer",
+            "maximum": 604800.0,
+            "minimum": 0.0,
+            "title": "Retryafterseconds",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "title": "AgentFailure"
+      },
+      "AgentFollowUp": {
+        "properties": {
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "taskId": {
+            "type": "string",
+            "title": "Taskid"
+          },
+          "sourceTaskId": {
+            "type": "string",
+            "title": "Sourcetaskid"
+          },
+          "sourceEvidenceId": {
+            "type": "string",
+            "title": "Sourceevidenceid"
+          },
+          "observedEvidenceId": {
+            "type": "string",
+            "title": "Observedevidenceid"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "referenceDirection": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower",
+              "unchanged"
+            ],
+            "title": "Referencedirection"
+          },
+          "observedDirection": {
+            "type": "string",
+            "enum": [
+              "higher",
+              "lower",
+              "unchanged"
+            ],
+            "title": "Observeddirection"
+          },
+          "referenceValue": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referencevalue"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "met",
+              "missed",
+              "continued",
+              "changed"
+            ],
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic",
+          "taskId",
+          "sourceTaskId",
+          "sourceEvidenceId",
+          "observedEvidenceId",
+          "asOf",
+          "metric",
+          "referenceDirection",
+          "observedDirection",
+          "result"
+        ],
+        "title": "AgentFollowUp"
+      },
+      "AgentMetricCheck": {
+        "properties": {
+          "sourceTaskId": {
+            "type": "string",
+            "title": "Sourcetaskid"
+          },
+          "sourceEvidenceId": {
+            "type": "string",
+            "title": "Sourceevidenceid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "eventDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Eventdate"
+          },
+          "referenceValue": {
+            "type": "integer",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Referencevalue"
+          },
+          "test": {
+            "type": "string",
+            "enum": [
+              "repeat",
+              "change"
+            ],
+            "title": "Test"
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "price_window",
+              "relative_window",
+              "risk_window",
+              "volume_window"
+            ],
+            "title": "Tool"
+          },
+          "arguments": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Arguments"
+          },
+          "methodKey": {
+            "type": "string",
+            "title": "Methodkey"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "continued",
+              "changed",
+              "unavailable",
+              "incomparable"
+            ],
+            "title": "Status",
+            "default": "pending"
+          },
+          "observedEvidenceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedevidenceid"
+          },
+          "observedDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observeddate"
+          },
+          "observedValue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedvalue"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sourceTaskId",
+          "sourceEvidenceId",
+          "title",
+          "value",
+          "unit",
+          "eventDate",
+          "referenceValue",
+          "test",
+          "tool",
+          "arguments",
+          "methodKey"
+        ],
+        "title": "AgentMetricCheck"
+      },
+      "AgentModelCall": {
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Attempt"
+          },
+          "round": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Round"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "analysis",
+              "challenge"
+            ],
+            "title": "Phase"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Startedat"
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Durationms"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "tools",
+              "final",
+              "insufficient",
+              "invalid",
+              "timeout",
+              "error"
+            ],
+            "title": "Outcome"
+          },
+          "httpStatus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Httpstatus"
+          },
+          "requestedModel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestedmodel"
+          },
+          "reportedModel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportedmodel"
+          },
+          "inputTokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inputtokens"
+          },
+          "outputTokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outputtokens"
+          },
+          "cacheReadTokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cachereadtokens"
+          },
+          "cacheWriteTokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cachewritetokens"
+          },
+          "estimatedUsd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimatedusd"
+          }
+        },
+        "type": "object",
+        "required": [
+          "attempt",
+          "round",
+          "phase",
+          "startedAt",
+          "durationMs",
+          "outcome"
+        ],
+        "title": "AgentModelCall",
+        "description": "One request observed by Richman. Adapters may perform multiple internal turns."
+      },
+      "AgentOrigin": {
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "title": "Reportid"
+          },
+          "reportAsOf": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportasof"
+          },
+          "articleVersions": {
+            "items": {
+              "$ref": "#/components/schemas/ArticleReference"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Articleversions"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "instruments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Instruments"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "signal",
+              "disclosure",
+              "baseline",
+              "follow_up"
+            ],
+            "title": "Trigger"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidenceids"
+          },
+          "evidenceFingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidencefingerprint"
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRecovery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "newEvidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Newevidenceids"
+          },
+          "focusEvidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Focusevidenceids"
+          },
+          "volumeSignal": {
+            "type": "boolean",
+            "title": "Volumesignal",
+            "default": false
+          },
+          "previousTaskId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previoustaskid"
+          },
+          "previousHeadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousheadline"
+          },
+          "previousCheck": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previouscheck"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reportId",
+          "asOf",
+          "topic",
+          "instruments",
+          "trigger",
+          "reason",
+          "evidenceIds"
+        ],
+        "title": "AgentOrigin"
+      },
+      "AgentOutcomeWindow": {
+        "properties": {
+          "inspected": {
+            "type": "integer",
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Inspected"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentCheckedOutcome"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "inspected",
+          "items"
+        ],
+        "title": "AgentOutcomeWindow"
+      },
+      "AgentProbeRequest": {
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/AgentAutomationPolicy"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "local_model",
+              "acp"
+            ],
+            "title": "Provider"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "reviewModel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewmodel"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "policy",
+          "provider",
+          "model"
+        ],
+        "title": "AgentProbeRequest"
+      },
+      "AgentProbeResult": {
+        "properties": {
+          "verified": {
+            "type": "boolean",
+            "title": "Verified"
+          },
+          "benchmarkCited": {
+            "type": "boolean",
+            "title": "Benchmarkcited"
+          },
+          "drawdownCited": {
+            "type": "boolean",
+            "title": "Drawdowncited"
+          },
+          "challengePassed": {
+            "type": "boolean",
+            "title": "Challengepassed"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/AgentModelCall"
+            },
+            "type": "array",
+            "title": "Calls"
+          },
+          "toolCalls": {
+            "type": "integer",
+            "title": "Toolcalls"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verified",
+          "benchmarkCited",
+          "drawdownCited",
+          "challengePassed",
+          "model",
+          "calls",
+          "toolCalls",
+          "detail"
+        ],
+        "title": "AgentProbeResult"
+      },
+      "AgentQualityIssue": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "insufficient",
+              "invalid_reply",
+              "service",
+              "review",
+              "archive"
+            ],
+            "title": "Reason"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Count"
+          },
+          "latestTaskId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latesttaskid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "count"
+        ],
+        "title": "AgentQualityIssue"
       },
       "AgentQueueMetrics": {
         "properties": {
@@ -7579,6 +9265,476 @@
           "updatedAt"
         ],
         "title": "AgentQueueMetrics"
+      },
+      "AgentRecoveredQuery": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "enum": [
+              "price_window",
+              "relative_window",
+              "risk_window",
+              "volume_window",
+              "macro_window",
+              "previous_observations",
+              "compare_report"
+            ],
+            "title": "Tool"
+          },
+          "arguments": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Arguments"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidenceids"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "arguments",
+          "evidenceIds",
+          "fingerprint"
+        ],
+        "title": "AgentRecoveredQuery"
+      },
+      "AgentRecovery": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "enum": [
+              "price_window",
+              "relative_window",
+              "risk_window",
+              "volume_window",
+              "macro_window",
+              "previous_observations",
+              "compare_report"
+            ],
+            "title": "Tool"
+          },
+          "arguments": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Arguments"
+          },
+          "evidenceIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidenceids"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "taskId": {
+            "type": "string",
+            "title": "Taskid"
+          },
+          "additionalQueries": {
+            "items": {
+              "$ref": "#/components/schemas/AgentRecoveredQuery"
+            },
+            "type": "array",
+            "maxItems": 95,
+            "title": "Additionalqueries"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "arguments",
+          "evidenceIds",
+          "fingerprint",
+          "taskId"
+        ],
+        "title": "AgentRecovery"
+      },
+      "AgentRetestRequest": {
+        "properties": {
+          "evidenceId": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Evidenceid"
+          },
+          "test": {
+            "type": "string",
+            "enum": [
+              "repeat",
+              "change"
+            ],
+            "title": "Test"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "evidenceId",
+          "test"
+        ],
+        "title": "AgentRetestRequest"
+      },
+      "AgentReview": {
+        "properties": {
+          "round": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Round"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "revise",
+              "draft",
+              "verified",
+              "insufficient"
+            ],
+            "title": "Outcome"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "directionChecks": {
+            "items": {
+              "$ref": "#/components/schemas/AgentDirectionCheck"
+            },
+            "type": "array",
+            "maxItems": 120,
+            "title": "Directionchecks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "round",
+          "outcome",
+          "detail"
+        ],
+        "title": "AgentReview"
+      },
+      "AgentRunQuality": {
+        "properties": {
+          "sampled": {
+            "type": "integer",
+            "maximum": 24.0,
+            "minimum": 1.0,
+            "title": "Sampled"
+          },
+          "published": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Published"
+          },
+          "revised": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revised"
+          },
+          "checkedDirections": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Checkeddirections"
+          },
+          "automaticRetries": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Automaticretries"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/AgentQualityIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          },
+          "followUps": {
+            "items": {
+              "$ref": "#/components/schemas/AgentFollowUp"
+            },
+            "type": "array",
+            "maxItems": 48,
+            "title": "Followups"
+          },
+          "unverifiedFollowUps": {
+            "type": "integer",
+            "maximum": 48.0,
+            "minimum": 0.0,
+            "title": "Unverifiedfollowups",
+            "default": 0
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Calls"
+          },
+          "challengeCalls": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Challengecalls"
+          },
+          "invalidReplies": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Invalidreplies"
+          },
+          "p50Ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P50Ms"
+          },
+          "p95Ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95Ms"
+          },
+          "usageSamples": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Usagesamples"
+          },
+          "inputTokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inputtokens"
+          },
+          "outputTokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outputtokens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sampled",
+          "published",
+          "revised",
+          "checkedDirections",
+          "automaticRetries",
+          "issues",
+          "calls",
+          "challengeCalls",
+          "invalidReplies",
+          "usageSamples"
+        ],
+        "title": "AgentRunQuality"
+      },
+      "AgentSourceCheck": {
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "title": "Reportid"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "sessionDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Sessiondate"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checkedat"
+          },
+          "primary": {
+            "type": "string",
+            "title": "Primary"
+          },
+          "primaryValue": {
+            "type": "number",
+            "title": "Primaryvalue"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "alternate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alternate"
+          },
+          "alternateValue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alternatevalue"
+          },
+          "tolerance": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Tolerance"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "conflict",
+              "unavailable",
+              "unsupported"
+            ],
+            "title": "State"
+          },
+          "gap": {
+            "type": "string",
+            "enum": [
+              "history",
+              "single_source"
+            ],
+            "title": "Gap"
+          },
+          "sessions": {
+            "type": "integer",
+            "maximum": 61.0,
+            "minimum": 0.0,
+            "title": "Sessions"
+          },
+          "comparedSessions": {
+            "type": "integer",
+            "maximum": 61.0,
+            "minimum": 0.0,
+            "title": "Comparedsessions"
+          },
+          "divergentDates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "maxItems": 61,
+            "title": "Divergentdates"
+          },
+          "attempted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Attempted"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentWebSearch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "missing",
+                  "denied",
+                  "rate_limit",
+                  "timeout",
+                  "invalid",
+                  "unsupported"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reportId",
+          "topic",
+          "sessionDate",
+          "checkedAt",
+          "primary",
+          "primaryValue",
+          "unit",
+          "tolerance",
+          "state",
+          "gap",
+          "sessions",
+          "comparedSessions",
+          "divergentDates",
+          "attempted"
+        ],
+        "title": "AgentSourceCheck"
       },
       "AgentState": {
         "properties": {
@@ -7809,6 +9965,51 @@
           "metrics": {
             "$ref": "#/components/schemas/AgentQueueMetrics"
           },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunQuality"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "automation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentAutomationStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compact": {
+            "type": "boolean",
+            "title": "Compact",
+            "default": false
+          },
+          "topics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentTopicPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latestFinding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentTaskResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "tasks": {
             "items": {
               "$ref": "#/components/schemas/AgentTaskResult"
@@ -7834,17 +10035,17 @@
           },
           "maxRounds": {
             "type": "integer",
-            "maximum": 8.0,
+            "maximum": 32.0,
             "minimum": 1.0,
             "title": "Maxrounds",
-            "default": 4
+            "default": 10
           },
           "maxToolCalls": {
             "type": "integer",
-            "maximum": 24.0,
+            "maximum": 96.0,
             "minimum": 1.0,
             "title": "Maxtoolcalls",
-            "default": 12
+            "default": 24
           },
           "priority": {
             "type": "integer",
@@ -7930,6 +10131,18 @@
             ],
             "title": "Model"
           },
+          "reviewModel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewmodel"
+          },
           "template": {
             "anyOf": [
               {
@@ -7955,6 +10168,13 @@
             "title": "Attempts",
             "default": 0
           },
+          "automaticRetries": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 0.0,
+            "title": "Automaticretries",
+            "default": 0
+          },
           "nextRetryAt": {
             "anyOf": [
               {
@@ -7966,6 +10186,42 @@
               }
             ],
             "title": "Nextretryat"
+          },
+          "retryBlocked": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "invalid_archive",
+                  "superseded",
+                  "expired"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retryblocked"
+          },
+          "waitingForEvidence": {
+            "type": "boolean",
+            "title": "Waitingforevidence",
+            "default": false
+          },
+          "eventWindows": {
+            "items": {
+              "$ref": "#/components/schemas/AgentEventWindow"
+            },
+            "type": "array",
+            "title": "Eventwindows"
+          },
+          "metricChecks": {
+            "items": {
+              "$ref": "#/components/schemas/AgentMetricCheck"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "title": "Metricchecks"
           },
           "rounds": {
             "type": "integer",
@@ -7994,12 +10250,105 @@
             "type": "array",
             "title": "Evidence"
           },
+          "evidenceNumbers": {
+            "items": {
+              "type": "integer",
+              "minimum": 1.0
+            },
+            "type": "array",
+            "title": "Evidencenumbers"
+          },
+          "archiveWarnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Archivewarnings"
+          },
+          "archiveCorrections": {
+            "items": {
+              "$ref": "#/components/schemas/AgentArchiveCorrection"
+            },
+            "type": "array",
+            "title": "Archivecorrections"
+          },
           "steps": {
             "items": {
               "$ref": "#/components/schemas/AgentTaskStep"
             },
             "type": "array",
             "title": "Steps"
+          },
+          "modelCalls": {
+            "items": {
+              "$ref": "#/components/schemas/AgentModelCall"
+            },
+            "type": "array",
+            "title": "Modelcalls"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reviews": {
+            "items": {
+              "$ref": "#/components/schemas/AgentReview"
+            },
+            "type": "array",
+            "title": "Reviews"
+          },
+          "crossChecks": {
+            "items": {
+              "$ref": "#/components/schemas/AgentContrast"
+            },
+            "type": "array",
+            "title": "Crosschecks"
+          },
+          "tracking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentTracking"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priorOutcomes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentOutcomeWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "limitations": {
             "items": {
@@ -8030,6 +10379,15 @@
           "tool": {
             "type": "string",
             "title": "Tool"
+          },
+          "requestedBy": {
+            "type": "string",
+            "enum": [
+              "model",
+              "system"
+            ],
+            "title": "Requestedby",
+            "default": "model"
           },
           "arguments": {
             "additionalProperties": true,
@@ -8122,6 +10480,248 @@
           "inputSchema"
         ],
         "title": "AgentToolDefinition"
+      },
+      "AgentTopic": {
+        "properties": {
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "taskId": {
+            "type": "string",
+            "title": "Taskid"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "needs_review",
+              "cancelled"
+            ],
+            "title": "Status"
+          },
+          "updates": {
+            "type": "integer",
+            "title": "Updates"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headline"
+          },
+          "nextCheck": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcheck"
+          },
+          "tracking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentTracking"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previousTaskId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previoustaskid"
+          },
+          "previousHeadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousheadline"
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issue"
+          },
+          "checkResult": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "met",
+                  "missed",
+                  "pending",
+                  "revision",
+                  "incomparable",
+                  "unobserved"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkresult"
+          },
+          "waitingForEvidence": {
+            "type": "boolean",
+            "title": "Waitingforevidence",
+            "default": false
+          },
+          "eventWindows": {
+            "items": {
+              "$ref": "#/components/schemas/AgentEventWindow"
+            },
+            "type": "array",
+            "title": "Eventwindows"
+          },
+          "metricChecks": {
+            "items": {
+              "$ref": "#/components/schemas/AgentMetricCheck"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "title": "Metricchecks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic",
+          "taskId",
+          "asOf",
+          "reason",
+          "status",
+          "updates",
+          "headline",
+          "nextCheck",
+          "tracking",
+          "previousTaskId",
+          "previousHeadline",
+          "issue"
+        ],
+        "title": "AgentTopic"
+      },
+      "AgentTopicPage": {
+        "properties": {
+          "reportId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportid"
+          },
+          "unverifiedOnPage": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 0.0,
+            "title": "Unverifiedonpage",
+            "default": 0
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentTopic"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "pages": {
+            "type": "integer",
+            "title": "Pages"
+          },
+          "filter": {
+            "type": "string",
+            "enum": [
+              "all",
+              "follow_up",
+              "challenged",
+              "missed",
+              "events",
+              "retests",
+              "waiting",
+              "attention"
+            ],
+            "title": "Filter"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History"
+          },
+          "outcomes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentOutcomeWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "pages",
+          "filter"
+        ],
+        "title": "AgentTopicPage"
       },
       "AgentTrace": {
         "properties": {
@@ -8303,7 +10903,7 @@
               "$ref": "#/components/schemas/AgentStep"
             },
             "type": "array",
-            "maxItems": 4,
+            "maxItems": 12,
             "minItems": 1,
             "title": "Steps"
           },
@@ -8312,14 +10912,21 @@
               "$ref": "#/components/schemas/AgentEvidence"
             },
             "type": "array",
-            "maxItems": 24,
+            "maxItems": 72,
             "minItems": 1,
             "title": "Evidence"
           },
           "turns": {
-            "type": "integer",
-            "maximum": 5.0,
-            "minimum": 2.0,
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 11.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Turns"
           },
           "previousId": {
@@ -8419,6 +11026,206 @@
           "priorDate"
         ],
         "title": "AgentTrace"
+      },
+      "AgentTracking": {
+        "properties": {
+          "condition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentCondition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRetestRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "initial",
+              "supported",
+              "challenged",
+              "inconclusive"
+            ],
+            "title": "Verdict"
+          },
+          "watch": {
+            "type": "string",
+            "enum": [
+              "any",
+              "price",
+              "news",
+              "fundamental",
+              "macro",
+              "probability",
+              "derivative"
+            ],
+            "title": "Watch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "verdict",
+          "watch"
+        ],
+        "title": "AgentTracking"
+      },
+      "AgentWebSearch": {
+        "properties": {
+          "strategy": {
+            "type": "string",
+            "enum": [
+              "datasets",
+              "publications"
+            ],
+            "title": "Strategy"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Query"
+          },
+          "searchedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Searchedat"
+          },
+          "indexes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "sitemap",
+                "datacite",
+                "openalex",
+                "brave"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Indexes"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/AgentWebSource"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Candidates"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "strategy",
+          "query",
+          "searchedAt",
+          "indexes",
+          "candidates"
+        ],
+        "title": "AgentWebSearch"
+      },
+      "AgentWebSource": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 1024,
+            "title": "Url"
+          },
+          "via": {
+            "type": "string",
+            "enum": [
+              "sitemap",
+              "datacite",
+              "openalex",
+              "brave",
+              "link",
+              "revisit"
+            ],
+            "title": "Via"
+          },
+          "trust": {
+            "type": "string",
+            "enum": [
+              "publisher",
+              "curated",
+              "unknown",
+              "same_origin"
+            ],
+            "title": "Trust"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "rounded",
+              "conflict",
+              "unverified",
+              "no_data",
+              "unavailable",
+              "blocked"
+            ],
+            "title": "Result"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "csv",
+                  "json",
+                  "html"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "via",
+          "trust",
+          "result"
+        ],
+        "title": "AgentWebSource"
       },
       "AlertCenter": {
         "properties": {
@@ -9963,6 +12770,16 @@
               }
             ],
             "title": "Reportperiod"
+          },
+          "reportResearch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentTopicPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "method": {
             "type": "string",
@@ -18739,6 +21556,7 @@
             "type": "string",
             "enum": [
               "price",
+              "volume",
               "news",
               "macro",
               "probability",
@@ -21063,7 +23881,7 @@
               ]
             },
             "type": "object",
-            "maxProperties": 31,
+            "maxProperties": 32,
             "minProperties": 1,
             "title": "Changes",
             "description": "Only submit changed fields. Null restores the default. Omit unchanged secrets."
@@ -23384,6 +26202,32 @@
         ],
         "title": "Mission"
       },
+      "ModelCooldown": {
+        "properties": {
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Until"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "credentials",
+              "configuration",
+              "rate_limit",
+              "timeout",
+              "unavailable"
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "until",
+          "reason"
+        ],
+        "title": "ModelCooldown"
+      },
       "ModelDiagnostic": {
         "properties": {
           "status": {
@@ -23424,6 +26268,16 @@
               }
             ],
             "title": "Httpstatus"
+          },
+          "cooldown": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCooldown"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -33260,9 +36114,16 @@
             "title": "Paused"
           },
           "dailyCalls": {
-            "type": "integer",
-            "maximum": 24.0,
-            "minimum": 0.0,
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 24.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Dailycalls"
           },
           "revision": {

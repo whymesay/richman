@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, TypeAdapter
 from .models import UtcDatetime
 from . import research_agent_web as web
 from .research_agent_cli import SUPPORTED
-from .research_agent_models import PROPOSALS, proposal_fact, test_hit
+from .research_agent_models import MAX_AGENT_STEPS, PROPOSALS, proposal_fact, test_hit
 from .research_agent_models import CONTEXT_TOPICS, GRID_REVIEWS, FirstUpdate, Opportunity, ScreenGap, Outcome, PendingEvidence, PriorPoint, Tool, WatchRange
 from .research_agent import Continuation, Investigation, choices, collect, newest, recovered_forecast, recovered_region, requestable, snapshot, window_packet
 from .research_agent_positions import SIDE_TOPICS
@@ -65,9 +65,9 @@ def tool_activity(db, now, plan):
             SELECT l.tool,l.outcome,count(*),sum(l.amount)
             FROM radar_agent_log l JOIN radar_agent_run r ON r.id=l.report
             WHERE l.stamp BETWEEN ? AND ? AND r.started<=l.stamp
-                AND l.position BETWEEN 1 AND 4 AND l.amount BETWEEN 0 AND 10
+                AND l.position BETWEEN 1 AND ? AND l.amount BETWEEN 0 AND 10
             GROUP BY l.tool,l.outcome ORDER BY count(*) DESC,l.tool,l.outcome""",
-            (start.isoformat(), now.astimezone(UTC).isoformat())):
+            (start.isoformat(), now.astimezone(UTC).isoformat(), MAX_AGENT_STEPS)):
         try:
             steps.append(ToolCount(tool=tool, outcome=outcome, calls=calls, observations=observations))
         except ValueError:
@@ -79,7 +79,8 @@ def _progress(db, report, now):
     values = []
     for stamp, tool, topic, outcome, size in db.execute(
             """SELECT stamp,tool,topic,outcome,amount FROM radar_agent_log
-               WHERE report=? AND stamp<=? ORDER BY position LIMIT 4""", (report, now.isoformat())):
+               WHERE report=? AND stamp<=? AND position BETWEEN 1 AND ? ORDER BY position""",
+            (report, now.isoformat(), MAX_AGENT_STEPS)):
         try:
             values.append(ProgressStep(at=stamp, tool=tool, topic=topic, outcome=outcome, observations=size))
         except ValueError:

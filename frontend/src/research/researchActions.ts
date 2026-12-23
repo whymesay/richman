@@ -4,6 +4,7 @@ export const dispositionLabel: Record<CounterEvidenceDecision['disposition'], st
   confirmed: '确认影响', dismissed: '暂不采纳', deferred: '稍后复核',
 };
 
+export const reportTasksPath = (id: string) => `/agents?topicReport=${encodeURIComponent(id)}#agent-topics`;
 export const reportPath = (id: string) => `/history/${encodeURIComponent(id)}`;
 export const thesisPath = (id: string) => `/thesis?${new URLSearchParams({ id })}`;
 export const predictionPath = (id: string) => `/lab/predictions/${encodeURIComponent(id)}`;

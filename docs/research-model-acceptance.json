@@ -1,0 +1,2597 @@
+{
+  "formatVersion": 1,
+  "dateUTC": "2026-12-22",
+  "data": "synthetic",
+  "runner": "scripts/check_research_model.py",
+  "runtime": {
+    "server": "mlx-lm",
+    "version": "0.32.2",
+    "serverMaxTokens": 8192,
+    "serverTemperature": 0,
+    "applicationMaxTokens": null,
+    "device": "Apple Silicon",
+    "memoryGiB": 16,
+    "os": "macOS 26.6.2",
+    "python": "3.13.17"
+  },
+  "analyst": {
+    "repository": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+    "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "file": "model.safetensors",
+    "bytes": 2263022417,
+    "sha256": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f"
+  },
+  "optionalReviewer": {
+    "repository": "mlx-community/Qwen2.5-3B-Instruct-4bit",
+    "revision": "4f83f8f146fdf28b512a06562b671d7af4fab457",
+    "file": "model.safetensors",
+    "bytes": 1736293090,
+    "sha256": "f212cf6fb9923281a09c135e05d43a052ee5ef7121f5b1dc0b0fb2de80f97cfd"
+  },
+  "runs": [
+    {
+      "id": "single_initial",
+      "summary": {
+        "cases": 14,
+        "passed": 14,
+        "tasks": {
+          "completed": 15,
+          "needs_review": 5
+        },
+        "calls": {
+          "tools": 7,
+          "invalid": 16,
+          "final": 30,
+          "insufficient": 2
+        },
+        "phases": {
+          "analysis": 40,
+          "challenge": 15
+        },
+        "elapsedModelMs": 1144158,
+        "usageSamples": 55,
+        "inputTokens": 170909,
+        "outputTokens": 8163,
+        "checkedDirections": 33
+      },
+      "cases": [
+        {
+          "case": "benchmark",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "relative_window",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 3,
+          "elapsedModelMs": 117877,
+          "usageSamples": 4,
+          "inputTokens": 17483,
+          "outputTokens": 657,
+          "failure": null
+        },
+        {
+          "case": "volume",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 61677,
+          "usageSamples": 3,
+          "inputTokens": 9145,
+          "outputTokens": 505,
+          "failure": null
+        },
+        {
+          "case": "filing",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "filing_comparison",
+            "compare_report",
+            "previous_observations",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 113318,
+          "usageSamples": 4,
+          "inputTokens": 18283,
+          "outputTokens": 501,
+          "failure": null
+        },
+        {
+          "case": "abstain",
+          "run": 1,
+          "passed": true,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "price_window",
+            "risk_window",
+            "volume_window",
+            "previous_observations"
+          ],
+          "reviews": [
+            "insufficient"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis"
+          ],
+          "calls": [
+            "tools",
+            "insufficient"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 12916,
+          "usageSamples": 2,
+          "inputTokens": 2117,
+          "outputTokens": 135,
+          "failure": null
+        },
+        {
+          "case": "recovery",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "price_window",
+            "risk_window",
+            "volume_window",
+            "previous_observations",
+            "price_window",
+            "risk_window",
+            "volume_window"
+          ],
+          "reviews": [
+            "insufficient",
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "insufficient",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 4,
+          "elapsedModelMs": 132555,
+          "usageSamples": 5,
+          "inputTokens": 19601,
+          "outputTokens": 785,
+          "failure": null
+        },
+        {
+          "case": "follow_up",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed",
+            "completed"
+          ],
+          "tools": [
+            "price_window",
+            "risk_window",
+            "volume_window",
+            "previous_observations",
+            "volume_window",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified",
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "final",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 7,
+          "elapsedModelMs": 239326,
+          "usageSamples": 7,
+          "inputTokens": 35759,
+          "outputTokens": 1266,
+          "failure": null
+        },
+        {
+          "case": "queue",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed",
+            "completed"
+          ],
+          "tools": [
+            "price_window",
+            "risk_window",
+            "volume_window",
+            "price_window"
+          ],
+          "reviews": [
+            "revise",
+            "revise",
+            "draft",
+            "verified",
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "tools",
+            "invalid",
+            "final",
+            "final",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 6,
+          "elapsedModelMs": 168909,
+          "usageSamples": 8,
+          "inputTokens": 27645,
+          "outputTokens": 1037,
+          "failure": null
+        },
+        {
+          "case": "prediction",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 32315,
+          "usageSamples": 3,
+          "inputTokens": 4465,
+          "outputTokens": 393,
+          "failure": null
+        },
+        {
+          "case": "unchanged",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 31979,
+          "usageSamples": 3,
+          "inputTokens": 4467,
+          "outputTokens": 381,
+          "failure": null
+        },
+        {
+          "case": "funding",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 32873,
+          "usageSamples": 3,
+          "inputTokens": 3999,
+          "outputTokens": 454,
+          "failure": null
+        },
+        {
+          "case": "macro",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 42893,
+          "usageSamples": 4,
+          "inputTokens": 6335,
+          "outputTokens": 439,
+          "failure": null
+        },
+        {
+          "case": "revision",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_revision"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 3,
+          "elapsedModelMs": 45018,
+          "usageSamples": 3,
+          "inputTokens": 5874,
+          "outputTokens": 540,
+          "failure": null
+        },
+        {
+          "case": "correction",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_revision"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 33654,
+          "usageSamples": 3,
+          "inputTokens": 4252,
+          "outputTokens": 454,
+          "failure": null
+        },
+        {
+          "case": "reversal",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 78848,
+          "usageSamples": 3,
+          "inputTokens": 11484,
+          "outputTokens": 616,
+          "failure": null
+        }
+      ]
+    },
+    {
+      "id": "review_initial",
+      "summary": {
+        "cases": 6,
+        "passed": 4,
+        "tasks": {
+          "completed": 4,
+          "needs_review": 3
+        },
+        "calls": {
+          "invalid": 15,
+          "final": 10,
+          "tools": 2,
+          "insufficient": 1
+        },
+        "phases": {
+          "analysis": 14,
+          "challenge": 14
+        },
+        "elapsedModelMs": 487473,
+        "usageSamples": 28,
+        "inputTokens": 91018,
+        "outputTokens": 3892,
+        "checkedDirections": 8
+      },
+      "cases": [
+        {
+          "case": "volume",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 61141,
+          "usageSamples": 4,
+          "inputTokens": 11702,
+          "outputTokens": 628,
+          "failure": null
+        },
+        {
+          "case": "revision",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_revision"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 3,
+          "elapsedModelMs": 74914,
+          "usageSamples": 5,
+          "inputTokens": 9857,
+          "outputTokens": 721,
+          "failure": null
+        },
+        {
+          "case": "reversal",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 93523,
+          "usageSamples": 5,
+          "inputTokens": 19342,
+          "outputTokens": 768,
+          "failure": null
+        },
+        {
+          "case": "benchmark",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "relative_window",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "insufficient"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 99916,
+          "usageSamples": 4,
+          "inputTokens": 17483,
+          "outputTokens": 630,
+          "failure": null
+        },
+        {
+          "case": "filing",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "filing_comparison",
+            "compare_report",
+            "previous_observations",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 117936,
+          "usageSamples": 5,
+          "inputTokens": 25172,
+          "outputTokens": 607,
+          "failure": null
+        },
+        {
+          "case": "unchanged",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review",
+            "needs_review"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "invalid"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 40043,
+          "usageSamples": 5,
+          "inputTokens": 7462,
+          "outputTokens": 538,
+          "failure": null
+        }
+      ]
+    },
+    {
+      "id": "review_uniform_correction",
+      "summary": {
+        "cases": 6,
+        "passed": 1,
+        "tasks": {
+          "needs_review": 6,
+          "completed": 1
+        },
+        "calls": {
+          "invalid": 22,
+          "final": 7,
+          "tools": 2
+        },
+        "phases": {
+          "analysis": 14,
+          "challenge": 17
+        },
+        "elapsedModelMs": 484287,
+        "usageSamples": 31,
+        "inputTokens": 112196,
+        "outputTokens": 3989,
+        "checkedDirections": 1
+      },
+      "cases": [
+        {
+          "case": "unchanged",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 38534,
+          "usageSamples": 4,
+          "inputTokens": 5945,
+          "outputTokens": 509,
+          "failure": null
+        },
+        {
+          "case": "benchmark",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "relative_window",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "invalid"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 122223,
+          "usageSamples": 6,
+          "inputTokens": 30576,
+          "outputTokens": 710,
+          "failure": null
+        },
+        {
+          "case": "revision",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "macro_revision"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "invalid"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 53328,
+          "usageSamples": 5,
+          "inputTokens": 9927,
+          "outputTokens": 711,
+          "failure": null
+        },
+        {
+          "case": "reversal",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "invalid"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 80899,
+          "usageSamples": 5,
+          "inputTokens": 19414,
+          "outputTokens": 734,
+          "failure": null
+        },
+        {
+          "case": "filing",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "filing_comparison",
+            "compare_report",
+            "previous_observations",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "invalid"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 121696,
+          "usageSamples": 6,
+          "inputTokens": 32028,
+          "outputTokens": 642,
+          "failure": null
+        },
+        {
+          "case": "volume",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "invalid"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 67607,
+          "usageSamples": 5,
+          "inputTokens": 14306,
+          "outputTokens": 683,
+          "failure": null
+        }
+      ]
+    },
+    {
+      "id": "review_selective_correction",
+      "summary": {
+        "cases": 6,
+        "passed": 4,
+        "tasks": {
+          "needs_review": 3,
+          "completed": 4
+        },
+        "calls": {
+          "invalid": 17,
+          "final": 10,
+          "tools": 2
+        },
+        "phases": {
+          "analysis": 14,
+          "challenge": 15
+        },
+        "elapsedModelMs": 494426,
+        "usageSamples": 29,
+        "inputTokens": 102562,
+        "outputTokens": 4033,
+        "checkedDirections": 7
+      },
+      "cases": [
+        {
+          "case": "unchanged",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 38363,
+          "usageSamples": 4,
+          "inputTokens": 5945,
+          "outputTokens": 509,
+          "failure": null
+        },
+        {
+          "case": "benchmark",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "relative_window",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "invalid"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 136795,
+          "usageSamples": 6,
+          "inputTokens": 30447,
+          "outputTokens": 771,
+          "failure": null
+        },
+        {
+          "case": "revision",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_revision"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 3,
+          "elapsedModelMs": 53757,
+          "usageSamples": 5,
+          "inputTokens": 9903,
+          "outputTokens": 721,
+          "failure": null
+        },
+        {
+          "case": "reversal",
+          "run": 1,
+          "passed": false,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "insufficient"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "invalid"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 81627,
+          "usageSamples": 5,
+          "inputTokens": 19393,
+          "outputTokens": 770,
+          "failure": null
+        },
+        {
+          "case": "filing",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "filing_comparison",
+            "compare_report",
+            "previous_observations",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 118090,
+          "usageSamples": 5,
+          "inputTokens": 25172,
+          "outputTokens": 607,
+          "failure": null
+        },
+        {
+          "case": "volume",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 65794,
+          "usageSamples": 4,
+          "inputTokens": 11702,
+          "outputTokens": 655,
+          "failure": null
+        }
+      ]
+    },
+    {
+      "id": "review_final",
+      "summary": {
+        "cases": 6,
+        "passed": 6,
+        "tasks": {
+          "needs_review": 1,
+          "completed": 6
+        },
+        "calls": {
+          "invalid": 14,
+          "final": 12,
+          "tools": 2
+        },
+        "phases": {
+          "analysis": 14,
+          "challenge": 14
+        },
+        "elapsedModelMs": 503996,
+        "usageSamples": 28,
+        "inputTokens": 95995,
+        "outputTokens": 3930,
+        "checkedDirections": 12
+      },
+      "cases": [
+        {
+          "case": "unchanged",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 38077,
+          "usageSamples": 4,
+          "inputTokens": 5945,
+          "outputTokens": 509,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "benchmark",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "relative_window",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 3,
+          "elapsedModelMs": 117007,
+          "usageSamples": 5,
+          "inputTokens": 23977,
+          "outputTokens": 670,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "revision",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_revision"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 3,
+          "elapsedModelMs": 63741,
+          "usageSamples": 5,
+          "inputTokens": 9857,
+          "outputTokens": 721,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "reversal",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 102538,
+          "usageSamples": 5,
+          "inputTokens": 19342,
+          "outputTokens": 768,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "filing",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "filing_comparison",
+            "compare_report",
+            "previous_observations",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 117745,
+          "usageSamples": 5,
+          "inputTokens": 25172,
+          "outputTokens": 607,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "volume",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "revise",
+            "verified"
+          ],
+          "separateReviewer": true,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "invalid",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 64888,
+          "usageSamples": 4,
+          "inputTokens": 11702,
+          "outputTokens": 655,
+          "failure": null,
+          "unmetCheck": null
+        }
+      ]
+    },
+    {
+      "id": "single_final",
+      "summary": {
+        "cases": 14,
+        "passed": 14,
+        "tasks": {
+          "completed": 15,
+          "needs_review": 5
+        },
+        "calls": {
+          "tools": 7,
+          "invalid": 16,
+          "final": 30,
+          "insufficient": 2
+        },
+        "phases": {
+          "analysis": 40,
+          "challenge": 15
+        },
+        "elapsedModelMs": 1169165,
+        "usageSamples": 55,
+        "inputTokens": 170909,
+        "outputTokens": 8163,
+        "checkedDirections": 33
+      },
+      "cases": [
+        {
+          "case": "benchmark",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "relative_window",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 3,
+          "elapsedModelMs": 117095,
+          "usageSamples": 4,
+          "inputTokens": 17483,
+          "outputTokens": 657,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "volume",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 60525,
+          "usageSamples": 3,
+          "inputTokens": 9145,
+          "outputTokens": 505,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "filing",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "filing_comparison",
+            "compare_report",
+            "previous_observations",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 113353,
+          "usageSamples": 4,
+          "inputTokens": 18283,
+          "outputTokens": 501,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "abstain",
+          "run": 1,
+          "passed": true,
+          "status": "needs_review",
+          "stages": [
+            "needs_review"
+          ],
+          "tools": [
+            "price_window",
+            "risk_window",
+            "volume_window",
+            "previous_observations"
+          ],
+          "reviews": [
+            "insufficient"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis"
+          ],
+          "calls": [
+            "tools",
+            "insufficient"
+          ],
+          "checkedDirections": 0,
+          "elapsedModelMs": 12947,
+          "usageSamples": 2,
+          "inputTokens": 2117,
+          "outputTokens": 135,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "recovery",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "price_window",
+            "risk_window",
+            "volume_window",
+            "previous_observations",
+            "price_window",
+            "risk_window",
+            "volume_window"
+          ],
+          "reviews": [
+            "insufficient",
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "insufficient",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 4,
+          "elapsedModelMs": 151456,
+          "usageSamples": 5,
+          "inputTokens": 19601,
+          "outputTokens": 785,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "follow_up",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed",
+            "completed"
+          ],
+          "tools": [
+            "price_window",
+            "risk_window",
+            "volume_window",
+            "previous_observations",
+            "volume_window",
+            "risk_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified",
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "final",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 7,
+          "elapsedModelMs": 241346,
+          "usageSamples": 7,
+          "inputTokens": 35759,
+          "outputTokens": 1266,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "queue",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed",
+            "completed"
+          ],
+          "tools": [
+            "price_window",
+            "risk_window",
+            "volume_window",
+            "price_window"
+          ],
+          "reviews": [
+            "revise",
+            "revise",
+            "draft",
+            "verified",
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "tools",
+            "invalid",
+            "final",
+            "final",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 6,
+          "elapsedModelMs": 171069,
+          "usageSamples": 8,
+          "inputTokens": 27645,
+          "outputTokens": 1037,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "prediction",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 32500,
+          "usageSamples": 3,
+          "inputTokens": 4465,
+          "outputTokens": 393,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "unchanged",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 32499,
+          "usageSamples": 3,
+          "inputTokens": 4467,
+          "outputTokens": 381,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "funding",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "needs_review",
+            "completed"
+          ],
+          "tools": [
+            "quote_change",
+            "quote_change"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 33136,
+          "usageSamples": 3,
+          "inputTokens": 3999,
+          "outputTokens": 454,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "macro",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "tools",
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 43372,
+          "usageSamples": 4,
+          "inputTokens": 6335,
+          "outputTokens": 439,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "revision",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_revision"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 3,
+          "elapsedModelMs": 45979,
+          "usageSamples": 3,
+          "inputTokens": 5874,
+          "outputTokens": 540,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "correction",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "macro_revision"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 1,
+          "elapsedModelMs": 34451,
+          "usageSamples": 3,
+          "inputTokens": 4252,
+          "outputTokens": 454,
+          "failure": null,
+          "unmetCheck": null
+        },
+        {
+          "case": "reversal",
+          "run": 1,
+          "passed": true,
+          "status": "completed",
+          "stages": [
+            "completed"
+          ],
+          "tools": [
+            "volume_window"
+          ],
+          "reviews": [
+            "revise",
+            "draft",
+            "verified"
+          ],
+          "separateReviewer": false,
+          "phases": [
+            "analysis",
+            "analysis",
+            "challenge"
+          ],
+          "calls": [
+            "invalid",
+            "final",
+            "final"
+          ],
+          "checkedDirections": 2,
+          "elapsedModelMs": 79437,
+          "usageSamples": 3,
+          "inputTokens": 11484,
+          "outputTokens": 616,
+          "failure": null,
+          "unmetCheck": null
+        }
+      ]
+    }
+  ],
+  "autonomousReplay": {
+    "reports": [
+      {
+        "report": 1,
+        "createdAt": "2026-11-27T18:20:14.498167Z",
+        "method": "local_model",
+        "status": "ok"
+      },
+      {
+        "report": 2,
+        "createdAt": "2026-12-01T13:02:08.424259Z",
+        "method": "local_model",
+        "status": "ok"
+      }
+    ],
+    "reportRequests": 2,
+    "taskSummary": {
+      "taskCalls": 11,
+      "phases": {
+        "analysis": 8,
+        "challenge": 3
+      },
+      "outcomes": {
+        "invalid": 4,
+        "tools": 1,
+        "final": 6
+      },
+      "p50Ms": 12452,
+      "p95Ms": 47538,
+      "inputTokens": 32441,
+      "outputTokens": 1558
+    },
+    "tasks": [
+      {
+        "task": 1,
+        "report": 1,
+        "topic": "Polymarket:Yes",
+        "priorTask": null,
+        "trigger": "baseline",
+        "status": "needs_review",
+        "waitingForEvidence": true,
+        "verdict": null,
+        "calls": [],
+        "tools": [
+          "quote_change"
+        ],
+        "reviews": [],
+        "evidenceCount": 1,
+        "selectedReadings": [
+          {
+            "ref": "E1",
+            "title": "样例观测站的读数会高于 100 吗？ · Yes",
+            "value": 47.0,
+            "unit": "%",
+            "date": "2026-11-27T18:20:00.103367Z"
+          }
+        ],
+        "retests": []
+      },
+      {
+        "task": 2,
+        "report": 1,
+        "topic": "XNAS:MU",
+        "priorTask": null,
+        "trigger": "baseline",
+        "status": "completed",
+        "waitingForEvidence": false,
+        "verdict": "initial",
+        "calls": [
+          {
+            "outcome": "invalid",
+            "phase": "analysis",
+            "durationMs": 5617,
+            "inputTokens": 961,
+            "outputTokens": 45
+          },
+          {
+            "outcome": "tools",
+            "phase": "analysis",
+            "durationMs": 1992,
+            "inputTokens": 979,
+            "outputTokens": 47
+          },
+          {
+            "outcome": "invalid",
+            "phase": "analysis",
+            "durationMs": 47538,
+            "inputTokens": 6351,
+            "outputTokens": 347
+          },
+          {
+            "outcome": "final",
+            "phase": "analysis",
+            "durationMs": 12452,
+            "inputTokens": 1860,
+            "outputTokens": 125
+          },
+          {
+            "outcome": "final",
+            "phase": "challenge",
+            "durationMs": 32306,
+            "inputTokens": 6207,
+            "outputTokens": 45
+          }
+        ],
+        "tools": [
+          "price_window",
+          "risk_window"
+        ],
+        "reviews": [
+          "revise",
+          "revise",
+          "draft",
+          "verified"
+        ],
+        "evidenceCount": 51,
+        "selectedReadings": [
+          {
+            "ref": "E1",
+            "title": "MU 收盘价",
+            "value": 347.43,
+            "unit": "USD",
+            "date": "2026-11-27"
+          },
+          {
+            "ref": "E2",
+            "title": "MU · 连续 20 期收盘收益率",
+            "value": 4.1519275735955485,
+            "unit": "%",
+            "date": "2026-11-27"
+          }
+        ],
+        "retests": [
+          {
+            "title": "MU · 连续 20 期收盘收益率",
+            "status": "pending",
+            "value": 4.1519275735955485,
+            "observedValue": null,
+            "referenceValue": 0
+          }
+        ]
+      },
+      {
+        "task": 3,
+        "report": 2,
+        "topic": "XNAS:MU",
+        "priorTask": 2,
+        "trigger": "follow_up",
+        "status": "completed",
+        "waitingForEvidence": false,
+        "verdict": "inconclusive",
+        "calls": [
+          {
+            "outcome": "invalid",
+            "phase": "analysis",
+            "durationMs": 39311,
+            "inputTokens": 5065,
+            "outputTokens": 350
+          },
+          {
+            "outcome": "final",
+            "phase": "analysis",
+            "durationMs": 9771,
+            "inputTokens": 1423,
+            "outputTokens": 111
+          },
+          {
+            "outcome": "final",
+            "phase": "challenge",
+            "durationMs": 23886,
+            "inputTokens": 4809,
+            "outputTokens": 36
+          }
+        ],
+        "tools": [
+          "volume_window",
+          "price_window"
+        ],
+        "reviews": [
+          "revise",
+          "draft",
+          "verified"
+        ],
+        "evidenceCount": 27,
+        "selectedReadings": [
+          {
+            "ref": "E1",
+            "title": "MU 收盘价",
+            "value": 344.08,
+            "unit": "USD",
+            "date": "2026-11-30"
+          },
+          {
+            "ref": "E2",
+            "title": "MU 收盘价",
+            "value": 347.43,
+            "unit": "USD",
+            "date": "2026-11-27"
+          },
+          {
+            "ref": "E3",
+            "title": "MU · 成交量相对此前 20 期均量",
+            "value": 2.650000175600421,
+            "unit": "倍",
+            "date": "2026-11-30"
+          },
+          {
+            "ref": "E25",
+            "title": "MU · 连续 20 期收盘收益率",
+            "value": 1.7626878031468118,
+            "unit": "%",
+            "date": "2026-11-30"
+          }
+        ],
+        "retests": [
+          {
+            "title": "MU · 连续 20 期收盘收益率",
+            "status": "continued",
+            "value": 4.1519275735955485,
+            "observedValue": 1.7626878031468118,
+            "referenceValue": 0
+          },
+          {
+            "title": "MU · 成交量相对此前 20 期均量",
+            "status": "pending",
+            "value": 2.650000175600421,
+            "observedValue": null,
+            "referenceValue": 1
+          }
+        ]
+      },
+      {
+        "task": 4,
+        "report": 2,
+        "topic": "Polymarket:Yes",
+        "priorTask": null,
+        "trigger": "baseline",
+        "status": "completed",
+        "waitingForEvidence": false,
+        "verdict": "initial",
+        "calls": [
+          {
+            "outcome": "invalid",
+            "phase": "analysis",
+            "durationMs": 20146,
+            "inputTokens": 1936,
+            "outputTokens": 319
+          },
+          {
+            "outcome": "final",
+            "phase": "analysis",
+            "durationMs": 7961,
+            "inputTokens": 1106,
+            "outputTokens": 102
+          },
+          {
+            "outcome": "final",
+            "phase": "challenge",
+            "durationMs": 8284,
+            "inputTokens": 1744,
+            "outputTokens": 31
+          }
+        ],
+        "tools": [
+          "quote_change"
+        ],
+        "reviews": [
+          "revise",
+          "draft",
+          "verified"
+        ],
+        "evidenceCount": 3,
+        "selectedReadings": [
+          {
+            "ref": "E1",
+            "title": "样例观测站的读数会高于 100 吗？ · Yes",
+            "value": 47.0,
+            "unit": "%",
+            "date": "2026-12-01T13:01:55.044865Z"
+          },
+          {
+            "ref": "E2",
+            "title": "样例观测站的读数会高于 100 吗？ · Yes · 盘口中点变化",
+            "value": 0.0,
+            "unit": "个百分点",
+            "date": "2026-12-01T13:01:55.044865Z"
+          },
+          {
+            "ref": "E3",
+            "title": "样例观测站的读数会高于 100 吗？ · Yes",
+            "value": 47.0,
+            "unit": "%",
+            "date": "2026-11-27T18:20:00.103367Z"
+          }
+        ],
+        "retests": []
+      }
+    ]
+  },
+  "applicationProbe": {
+    "verified": true,
+    "benchmarkCited": true,
+    "drawdownCited": true,
+    "challengePassed": true,
+    "toolCalls": 2,
+    "archivedReports": 0,
+    "archivedTasks": 0,
+    "staleConfigurationStatus": 409,
+    "calls": [
+      {
+        "phase": "analysis",
+        "outcome": "tools",
+        "durationMs": 6750,
+        "inputTokens": 1144,
+        "outputTokens": 55
+      },
+      {
+        "phase": "analysis",
+        "outcome": "invalid",
+        "durationMs": 63785,
+        "inputTokens": 7380,
+        "outputTokens": 514
+      },
+      {
+        "phase": "analysis",
+        "outcome": "final",
+        "durationMs": 12559,
+        "inputTokens": 1964,
+        "outputTokens": 109
+      },
+      {
+        "phase": "challenge",
+        "outcome": "final",
+        "durationMs": 37672,
+        "inputTokens": 7023,
+        "outputTokens": 39
+      }
+    ]
+  }
+}

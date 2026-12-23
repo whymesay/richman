@@ -1,7 +1,6 @@
 import { clearRecentPrices } from '../stocks/recentQuotes';
 import type { ArticleReference } from '../shared/newsArchive';
-import { redirect } from 'react-router';
-import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
+import type { LoaderFunctionArgs } from 'react-router';
 import { readMarketDetail } from '../prediction-markets/api';
 import { loadInstruments, readInstruments } from '../stocks/api';
 import type {
@@ -27,10 +26,10 @@ export async function readResearch<T>(path: string, options?: ResearchReadOption
   return (await fetchResearch(path, options)).json();
 }
 
-export async function writeResearch<T>(path: string, body?: unknown, method = 'POST', signal?: AbortSignal, localAction = false): Promise<T> {
+export async function writeResearch<T>(path: string, body?: unknown, method = 'POST', signal?: AbortSignal, localAction = false, adminToken = ''): Promise<T> {
   const response = await fetch(`${researchApi}${path}`, {
     method, signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json',
-      ...(localAction ? { 'X-Richman-Action': 'research' } : {}) },
+      ...(localAction ? { 'X-Richman-Action': 'research' } : {}), ...(adminToken ? { 'X-Richman-Admin': adminToken } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
@@ -80,25 +79,24 @@ export async function loadInstrumentSettings(args: LoaderFunctionArgs) {
 export const workspacePath = '/workspace';
 export const taskAnswerPath = (id: string) => `${workspacePath}?agentTask=${encodeURIComponent(id)}`;
 export const agentTaskPath = (id: string) => `/agent/tasks/${encodeURIComponent(id)}`;
-export const agentTaskEventsPath = (id: string) => `${researchApi}${agentTaskPath(id)}/events`;
 export async function readAgentTask(id: string, signal: AbortSignal) {
   const task = await readResearch<AgentTaskResult>(agentTaskPath(id), { signal, cache: 'no-store' });
   if (task.id !== id) throw new Response(null, { status: 502 });
   return task;
 }
-export const cancelAgentTask = (id: string, signal?: AbortSignal) =>
-  writeResearch<AgentTaskResult>(`${agentTaskPath(id)}/cancel`, undefined, 'POST', signal);
-export async function retryAgentTask(id: string, adminToken = ''): Promise<AgentTaskResult> {
-  const response = await fetch(`${researchApi}${agentTaskPath(id)}/retry`, {
-    method: 'POST', headers: { Accept: 'application/json', ...(adminToken ? { 'X-Richman-Admin': adminToken } : {}) },
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'agent_retry_failed');
-  }
-  return response.json();
+export function loadAgentMonitor(signal?: AbortSignal, search = '') {
+  const query = new URLSearchParams(search);
+  const view = query.get('topicFilter');
+  const page = Number(query.get('topicPage'));
+  const topic = query.get('topicHistory');
+  const report = query.get('topicReport');
+  const params = new URLSearchParams({ limit: '40', compact: 'true' });
+  if (view && ['attention', 'follow_up', 'challenged', 'missed', 'events', 'retests', 'waiting'].includes(view)) params.set('topicFilter', view);
+  if (topic && topic.length <= 256) params.set('topicHistory', topic);
+  else if (report && report.length <= 256) params.set('topicReport', report);
+  if (Number.isInteger(page) && page > 1 && page <= 100_000) params.set('topicPage', String(page));
+  return readResearch<AgentTaskMonitor>('/agent/tasks?' + params, { signal, cache: 'no-store' });
 }
-export const loadAgentMonitor = (signal?: AbortSignal) => readResearch<AgentTaskMonitor>('/agent/tasks?limit=40', { signal, cache: 'no-store' });
 export async function loadWorkspace({ params, request }: LoaderFunctionArgs) {
   const agentTaskId = new URL(request.url).searchParams.get('agentTask');
   if (agentTaskId) {
@@ -129,33 +127,6 @@ export async function loadAnswers({ request }: LoaderFunctionArgs) {
 export const saveFavorite = (id: string, favorite: boolean) =>
   writeResearch(`${workspacePath}/${encodeURIComponent(id)}/favorite`, { favorite }, 'PUT');
 
-export async function submitWorkspace({ request }: ActionFunctionArgs) {
-  const form = await request.formData();
-  const question = form.get('question');
-  if (form.get('mode') === 'agent') {
-    try {
-      const priorityValue = Number(form.get('priority'));
-      const task = await writeResearch<AgentTaskResult>('/agent/tasks', {
-        question, maxRounds: 4, maxToolCalls: 12,
-        ...(Number.isInteger(priorityValue) && priorityValue >= 0 && priorityValue <= 100 ? { priority: priorityValue } : {}),
-        ...(form.get('template') === 'cross_asset' ? { template: 'cross_asset' } : {}),
-      }, 'POST', request.signal);
-      return redirect(taskAnswerPath(task.id));
-    } catch (error) {
-      return { problem: error instanceof Error && error.message === 'agent_unavailable'
-        ? '自主分析需要先配置本地研究模型。' : '自主分析任务执行失败，请重试。' };
-    }
-  }
-  try {
-    const answer = await writeResearch<WorkspaceResult>(workspacePath, { question }, 'POST', request.signal);
-    return redirect(`${workspacePath}/${encodeURIComponent(answer.id)}`);
-  } catch (error) {
-    return { problem: error instanceof Error && error.message === 'invalid_workspace_date_range'
-      ? '请核对问题中的日期。信息截止日最晚为美东日期的昨天，日期区间的开始日期须早于或等于结束日期。'
-      : '问答生成或保存失败，请重试。' };
-  }
-}
-
 async function loadArchive<T>(path: '/history' | '/events', args: LoaderFunctionArgs) {
   const query = new URL(args.request.url).searchParams;
   const search = new URLSearchParams([...query].filter(([, value]) => value !== ''));
@@ -170,7 +141,7 @@ async function loadArchive<T>(path: '/history' | '/events', args: LoaderFunction
 
 export const loadHistory = (args: LoaderFunctionArgs) => loadArchive<ReportSummary>('/history', args);
 export const readModelHistory = (signal: AbortSignal) => readResearch<ReportSummary[]>('/history?limit=5', { signal, cache: 'no-store' });
-const readReport = (id: string, request: Request) => readResearch<Report>(reportPath(id), request);
+const readReport = (id: string, request: ResearchReadOptions) => readResearch<Report>(reportPath(id), request);
 export const loadReport = ({ params, request }: LoaderFunctionArgs) => readReport(params.reportId ?? '', request);
 export async function loadEvidence({ params, request }: LoaderFunctionArgs) {
   const reportId = new URL(request.url).searchParams.get('reportId');
@@ -339,11 +310,19 @@ export function previewSchedule(trigger: Exclude<Trigger, 'probability'>, minute
   return readResearch<MonitorSchedule>(`/monitors/schedule?${query}`, { signal, cache: 'no-store' });
 }
 
-export async function readTasks(options: ResearchReadOptions) {
+export async function readTasks(options: ResearchReadOptions, previous?: { runs: Run[]; reports: ReportSummary[]; report: Report | null }) {
   const [monitors, runs] = await Promise.all([
     readResearch<Monitor[]>('/monitors', options), readResearch<Run[]>('/runs', options),
   ]);
-  return { monitors, runs };
+  // A completed run and its archived report share an ID. Reuse immutable results between polls.
+  const completed = runs.find(run => run.status === 'completed');
+  const unchanged = previous && previous.runs.find(run => run.status === 'completed')?.id === completed?.id;
+  const reports = unchanged && (!completed || previous.reports.some(item => item.id === completed.id)) ? previous.reports :
+    await readResearch<ReportSummary[]>('/history?limit=30', options).catch(() => previous?.reports ?? []);
+  const id = completed?.id ?? reports[0]?.id;
+  const report = !id ? null : previous?.report?.id === id ? previous.report :
+    await readReport(id, options).catch(() => null);
+  return { monitors, runs, reports, report: report?.id === id ? report : null };
 }
 
 export async function loadMonitors(args: LoaderFunctionArgs) {
@@ -353,7 +332,7 @@ export async function loadMonitors(args: LoaderFunctionArgs) {
   const [tasks, instruments, theses, settings, source, market, agentMonitor] = await Promise.all([
     readTasks(request), loadInstruments(args), readResearch<Thesis[]>('/theses', request), loadSettings(args), loadClaimDraft(request),
     conditionId && !query.has('reportId') ? readMarketDetail(conditionId, request.signal) : null,
-    loadAgentMonitor(request.signal).catch(() => null),
+    loadAgentMonitor(request.signal, query.toString()).catch(() => null),
   ]);
   return { tasks, instruments, theses, settings, source, market, agentMonitor };
 }

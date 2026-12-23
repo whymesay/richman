@@ -240,6 +240,34 @@ class InvestigationTest(TestCase):
         self.assertNotIn("https", str(data))
         self.assertNotIn("a"*32, str(data))
 
+    def test_extended_investigation_keeps_progress_receipts_and_reopens(self):
+        from backend.research_agent_models import MAX_AGENT_STEPS, MAX_AGENT_TURNS
+        from backend.research_agent_queue import tool_activity
+        from backend.research_claude import read_saved
+        from backend.research_radar_feeds import RequestPlan
+
+        def investigate(config, prompt, instructions, schema, exchange, *, native):
+            payload = self.run_agent(config, prompt, instructions, schema, exchange, native=native)
+            for _ in range(1, MAX_AGENT_STEPS):
+                self.assertEqual(exchange("evidence", "curve")["watchable"], ["X1"])
+            self.assertEqual(exchange("evidence", "curve"), {"status": "not_available"})
+            payload["num_turns"] = MAX_AGENT_TURNS + 1
+            return payload
+
+        self.invoke.side_effect = investigate
+        self.assertEqual(self.check(), "ready")
+        with self.store.connect() as db:
+            task, = missions(db, self.now)
+            self.assertEqual(len(task.progress), MAX_AGENT_STEPS)
+            plan = RequestPlan(flexibleLeft=2, released=0, nextRelease=None)
+            self.assertEqual(tool_activity(db, self.now, plan).steps[0].calls, MAX_AGENT_STEPS)
+            raw = db.execute("SELECT id,started,packet,result FROM claude_research_call WHERE id=?",
+                             (task.reportId,)).fetchone()
+            trace = read_saved(raw)[1].agent
+            self.assertEqual(len(trace.steps), MAX_AGENT_STEPS)
+            self.assertEqual(len(trace.evidence), 1)
+            self.assertEqual(trace.turns, MAX_AGENT_TURNS + 1)
+
     def test_live_steps_visible_before_completion_and_after_invalid_result(self):
         def partial(config, prompt, instructions, schema, exchange, *, native):
             self.assertEqual(exchange("evidence", "private.invalid"), {"status": "not_available"})

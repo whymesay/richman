@@ -105,7 +105,6 @@ class OpenAIBrief:
                     text_format=BriefContent,
                     store=False,
                     tools=[],
-                    max_output_tokens=1600,
                 )
                 brief = response.output_parsed if response.status == "completed" else None
         except APIStatusError as error:

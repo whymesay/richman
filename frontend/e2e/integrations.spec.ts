@@ -10,9 +10,10 @@ test('模型设置只读列出报告回退原因，显式测试才发送样例�
   let failed = false;
   const model = 'sample-gateway/' + 'm'.repeat(92);
   await page.route('**/api/v1/research/history?limit=5', route => failed ? route.fulfill({ status: 503 }) :
-    route.fulfill({ json: ['timeout', 'invalid_citations', 'ok', 'not_configured'].map((status, i) => ({
+    route.fulfill({ json: ['timeout', 'invalid_citations', 'ok', 'not_configured', 'busy'].map((status, i) => ({
       id: 'task:' + i, createdAt: '2026-12-21T15:02:10Z', period: 'intraday', method: status === 'ok' ? 'local_model' : 'rules',
-      modelDiagnostic: { status, model: status === 'not_configured' ? null : model, httpStatus: null },
+      modelDiagnostic: { status, model: status === 'not_configured' ? null : model, httpStatus: null,
+        cooldown: status === 'busy' ? { reason: 'rate_limit', until: '2026-12-22T09:00:15Z' } : undefined },
     })) }));
   let probes = 0;
   await page.route('**/api/v1/research/settings/model-test', route => {
@@ -20,10 +21,13 @@ test('模型设置只读列出报告回退原因，显式测试才发送样例�
     return route.fulfill({ json: { status: 'ok', model: 'fixture', httpStatus: null } });
   });
   await page.goto('/settings?section=models');
-  await page.getByText('最近 4 份报告 · 1 份采用模型 · 1 次超时').click();
+  await page.getByText('最近 5 份报告 · 1 份采用模型 · 1 次超时').click();
   const history = page.locator('.model-history');
   await expect(history).toContainText('研究模型请求超时');
   await expect(history).toContainText('研究模型引用无效');
+  await expect(history).toContainText('模型服务限流');
+  await expect(history).toContainText('2026-12-22 09:00:15 UTC');
+  await expect(history).not.toContainText('正在处理另一项请求');
   await expect(history.locator('a').first()).toHaveAttribute('href', '/history/task%3A0');
   await expect(page.getByText(/对应 max_tokens/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
@@ -49,15 +53,32 @@ test('lists every editable environment option and persists model edits with the 
   }
   await page.getByRole('link', { name: /OpenAI 模型名/ }).click();
   const input = page.getByLabel('OpenAI 模型名', { exact: true });
+  const tokens = page.getByLabel('生成上限（Token）', { exact: true });
+  const review = page.getByLabel('自主研究复核模型', { exact: true });
+  await expect(review).toHaveAttribute('placeholder', '留空时沿用研究模型');
+  await review.fill('fixture/reviewer');
   const save = page.getByRole('button', { name: '保存配置' });
+  await expect(tokens).toHaveValue('');
+  await expect(tokens).toHaveAttribute('placeholder', '默认不限');
+  await tokens.fill('4096');
   await input.fill('model-fixture');
   await save.click();
   await expect(page.getByText('配置已保存。')).toBeVisible();
   await page.reload();
   await expect(input).toHaveValue('model-fixture');
+  await expect(tokens).toHaveValue('4096');
+  await expect(review).toHaveValue('fixture/reviewer');
+  await review.fill('');
+  await tokens.fill('');
   await page.getByRole('button', { name: '清除OpenAI 模型名' }).click();
   await save.click();
   await expect(input).toHaveValue('gpt-4.1-mini');
+  await page.reload();
+  await expect(tokens).toHaveValue('');
+  const restored: Integrations = await (await page.request.get('/api/v1/research/settings/integrations')).json();
+  await expect(review).toHaveValue('');
+  expect(restored.fields.localModelReviewer).toMatchObject({ source: 'default', value: null });
+  expect(restored.fields.localModelMaxTokens).toMatchObject({ source: 'default', value: null });
 });
 
 test('separates feature switches from deployment variables on mobile', async ({ page }) => {

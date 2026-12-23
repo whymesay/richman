@@ -89,19 +89,16 @@ class ResearchTaskPhase6Test(TestCase):
         asyncio.run(scenario())
 
     def test_admin_token_guards_retry_endpoint(self):
-        class Model:
-            name = "fixture"
-
-            async def complete_json(self, _system, _payload):
-                return '{"action":"final","toolCalls":[],"reading":null,"limitations":[]}'
-
         with patch.dict("os.environ", {
             "RICHMAN_DATA_MODE": "demo", "RICHMAN_AGENT_ADMIN_TOKEN": "secret",
         }, clear=True):
             app = create_app(interpret=demo_brief)
-            with TestClient(app) as client:
-                app.state.research.local_model = Model()
+            # Keep the task queued across both requests. A quick model failure
+            # would legitimately make the second request eligible for retry.
+            with patch.object(ResearchStore, "claim_next_agent_task", return_value=None), TestClient(app) as client:
+                app.state.research.local_model = _Model()
                 task = client.post("/api/v1/research/agent/tasks", json={"question": "不可重试"}).json()
+                self.assertEqual(task["status"], "queued")
                 self.assertEqual(client.post(f"/api/v1/research/agent/tasks/{task['id']}/retry").status_code, 403)
                 self.assertEqual(client.post(
                     f"/api/v1/research/agent/tasks/{task['id']}/retry", headers={"X-Richman-Admin": "secret"},

@@ -13,6 +13,7 @@ export interface ModelDiagnostic {
     'http_error' | 'invalid_json' | 'invalid_output' | 'invalid_citations';
   model: string | null;
   httpStatus: number | null;
+  cooldown?: { until: string; reason: AgentIssue };
 }
 
 export interface ResearchMaterial {
@@ -26,7 +27,7 @@ export interface ResearchMaterial {
 }
 
 export interface Evidence {
-  id: string; kind: 'price' | 'news' | 'macro' | 'probability' | 'derivative' | 'fundamental' | 'calculation'; title: string; source: string;
+  id: string; kind: 'price' | 'volume' | 'news' | 'macro' | 'probability' | 'derivative' | 'fundamental' | 'calculation'; title: string; source: string;
   publishedAt: string | null; observedAt: string | null; eventDate: string | null; url: string | null;
   instruments: string[]; value: number | null; unit: string | null; detail: string | null; nature: Nature | null;
   filing: { field: string; start: string | null; end: string; filed: string; cik: string; accession: string; form: string; conceptUrl: string } | null;
@@ -219,10 +220,125 @@ export interface WorkspaceResult { id: string; createdAt: string; question: stri
   plan: WorkspacePlan | null; limitations: string[] }
 
 export interface AgentTaskStep {
+  requestedBy: 'model' | 'system';
   round: number; tool: string; arguments: Record<string, unknown>; status: 'ok' | 'error'; output: unknown;
   error: string | null; evidenceIds: string[]; durationMs: number;
 }
+export interface AgentRecoveredQuery {
+  tool: 'price_window' | 'relative_window' | 'risk_window' | 'volume_window' | 'macro_window' | 'previous_observations' | 'compare_report';
+  arguments: Record<string, string | number>; evidenceIds: string[]; fingerprint: string;
+}
+export interface AgentOrigin {
+  volumeSignal: boolean;
+  evidenceFingerprint: string | null;
+  reportAsOf: string | null; articleVersions: ArticleReference[];
+  recovery: (AgentRecoveredQuery & { taskId: string; additionalQueries?: AgentRecoveredQuery[] }) | null;
+  reportId: string; asOf: string; topic: string; instruments: string[];
+  trigger: 'signal' | 'disclosure' | 'baseline' | 'follow_up';
+  reason: string; evidenceIds: string[]; newEvidenceIds: string[]; focusEvidenceIds: string[];
+  previousTaskId: string | null; previousHeadline: string | null; previousCheck: string | null;
+}
+export interface AgentCondition {
+  evidenceId: string; direction: 'higher' | 'lower' | 'unchanged';
+  sessions: 1 | 5 | 20 | 60 | null; targetDate: string | null;
+}
+export interface AgentOutcomeWindow {
+  inspected: number;
+  items: {
+    taskId: string; asOf: string; kind: 'price' | 'macro' | 'probability' | 'derivative'; metric: string;
+    sessions: AgentCondition['sessions'];
+    expected: AgentCondition['direction']; observed: AgentCondition['direction']; result: 'met' | 'missed';
+  }[];
+}
+export interface AgentComparison {
+  condition: AgentCondition; result: 'met' | 'missed' | 'pending' | 'revision' | 'incomparable' | 'unobserved';
+  fromSeries: boolean;
+  observedId: string | null; deltaId: string | null;
+  revisedInReportId: string | null; observedInReportId: string | null;
+}
+export interface AgentMetricCheck {
+  sourceTaskId: string; sourceEvidenceId: string; title: string; value: number; unit: string;
+  eventDate: string; referenceValue: 0 | 1; test: 'repeat' | 'change';
+  tool: 'price_window' | 'relative_window' | 'risk_window' | 'volume_window';
+  arguments: Record<string, string | number>; methodKey: string;
+  status: 'pending' | 'continued' | 'changed' | 'unavailable' | 'incomparable';
+  observedEvidenceId: string | null; observedDate: string | null; observedValue: number | null;
+}
+export interface AgentTracking {
+  condition: AgentCondition | null;
+  retest?: { evidenceId: string; test: 'repeat' | 'change' };
+  verdict: 'initial' | 'supported' | 'challenged' | 'inconclusive';
+  watch: 'any' | 'price' | 'news' | 'fundamental' | 'macro' | 'probability' | 'derivative';
+}
+export interface AgentReview {
+  round: number; outcome: 'revise' | 'draft' | 'verified' | 'insufficient'; detail: string;
+  directionChecks?: { evidenceId: string; referenceValue: number; direction: AgentCondition['direction'] }[];
+}
+export interface AgentModelCall {
+  attempt: number; round: number; phase: 'analysis' | 'challenge'; startedAt: string; durationMs: number;
+  outcome: 'tools' | 'final' | 'insufficient' | 'invalid' | 'timeout' | 'error';
+  httpStatus: number | null; requestedModel: string | null; reportedModel: string | null; inputTokens: number | null; outputTokens: number | null;
+  cacheReadTokens: number | null; cacheWriteTokens: number | null; estimatedUsd: number | null;
+}
+export interface AgentAutomationPolicy { revision: number; paused: boolean; allowAcp: boolean; acpRoute: string | null }
+export interface AgentProbeResult {
+  verified: boolean; benchmarkCited: boolean; drawdownCited: boolean; challengePassed: boolean;
+  model: string; calls: AgentModelCall[]; toolCalls: number; detail: string;
+}
+export type AgentIssue = 'credentials' | 'configuration' | 'rate_limit' | 'timeout' | 'unavailable';
+export interface AgentWebSource {
+  url: string; via: 'sitemap' | 'datacite' | 'openalex' | 'brave' | 'link' | 'revisit';
+  trust: 'publisher' | 'curated' | 'unknown' | 'same_origin';
+  result: 'matched' | 'rounded' | 'conflict' | 'unverified' | 'no_data' | 'unavailable' | 'blocked';
+  value: number | null; digest: string | null; format: 'csv' | 'json' | 'html' | null;
+}
+export interface AgentWebSearch {
+  strategy: 'datasets' | 'publications'; query: string; searchedAt: string;
+  indexes: Exclude<AgentWebSource['via'], 'link' | 'revisit'>[]; candidates: AgentWebSource[];
+}
+export interface AgentSourceCheck {
+  search?: AgentWebSearch;
+  reportId: string; topic: string; sessionDate: string; checkedAt: string;
+  primary: string; primaryValue: number; unit: string; alternate: string | null; alternateValue: number | null;
+  tolerance: number; state: 'matched' | 'conflict' | 'unavailable' | 'unsupported';
+  gap: 'history' | 'single_source'; sessions: number; attempted: string[]; comparedSessions: number; divergentDates: string[];
+  reason: 'missing' | 'denied' | 'rate_limit' | 'timeout' | 'invalid' | 'unsupported' | null;
+}
+export interface AgentAutomationStatus {
+  sourceChecks?: AgentSourceCheck[];
+  newsEnabled: boolean;
+  policy: AgentAutomationPolicy;
+  state: 'read_only' | 'scheduler_off' | 'paused' | 'model_required' | 'acp_approval' |
+    'waiting_report' | 'watching' | 'no_evidence' | 'degraded' | 'cooldown';
+  blockedUntil: string | null; blockedReason: AgentIssue | null; blockedPhase: 'analysis' | 'challenge' | null;
+  model: string | null; reviewModel: string | null; provider: 'local_model' | 'acp' | null;
+  lastScanAt: string | null; lastReportId: string | null; nextScanAt: string | null;
+  active: number; pending: number; tracked: number; completed: number; needsAttention: number; awaitingEvidence: number;
+  tokenLimit: number | null; adminRequired: boolean;
+}
+export interface AgentEventWindow {
+  sourceTaskId: string; sourceEvidenceId: string; title: string; availableAt: string;
+  entryDate: string; endDate: string; sessions: 1 | 5; status: 'pending' | 'observed' | 'missing';
+  returnEvidenceId: string | null; relativeEvidenceId: string | null;
+}
 export interface AgentTaskResult {
+  reviewModel: string | null;
+  evidenceNumbers?: number[];
+  archiveWarnings?: string[];
+  archiveCorrections?: {
+    kind: 'price_window' | 'drawdown' | 'insufficient'; locations: string[]; text: string; evidenceIds: string[];
+  }[];
+  eventWindows: AgentEventWindow[];
+  metricChecks?: AgentMetricCheck[];
+  crossChecks: { kind: 'relative_return' | 'filing' | 'macro_revision'; detail: string; evidenceIds: string[] }[];
+  automaticRetries: number;
+  waitingForEvidence: boolean;
+  modelCalls: AgentModelCall[];
+  retryBlocked: 'invalid_archive' | 'superseded' | 'expired' | null;
+  comparison: AgentComparison | null;
+  priorOutcomes: AgentOutcomeWindow | null;
+  failure: { code: AgentIssue; httpStatus: number | null; retryable: boolean; retryAfterSeconds: number } | null;
+  origin: AgentOrigin | null; reviews: AgentReview[]; tracking: AgentTracking | null;
   id: string; createdAt: string; question: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'needs_review' | 'cancelled'; model: string | null;
   template: 'cross_asset' | null; priority: number; attempts: number; nextRetryAt: string | null; rounds: number; toolCalls: number; reading: Reading | null; evidence: Evidence[]; steps: AgentTaskStep[]; limitations: string[];
 }
@@ -230,7 +346,41 @@ export interface AgentQueueMetrics {
   queued: number; running: number; completed: number; failed: number; needsReview: number; cancelled: number; total: number;
   activeWorkers: number; concurrency: number; oldestQueuedAt: string | null; nextRetryAt: string | null; updatedAt: string;
 }
-export interface AgentTaskMonitor { metrics: AgentQueueMetrics; tasks: AgentTaskResult[] }
+export interface AgentTopic {
+  eventWindows: AgentEventWindow[];
+  metricChecks?: AgentMetricCheck[];
+  topic: string; taskId: string; asOf: string; reason: string; status: AgentTaskResult['status']; updates: number;
+  headline: string | null; nextCheck: string | null; tracking: AgentTracking | null;
+  previousTaskId: string | null; previousHeadline: string | null; issue: string | null;
+  checkResult: AgentComparison['result'] | null; waitingForEvidence: boolean;
+}
+export type AgentTopicFilter = 'all' | 'follow_up' | 'challenged' | 'missed' | 'events' | 'retests' | 'waiting' | 'attention';
+export interface AgentTopicPage {
+  reportId: string | null; unverifiedOnPage: number;
+  outcomes: AgentOutcomeWindow | null;
+  items: AgentTopic[]; total: number; page: number; pages: number; filter: AgentTopicFilter; history: string | null;
+}
+export interface AgentQualityIssue {
+  reason: 'waiting' | 'insufficient' | 'invalid_reply' | 'service' | 'review' | 'archive';
+  count: number; latestTaskId: string | null;
+}
+export interface AgentFollowUp {
+  topic: string; taskId: string; sourceTaskId: string; sourceEvidenceId: string; observedEvidenceId: string;
+  asOf: string; metric: string; referenceValue: number | null;
+  referenceDirection: AgentCondition['direction']; observedDirection: AgentCondition['direction'];
+  result: 'met' | 'missed' | 'continued' | 'changed';
+}
+export interface AgentRunQuality {
+  followUps: AgentFollowUp[]; unverifiedFollowUps: number;
+  sampled: number; published: number; revised: number; checkedDirections: number; automaticRetries: number;
+  issues: AgentQualityIssue[]; calls: number; challengeCalls: number; invalidReplies: number;
+  p50Ms: number | null; p95Ms: number | null; usageSamples: number; inputTokens: number | null; outputTokens: number | null;
+}
+export interface AgentTaskMonitor {
+  quality?: AgentRunQuality;
+  automation: AgentAutomationStatus | null; metrics: AgentQueueMetrics; tasks: AgentTaskResult[];
+  compact: boolean; topics: AgentTopicPage | null; latestFinding: AgentTaskResult | null;
+}
 
 export type ExecutionRule = 'next_open' | 'first_quote' | 'specified_close';
 export type SimulationUnavailableReason = 'quote_missing' | 'open_missing' | 'open_invalid' | 'close_unavailable';
@@ -426,6 +576,7 @@ export interface AutopilotPortfolio {
   concentration: { instrumentId: string; weightRatio: number }[]; positionWeights: Record<string, number>; limitations: string[];
 }
 export interface AutopilotDashboard {
+  reportResearch: AgentTopicPage | null;
   automatic: boolean;
   generatedAt: string; asOf: string; dataMode: 'demo' | 'live'; reportId: string | null; reportPeriod: Period | null;
   method: Method; freshness: 'fresh' | 'mixed' | 'stale' | 'missing'; portfolio: AutopilotPortfolio;

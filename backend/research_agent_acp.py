@@ -11,38 +11,133 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
+from time import monotonic
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from acp import PROTOCOL_VERSION, Client, spawn_agent_process
+from acp import PROTOCOL_VERSION, Client, RequestError, spawn_agent_process
 from acp.schema import (
-    AgentMessageChunk, DeniedOutcome, EnvVariable, McpServerStdio, RequestPermissionResponse, SystemPrompt,
-    TextContentBlock,
+    AgentMessageChunk, ConfigOptionUpdate, DeniedOutcome, McpServerStdio, RequestPermissionResponse,
+    SystemPrompt, TextContentBlock, UsageUpdate,
 )
 
-from .research_claude import ClaudeError, acp_adapter
-from .research_agent_cli import _bridge
-from .research_model import ModelReadError
+from .research_claude import ClaudeError, _gateway_env, _micros, _model_id, _reported_usage, acp_adapter
+from .research_agent_cli import _bridge, mcp_tool_names
+from .research_agent_models import MAX_AGENT_TURNS
+from .research_model import MAX_RESPONSE_BYTES, ModelReadError, load_model_json
+from .research_models import AgentModelCall
 
 
 def _decode_json(text: str) -> dict[str, Any]:
     value = text.strip()
     if value.startswith("```"):
-        value = value.split("\n", 1)[1] if "\n" in value else value
-        value = value.rsplit("```", 1)[0]
+        first, _, body = value.partition("\n")
+        if first.strip().lower() not in ("```", "```json") or not body.endswith("```"):
+            raise ClaudeError("claude_invalid_response")
+        value = body[:-3].strip()
     try:
-        parsed = json.loads(value)
-    except (json.JSONDecodeError, TypeError):
-        start, end = value.find("{"), value.rfind("}")
-        if start < 0 or end <= start:
-            raise ClaudeError("claude_invalid_response") from None
-        try:
-            parsed = json.loads(value[start:end + 1])
-        except json.JSONDecodeError:
-            raise ClaudeError("claude_invalid_response") from None
+        parsed = load_model_json(value)
+    except (ValueError, TypeError, RecursionError):
+        raise ClaudeError("claude_invalid_response") from None
     if not isinstance(parsed, dict):
         raise ClaudeError("claude_invalid_response")
     return parsed
+
+
+class RichmanClient(Client):
+    """Capture only ACP response fields that can be audited. Never retain raw events or reasoning."""
+
+    def __init__(self):
+        self.text: list[str] = []
+        self.size = 0
+        self.cost = None
+        self.model = None
+
+    async def auth_status_update(self, state, accounts=None, **kwargs):
+        # The adapter announces the login state on startup. Do not retain
+        # account metadata, initiate auth, or publish it as a session event.
+        return None
+
+    async def request_permission(self, session_id, tool_call, options, **kwargs):
+        return RequestPermissionResponse(outcome=DeniedOutcome())
+
+    def select_model(self, options):
+        for option in options or ():
+            if option.category == "model" or option.id == "model":
+                model = getattr(option, "current_value", None)
+                self.model = model if _model_id(model) else None
+
+    async def session_update(self, session_id, update, **kwargs):
+        if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
+            self.size += len(update.content.text.encode())
+            if self.size <= MAX_RESPONSE_BYTES:
+                self.text.append(update.content.text)
+        elif isinstance(update, ConfigOptionUpdate):
+            self.select_model(update.config_options)
+        elif isinstance(update, UsageUpdate) and update.cost is not None:
+            self.cost = update.cost.amount if update.cost.currency.upper() == "USD" else None
+
+    def result(self, response, duration: int):
+        # Only a completed turn is publishable, even if a truncated prefix happens to parse as JSON.
+        meta = response.field_meta or {}
+        model = meta.get("modelId") or meta.get("model")
+        if not _model_id(model):
+            # New Claude ACP releases publish model IDs under quota. The
+            # per-model counts may include SDK housekeeping, so use the turn's
+            # usage below. Never guess the primary model from multiple rows.
+            quota = meta.get("quota")
+            rows = quota.get("model_usage") if isinstance(quota, dict) else None
+            if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict):
+                model = rows[0].get("model")
+            if not _model_id(model):
+                model = self.model
+        turns = meta.get("numTurns")
+        usage = response.usage
+        result = {
+            "modelUsage": {model: {}} if model else {},
+            "duration_ms": duration,
+            "total_cost_usd": self.cost,
+            "num_turns": turns if type(turns) is int and turns > 0 else None,
+            "usage": {} if usage is None else {
+                "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
+                "cache_read_input_tokens": usage.cached_read_tokens,
+                "cache_creation_input_tokens": usage.cached_write_tokens,
+            },
+        }
+        if response.stop_reason != "end_turn" or self.size > MAX_RESPONSE_BYTES:
+            raise ClaudeError("claude_invalid_response", _micros(result), terminal=result, stage="structure")
+        try:
+            return {**result, "structured_output": _decode_json("".join(self.text))}
+        except (ClaudeError, RecursionError, ValueError):
+            raise ClaudeError("claude_invalid_response", _micros(result), terminal=result, stage="structure") from None
+
+
+def _session_options(initialized, system: str, replace: bool, provider_env: Mapping[str, str] | None,
+                     *, with_tools: bool, precedents: bool):
+    """Use the negotiated ACP prompt mode and disable the adapter's built-in tools."""
+    if initialized.protocol_version != PROTOCOL_VERSION:
+        raise ClaudeError("claude_unavailable")
+    capabilities = initialized.agent_capabilities
+    sessions = capabilities.session_capabilities if capabilities else None
+    prompts = sessions.system_prompt if sessions else None
+    # The Claude adapter consumes these options as session metadata. Its
+    # native tool catalogue is separate from the explicitly supplied MCP server.
+    options = {"tools": [], "allowDangerouslySkipPermissions": False, "strictMcpConfig": True,
+               "settingSources": [], "persistSession": False}
+    if with_tools:
+        options.update(allowedTools=mcp_tool_names(precedents), maxTurns=MAX_AGENT_TURNS)
+    if provider_env and (model := provider_env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL")):
+        options["model"] = model
+    kwargs = {"claudeCode": {"options": options}}
+    if prompts is not None:
+        override = replace and prompts.mode and prompts.mode.override is not None
+        kwargs["system_prompt"] = SystemPrompt(
+            mode="override" if override else "append", content=[TextContentBlock(text=system)],
+        )
+    else:
+        # Older Claude ACP releases predate the session/systemPrompt capability.
+        kwargs["systemPrompt"] = system if replace else {"append": system}
+    return kwargs
 
 
 async def run_session_async(
@@ -57,18 +152,8 @@ async def run_session_async(
     with_tools: bool = True,
     replace_system: bool = False,
     timeout: float = 90,
+    provider_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    class RichmanClient(Client):
-        def __init__(self):
-            self.text: list[str] = []
-
-        async def request_permission(self, session_id, tool_call, options, **kwargs):
-            return RequestPermissionResponse(outcome=DeniedOutcome())
-
-        async def session_update(self, session_id, update, **kwargs):
-            if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
-                self.text.append(update.content.text)
-
     client = RichmanClient()
     with TemporaryDirectory(prefix="richman-acp-", dir="/tmp") as temp:
         folder = Path(temp)
@@ -78,40 +163,54 @@ async def run_session_async(
             if with_tools:
                 servers = [McpServerStdio(
                     name="richman",
-                    command=sys.executable,
-                    args=["-I", "-B", str(folder / "bridge.py"), *(["--precedents"] if precedents else [])],
-                    env=[EnvVariable(name="PATH", value="/usr/bin:/bin")],
+                    command="/usr/bin/env",
+                    args=["-i", "HOME=" + temp, "TMPDIR=" + temp, "PATH=/usr/bin:/bin",
+                          sys.executable, "-I", "-B", str(folder / "bridge.py"), *(["--precedents"] if precedents else [])],
+                    env=[],
                 )]
             system = (
                 f"{instructions}\n\n"
                 "你必须只输出一个 JSON 对象，不要 Markdown，不要解释。"
                 f"JSON Schema 如下：\n{schema}"
             )
+            env = {"TMPDIR": temp, "TEMP": temp, "TMP": temp, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                   "ENABLE_TOOL_SEARCH": "false"}
+            if replace_system or provider_env:
+                # Task sessions must never inherit a local sign-in when the
+                # configured gateway is absent. Direct public reads are separate.
+                env.update(HOME=temp, CLAUDE_CONFIG_DIR=str(folder / ".claude"))
+            if provider_env:
+                env.update({key: provider_env[key] for key in (
+                    "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                ) if key in provider_env})
+                if model := env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+                    # Older agents select a built-in family after session/new.
+                    # Keep every such alias on the selected gateway model.
+                    env.update(ANTHROPIC_MODEL=model, ANTHROPIC_DEFAULT_SONNET_MODEL=model,
+                               ANTHROPIC_DEFAULT_OPUS_MODEL=model)
+            started = monotonic()
             try:
-                async with spawn_agent_process(client, executable, *args, cwd=folder) as (connection, _process):
-                    await connection.initialize(protocol_version=PROTOCOL_VERSION)
+                async with asyncio.timeout(timeout), spawn_agent_process(
+                    client, executable, *args, cwd=folder, env=env, use_unstable_protocol=True,
+                    transport_kwargs={"stderr": asyncio.subprocess.DEVNULL, "limit": MAX_RESPONSE_BYTES},
+                ) as (connection, _process):
+                    initialized = await connection.initialize(protocol_version=PROTOCOL_VERSION)
                     session = await connection.new_session(
-                        cwd=str(folder),
-                        mcp_servers=servers,
-                        system_prompt=SystemPrompt(
-                            mode="replace" if replace_system else "append",
-                            content=[TextContentBlock(text=system)],
-                        ),
+                        cwd=str(folder), mcp_servers=servers,
+                        **_session_options(initialized, system, replace_system, provider_env,
+                                           with_tools=with_tools, precedents=precedents),
                     )
-                    await asyncio.wait_for(
-                        connection.prompt(
-                            session_id=session.session_id,
-                            prompt=[TextContentBlock(text=prompt)],
-                        ),
-                        timeout=timeout,
+                    client.select_model(session.config_options)
+                    response = await connection.prompt(
+                        session_id=session.session_id, prompt=[TextContentBlock(text=prompt)],
                     )
+                    return client.result(response, int((monotonic() - started) * 1000))
             except TimeoutError:
                 raise ClaudeError("claude_timeout") from None
             except ClaudeError:
                 raise
-            except (OSError, RuntimeError, ValueError, TypeError):
+            except (RequestError, OSError, RuntimeError, ValueError, TypeError):
                 raise ClaudeError("claude_unavailable") from None
-    return {"structured_output": _decode_json("".join(client.text))}
 
 
 def run_session(
@@ -125,21 +224,25 @@ def run_session(
     precedents: bool = False,
     with_tools: bool = True,
     timeout: float = 90,
+    provider_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     return asyncio.run(run_session_async(
         executable, args, prompt, instructions, schema, exchange,
-        precedents=precedents, with_tools=with_tools, timeout=timeout,
+        precedents=precedents, with_tools=with_tools, timeout=timeout, provider_env=provider_env,
     ))
 
 
 class ACPResearchModel:
     """Adapt a real ACP Claude session to the local autonomous-task model API."""
 
+    reports_usage = True
+
     def __init__(self, executable: str, args: tuple[str, ...] = (), *, timeout: float = 180):
         self.executable = executable
         self.args = args
         self.timeout = timeout
         self.name = "claude-agent-acp"
+        self.provider_env: dict[str, str] = {}
 
     @classmethod
     def from_settings(cls, config: Mapping[str, str]):
@@ -152,37 +255,46 @@ class ACPResearchModel:
         if not executable:
             return None
         instance = cls(executable, args)
-        instance.name = config.get("RICHMAN_CLAUDE_MODEL") or instance.name
+        override = config.get("RICHMAN_CLAUDE_MODEL")
+        instance.provider_env = _gateway_env(override)
+        instance.name = instance.provider_env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL") or override or instance.name
         return instance
 
-    async def complete_json(self, system: str, payload: dict) -> str:
-        schema = (
-            '{"action":"tools|final","toolCalls":[{"id":"call-1","name":"tool name",'
-            '"arguments":{}}],"reading":{"headline":"...","summary":[{"text":"...",'
-            '"evidenceIds":["E1"]}],"risks":[],"nextChecks":[],"pendingJudgments":[]},'
-            '"limitations":[]}。reading 在 action=tools 时为 null。'
-        )
+    def _record(self, receipt: AgentModelCall | None, usage: dict, micros: int | None):
+        if receipt is None:
+            return
+        model = usage.get("model")
+        token = self.provider_env.get("ANTHROPIC_AUTH_TOKEN")
+        if _model_id(model) and not (token and token in model):
+            receipt.reportedModel = model
+        receipt.inputTokens = usage.get("inputs")
+        receipt.outputTokens = usage.get("outputs")
+        receipt.cacheReadTokens = usage.get("read")
+        receipt.cacheWriteTokens = usage.get("write")
+        receipt.estimatedUsd = micros / 1_000_000 if micros is not None else None
+
+    async def complete_json(self, system: str, payload: dict, *, receipt: AgentModelCall | None = None) -> str:
+        from .research_orchestrator import AgentTurn
+
+        schema = json.dumps(AgentTurn.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
         prompt = (
-            "只返回一个 JSON 对象，不能有 Markdown、标题、解释或请求。主机会执行你选择的工具，"
-            "不要声称工具不可用。证据为空时从 tools 中选择一个工具。证据非空且足够时必须 action=final，"
-            "reading 必须包含 headline、summary、risks、nextChecks 和 pendingJudgments，每条结论都必须提供 text 和非空 evidenceIds，只能引用输入中的 E 编号。"
-            "格式示例 {\"action\":\"tools\",\"toolCalls\":[{\"id\":\"call-1\","
-            "\"name\":\"工具名\",\"arguments\":{}}],\"reading\":null,\"limitations\":[]}。"
+            "只返回一个符合约定的 JSON 对象，不要 Markdown。根据研究问题选择合适的工具。"
+            "所有结论必须引用本轮 evidence 的 E 编号，资料不足时明确说明缺口。"
             "当前回合输入如下：" + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         )
         instructions = (
-            f"{system}\n\n这是一个主机编排回合。主机负责执行 tools 字段中的工具，"
-            "你不需要请求文件、链接或工具权限，也不能声称工具不可用。证据为空时选择输入 tools 中的第一个工具。"
-            "你必须返回一个 JSON 对象，JSON 之外的文字会被丢弃。"
+            f"{system}\n\n主机负责执行 tools 中的工具。不要请求文件、链接或其他工具权限。"
         )
         try:
             response = await run_session_async(
                 self.executable, self.args, prompt, instructions, schema, lambda _action, _key: {},
                 with_tools=False, timeout=self.timeout,
-                replace_system=True,
+                replace_system=True, provider_env=self.provider_env,
             )
+            self._record(receipt, _reported_usage(response), _micros(response))
             return json.dumps(response["structured_output"], ensure_ascii=False)
         except ClaudeError as error:
+            self._record(receipt, error.usage, error.cost)
             status = {
                 "claude_timeout": "timeout",
                 "claude_invalid_response": "invalid_json",

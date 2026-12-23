@@ -92,6 +92,10 @@ class TrackingLifecycleTest(TestCase):
         def model_response(request):
             payload = json.loads(json.loads(request.content)["messages"][1]["content"])
             model_payloads.append(payload)
+            if "items" in payload:
+                refs = {row["ref"] for row in payload["evidence"]}
+                self.assertTrue(all(set(item["refs"]) <= refs for item in payload["items"]))
+                return httpx.Response(200, json={"choices": [{"message": {"content": '{"edits":[]}'}}]})
             summary = [{"factRef": fact["ref"], "evidenceIds": fact["refs"]} for fact in payload["numericFacts"]
                        if fact["metric"] in ("probability_change", "btc_window_return")]
             reading = {"headline": "盘口观察", "summary": summary, "risks": [], "nextChecks": [
@@ -110,7 +114,10 @@ class TrackingLifecycleTest(TestCase):
         def scheduled(client, engine, markets, minutes, midpoint, expected_reason):
             self.now = BASELINE + timedelta(minutes=minutes)
             source.midpoint = Decimal(midpoint)
-            client.portal.call(engine._run_due_monitors, markets)
+            # Grant the scheduled run permission for both synthesis and its
+            # evidence review without starting a real-time scheduler in demo.
+            with patch.object(engine, "automatic", True):
+                client.portal.call(engine._run_due_monitors, markets)
             client.portal.call(engine.deliver_notifications)
             run = next(row for row in client.get(f"{ROOT}/runs").raise_for_status().json() if row["taskId"] == rolling)
             self.assertEqual(run["reason"], expected_reason)
@@ -163,6 +170,7 @@ class TrackingLifecycleTest(TestCase):
             self.assertEqual(requested_minutes, [(BTC_ID, minute_start), (BTC_ID, minute_start + timedelta(minutes=30))])
             self.assertEqual([row["evidenceIds"] for row in report["reading"]["summary"]], [[current_ref, previous_ref], [btc_ref]])
             self.assertIn("日线不能代替", model_payloads[0]["question"])
+            self.assertTrue(model_payloads[1]["items"])
             body = json.loads(sent.call_args.args[1].body)["message"]
             for text in ("50.00%", "58.00%", "+8.00 个百分点", "16:00:13", "16:30:13", "价差", "300 / 200", REASON,
                          "BTC/USD 同窗口收益率", RULES, "核对成交方向和结算来源", f"/history/{report_id}"):

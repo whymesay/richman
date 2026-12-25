@@ -1,4 +1,4 @@
-"""VAPID-backed Web Push delivery for the personal autopilot.
+"""VAPID-backed Web Push delivery for personal alerts.
 
 Keys are generated once per local research database and kept in a 0600 sidecar file.
 Subscriptions contain only browser push endpoint material. No market or portfolio data
@@ -144,7 +144,8 @@ class WebPushService:
     def purge_failed_subscriptions(self) -> int:
         return self.store.purge_failed_push_subscriptions()
 
-    def send(self, subscription: dict[str, Any], payload: dict[str, Any]) -> PushDelivery:
+    def deliver(self, subscription: dict[str, Any], payload: dict[str, Any], *, ttl: int) -> PushDelivery:
+        """Send without mutating subscriptions belonging to a different notification channel."""
         endpoint = str(subscription.get("endpoint", ""))
         subscription_id = sha256(endpoint.encode()).hexdigest()
         try:
@@ -153,21 +154,31 @@ class WebPushService:
                 data=json.dumps(payload, ensure_ascii=False),
                 vapid_private_key=self.config.vapid,
                 vapid_claims={"sub": self.config.subject},
-                ttl=3600,
+                ttl=ttl,
                 timeout=10,
             )
-            self.store.mark_push_subscription(subscription_id, None)
             return PushDelivery(subscription_id, True)
         except WebPushException as error:
             gone = error.status_code in (404, 410)
-            if gone:
-                self.store.delete_push_subscription(endpoint)
-            else:
-                self.store.mark_push_subscription(subscription_id, str(error)[:500])
             return PushDelivery(subscription_id, False, gone=gone, error=str(error)[:500])
         except Exception as error:  # pragma: no cover - provider/network specific
-            self.store.mark_push_subscription(subscription_id, str(error)[:500])
             return PushDelivery(subscription_id, False, error=str(error)[:500])
+
+    def send(self, subscription: dict[str, Any], payload: dict[str, Any]) -> PushDelivery:
+        result = self.deliver(subscription, payload, ttl=3600)
+        if result.gone:
+            self.store.delete_push_subscription(subscription["endpoint"])
+        else:
+            self.store.mark_push_subscription(result.subscription_id, result.error)
+        return result
+
+    def market_registered(self, endpoint: str, keys: dict[str, str]) -> tuple[bool, bool]:
+        with self.store.connect() as db:
+            row = db.execute("SELECT data, failed FROM market_push_subscription WHERE id = ?",
+                             (sha256(endpoint.encode()).hexdigest(),)).fetchone()
+        if row is None or json.loads(row[0])["keys"] != keys:
+            return False, False
+        return True, bool(row[1])
 
     def send_all(self, payload: dict[str, Any]) -> list[PushDelivery]:
         return [self.send(subscription, payload) for subscription in self.store.push_subscriptions()]

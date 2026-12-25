@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .models import BarEvidence, IndicatorEvidence, NewsEvidence
-from .polymarket_source import UpstreamUnavailable
+from .polymarket_source import MarketTopic, UpstreamUnavailable
 from .research_analysis import key, probability_mark
 from .research_models import AgentToolDefinition, EvidenceItem, PolymarketEvidence
 from .research_risk import portfolio_review
@@ -57,7 +57,7 @@ class PortfolioArguments(ToolArguments):
 
 
 class PredictionListArguments(ToolArguments):
-    topic: Literal["finance", "economy", "crypto"] | None = None
+    topic: MarketTopic | None = None
     limit: int = Field(default=20, ge=1, le=50)
 
 

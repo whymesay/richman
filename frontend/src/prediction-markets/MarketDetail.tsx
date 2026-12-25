@@ -10,7 +10,7 @@ import type { LiveStatus } from '../shared/useLiveFeed';
 import { mergeDetail, mergeMarketFeed, olderOutcome } from './quoteState';
 import { readMarketDetail } from './api';
 import type { loadMarketDetail } from './api';
-import { canTrackMarket, marketLivePath } from './contract';
+import { activityPath, canTrackMarket, marketEventPath, marketLivePath } from './contract';
 import type { LiveOutcomeQuote, MarketDetail, MarketLiveMessage, OutcomeQuote } from './contract';
 import { pastScheduledEnd, useMarketDeadlines } from './useMarketDeadlines';
 import { MarketBackLink } from './navigation';
@@ -19,6 +19,9 @@ import {
   FixtureBadge, MarketTime, StatusBadge, formatPercent, formatPrice,
   quoteMethodLabels, quoteReasonLabels, safeSourceUrl,
 } from './display';
+import { FavoriteButton } from './favorites';
+import { RuleTranslation, useTitles } from './Translation';
+import { MarketMoveAlerts } from './MarketMoveAlerts';
 import './markets.css';
 
 const liveStatusNotices = {
@@ -82,16 +85,16 @@ function ProbabilityPanel({ outcomes, liveStatus }: { outcomes: (OutcomeQuote | 
         <div className="quote-detail-grid">
           {outcomes.map((outcome) => {
             const { label, method, price, spread, tradeAt } = outcome;
-            const live = 'bestBid' in outcome ? outcome : null;
+            const live = 'lastTradePrice' in outcome ? outcome : null;
             return (
               <div key={label} data-outcome={label}>
                 <h3>{label}</h3>
                 <dl className="quote-fields">
                   <div><dt>价格</dt><dd>{method && method !== 'unavailable' ? formatPrice(price) : '—'}</dd></div>
-                  {live && <>
-                    <div><dt>买一价</dt><dd>{formatPrice(live.bestBid)}</dd></div>
-                    <div><dt>卖一价</dt><dd>{formatPrice(live.bestAsk)}</dd></div>
-                  </>}
+                  <div><dt>买一价</dt><dd>{formatPrice(outcome.bestBid)}</dd></div>
+                  {outcome.bidSize != null && <div><dt>买一数量</dt><dd>{outcome.bidSize.toLocaleString('zh-CN')}</dd></div>}
+                  <div><dt>卖一价</dt><dd>{formatPrice(outcome.bestAsk)}</dd></div>
+                  {outcome.askSize != null && <div><dt>卖一数量</dt><dd>{outcome.askSize.toLocaleString('zh-CN')}</dd></div>}
                   <div><dt>盘口价差</dt><dd>{formatPrice(spread)}</dd></div>
                   {live?.lastTradePrice != null && <div><dt>最近成交价</dt><dd>{formatPrice(live.lastTradePrice)}</dd></div>}
                   {tradeAt && <div><dt>成交时间</dt><dd><MarketTime value={tradeAt} seconds /></dd></div>}
@@ -151,6 +154,8 @@ function RulesPanel({ market, headingRef }: { market: MarketDetail; headingRef: 
       <div className="research-panel-heading">
         <h2 id="rules-title" ref={headingRef} tabIndex={-1}><ScrollText size={18} aria-hidden="true" />结算规则</h2>
       </div>
+      {market.source === 'polymarket' && market.rulesText && /[a-z]/i.test(market.rulesText) &&
+        <RuleTranslation key={market.rulesText} id={market.conditionId} original={market.rulesText} />}
       {market.rulesText ? <p className="source-text">{market.rulesText}</p> : <Notice tone="warning">规则原文暂不可用。</Notice>}
       <div className="sources-section">
         <h3>判定来源</h3>
@@ -253,7 +258,11 @@ function MarketDetailView({ snapshot: initial }: { snapshot: MarketDetail }) {
   });
   const rulesHeading = useRef<HTMLHeadingElement>(null);
   const officialUrl = safeSourceUrl(market.marketUrl);
-  const eventTitle = market.eventTitle === market.question ? null : market.eventTitle;
+  const language = useTitles([market]);
+  const title = language.display(market);
+  const eventTitle = market.eventTitle === market.question ? null : title.eventTitle;
+  const [editing, setEditing] = useState(false);
+  const canAlert = market.source === 'polymarket' && resolved === null && canTrackMarket(market);
 
   function jumpToRules() {
     rulesHeading.current?.focus({ preventScroll: true });
@@ -265,13 +274,19 @@ function MarketDetailView({ snapshot: initial }: { snapshot: MarketDetail }) {
       <header className="market-detail-heading">
         <div className="market-detail-nav">
           <MarketBackLink />
+          <div className="market-tools">
+            {market.source === 'polymarket' && language.control}
+            <FavoriteButton market={market} />
+          </div>
           {officialUrl && <a className="back-link" href={officialUrl} target="_blank" rel="noreferrer">打开官方子市场 <ArrowUpRight size={15} aria-hidden="true" /></a>}
         </div>
         <div className="market-question">
-          <h1 id="market-question" tabIndex={-1}>{market.question}</h1>
+          <h1 id="market-question" tabIndex={-1} title={market.question}>{title.question}</h1>
           {(eventTitle || market.source === 'demo') && (
             <div className="market-detail-context">
               {eventTitle && <p>所属事件 <span>{eventTitle}</span></p>}
+              {officialUrl && market.eventSlug && <Link className="text-link"
+                to={marketEventPath(market.eventSlug, tradingStatus === 'closed')}>同事件合约</Link>}
               {market.source === 'demo' && <FixtureBadge />}
             </div>
           )}
@@ -283,6 +298,11 @@ function MarketDetailView({ snapshot: initial }: { snapshot: MarketDetail }) {
             <div><dt>市场结束时间</dt><dd><MarketTime value={market.marketEndUtc} /></dd></div>
           </dl>
           <div className="detail-actions">
+            <Link className="secondary-button" to={activityPath + '?' + new URLSearchParams({
+              conditionId: market.conditionId, minimum: '0', tab: 'flow',
+            })}>成交与资金流向</Link>
+            {canAlert && <button type="button" className="secondary-button" aria-expanded={editing}
+              onClick={() => setEditing(!editing)}>价格异动提醒</button>}
             {resolved === null && canTrackMarket(market) && <Link className="research-primary" to={marketMonitorDraftPath(market.conditionId)}
               state={{ marketMonitorReturn: market.conditionId }}><Bell size={15} aria-hidden="true" />跟踪这个问题</Link>}
             <button className="research-ghost-link" type="button" onClick={jumpToRules}>
@@ -292,6 +312,7 @@ function MarketDetailView({ snapshot: initial }: { snapshot: MarketDetail }) {
         </div>
       </header>
 
+      {canAlert && editing && <MarketMoveAlerts market={market} title={title.question} />}
       {pastEnd && resolutionStatus !== 'settled' && <Notice tone="warning" announce="polite">
         已到预定结束时间，暂不接受新增跟踪。交易状态和结算结果仍以市场更新为准。
       </Notice>}

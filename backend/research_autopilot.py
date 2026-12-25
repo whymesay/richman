@@ -76,6 +76,7 @@ class PushRegistration(BaseModel):
 
 
 class PushConfig(BaseModel):
+    keepSubscription: bool = False
     enabled: bool
     publicKey: str | None
     subscribed: bool
@@ -834,7 +835,9 @@ def save_push_subscription(subscription: PushSubscription, request: Request) -> 
 def remove_push_subscription(subscription: PushSubscription, request: Request) -> PushConfig:
     service = push_service_from(request)
     service.delete_subscription(str(subscription.endpoint))
-    return _push_config(service)
+    config = _push_config(service)
+    config.keepSubscription = service.market_registered(str(subscription.endpoint), subscription.keys.model_dump())[0]
+    return config
 
 
 @router.post("/push/test", response_model=PushSendResult)

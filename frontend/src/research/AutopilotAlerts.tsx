@@ -1,3 +1,4 @@
+import { decodeApplicationServerKey } from '../shared/webPush';
 import { useEffect, useRef, useState } from 'react';
 import { BellRing } from 'lucide-react';
 import {
@@ -12,12 +13,6 @@ type BackgroundRegistration = ServiceWorkerRegistration & {
     unregister: (tag: string) => Promise<void>;
   };
 };
-
-function decodeApplicationServerKey(value: string) {
-  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = base64 + '='.repeat((4 - base64.length % 4) % 4);
-  return Uint8Array.from(atob(padded), character => character.charCodeAt(0));
-}
 
 type Registration = 'none' | 'local' | 'active' | 'failed';
 
@@ -157,7 +152,7 @@ export function AutopilotAlerts({ data }: { data: AutopilotDashboard }) {
           signal.throwIfAborted();
           setConfig(removed);
           setState('local');
-          if (!await subscription.unsubscribe() && await worker.pushManager.getSubscription()) {
+          if (!removed.keepSubscription && !await subscription.unsubscribe() && await worker.pushManager.getSubscription()) {
             return setMessage('服务端已取消，请重试移除浏览器中的本机订阅。');
           }
         }

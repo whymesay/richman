@@ -268,3 +268,25 @@ test('另一页已读新提醒后，旧页恢复和滚动都不能把已读记�
   await expect(reader.locator('.alert-activity')).toHaveCount(0);
   await reader.close();
 });
+
+test('市场异动可单独核对，触发历史保留市场链接', async ({ page }) => {
+  const conditionId = '0x' + 'c'.repeat(64);
+  let checked = false;
+  const rule = { kind: 'probability_move', id: 'p1', name: '比特币 · No 价格异动', conditionId, outcome: 'No',
+    conditionLabel: '15 分钟内下跌 ≥ 5 个百分点', threshold: .05, windowMinutes: 15, enabled: true };
+  await page.route('**/api/v1/research/alerts', route => route.fulfill({ json: {
+    rules: [{ ...rule, lastStatus: checked ? 'matched' : 'waiting' }], automatic: false, macroSeries: {}, nextCursor: null,
+    history: checked ? [{ ...rule, id: 'trigger', triggeredAt: '2026-12-01T14:00:00Z', source: 'polymarket',
+      observation: '50.00% → 44.00%（-6.00 个百分点）' }] : [],
+  } }));
+  await page.route('**/api/v1/research/alerts/check-markets', route => {
+    checked = true;
+    return route.fulfill({ json: { checked: 1, triggered: 1, unchanged: 0, closed: 0, unavailable: 0 } });
+  });
+  await page.goto('/alerts');
+  await expect(page.getByRole('button', { name: '生成报告并检查' })).toHaveCount(0);
+  await page.getByRole('button', { name: '核对市场异动' }).click();
+  const history = page.getByRole('list', { name: '触发历史' });
+  await expect(history).toContainText('-6.00 个百分点');
+  await expect(history.getByRole('link', { name: '查看市场' })).toHaveAttribute('href', '/prediction-markets/' + conditionId);
+});

@@ -12,7 +12,8 @@ function validOutcome(quote: OutcomeQuote) {
   return !!quote && typeof quote.label === 'string' && quote.label.trim() !== '' &&
     (quote.assetId === null || typeof quote.assetId === 'string') &&
     (!quote.method || ['midpoint', 'last_trade', 'unavailable'].includes(quote.method)) &&
-    [quote.price, quote.impliedProbability, quote.spread].every(fraction) &&
+    [quote.price, quote.impliedProbability, quote.spread, quote.bestBid, quote.bestAsk].every(fraction) &&
+    [quote.bidSize, quote.askSize].every(size => size == null || Number.isFinite(size) && size >= 0) &&
     [quote.asOf, quote.bookAt, quote.tradeAt].every(validTime);
 }
 

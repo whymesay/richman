@@ -34,10 +34,17 @@ function HistoryCurve({ conditionId, selected, index, interval }: {
     <RefreshNotice subject="历史价格" refresh={refresh} />
     <p className="market-panel-note">这段时间内的价格记录不足，可切换时间范围。</p>
   </>;
+  const prices = bars.map(bar => bar.close);
+  const change = prices[prices.length - 1] - prices[0];
   const time = (value: string) => value.slice(5, 16).replace('T', ' ').replace('-', '/');
   return <>
     <RefreshNotice subject="历史价格" refresh={refresh} />
     <SeriesPlot bars={bars} metric={{ kind: 'probability', name: label }} />
+    <div className="market-history-stats">
+      <span>区间变化 <b>{change > 0 ? '+' : ''}{change.toFixed(2)} 个百分点</b></span>
+      <span>最低 <b>{Math.min(...prices).toFixed(2)}%</b></span>
+      <span>最高 <b>{Math.max(...prices).toFixed(2)}%</b></span>
+    </div>
     <p className="market-history-note">
       {time(bars[0].sessionDate)} – {time(bars[bars.length - 1].sessionDate)} UTC · 共 {bars.length} 条记录
     </p>

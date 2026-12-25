@@ -13,7 +13,8 @@ from pydantic import BaseModel, Field, FiniteFloat, StrictBool
 
 from .market import NEW_YORK
 from .models import Overview, SourceMeta, UtcDatetime
-from .polymarket import PredictionMarkets
+from .polymarket import PredictionDetail, PredictionMarkets
+from .polymarket_activity import MarketTrade, Wallet
 from .polymarket_source import UpstreamUnavailable
 from .research_analysis import MACRO_NAMES, QUOTE_MAX_AGE, probability_mark
 from .research_earnings_archive import EarningsCalendar
@@ -27,25 +28,42 @@ ALERT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS research_alert (
     id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, kind TEXT NOT NULL, matched INTEGER NOT NULL, data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS market_push_subscription (
+    id TEXT PRIMARY KEY, data TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS market_push_queue (
+    device TEXT NOT NULL REFERENCES market_push_subscription(id) ON DELETE CASCADE,
+    hit TEXT NOT NULL, payload TEXT NOT NULL, created REAL NOT NULL, due REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(device, hit)
+);
+CREATE TABLE IF NOT EXISTS market_alert_sample (
+    rule_id TEXT NOT NULL REFERENCES research_alert(id) ON DELETE CASCADE,
+    stamp REAL NOT NULL, value REAL NOT NULL, direction INTEGER NOT NULL,
+    PRIMARY KEY(rule_id, stamp)
+);
 CREATE TABLE IF NOT EXISTS research_alert_hit (
     sequence INTEGER PRIMARY KEY, rule_id TEXT NOT NULL, observation_id TEXT NOT NULL, data TEXT NOT NULL,
     UNIQUE(rule_id, observation_id)
 );
 """
 
-AlertKind = Literal["quote", "price", "volume", "earnings", "macro", "probability"]
+AlertKind = Literal["quote", "price", "volume", "earnings", "macro", "probability", "probability_move", "large_trade", "wallet_consensus"]
 AlertStatus = Literal["closed", "pending", "waiting", "matched", "unavailable", "stale"]
 
 
 class AlertDraft(Input):
     name: Text
     kind: AlertKind
+    wallet: Wallet | None = None
+    minWallets: int | None = Field(default=None, ge=2, le=100, strict=True)
+    side: Literal["BUY", "SELL"] | None = None
     instrumentId: InstrumentId | None = None
     seriesId: str | None = None
     conditionId: ConditionId | None = None
     outcome: Text | None = None
     comparison: Literal["gte", "lte"] | None = None
     threshold: FiniteFloat | None = Field(default=None, strict=True, description="Probability thresholds are fractions from 0 to 1.")
+    windowMinutes: Literal[5, 15, 60] | None = None
     daysBefore: int | None = Field(default=None, strict=True, ge=0, le=30)
 
 
@@ -58,6 +76,7 @@ class AlertRule(AlertDraft):
     enabled: bool = True
     conditionLabel: str
     createdAt: UtcDatetime
+    monitorSince: UtcDatetime | None = None
     lastCheckedAt: UtcDatetime | None = None
     lastTriggeredAt: UtcDatetime | None = None
     lastStatus: AlertStatus = "pending"
@@ -79,6 +98,7 @@ class AlertHit(BaseModel):
     evidenceId: str | None
     instrumentId: str | None
     earningsDate: date | None
+    conditionId: ConditionId | None = None
 
 
 class AlertCenter(BaseModel):
@@ -107,10 +127,16 @@ def active_alerts(store: "ResearchStore") -> list[AlertRule]:
         return [AlertRule.model_validate_json(data) for data, in db.execute("SELECT data FROM research_alert WHERE enabled = 1")]
 
 
-def save_alert(store: "ResearchStore", draft: AlertDraft, label: str, now: datetime) -> AlertRule:
+def save_alert(store: "ResearchStore", draft: AlertDraft, label: str, now: datetime,
+               initial: PredictionDetail | None = None) -> AlertRule:
     rule = AlertRule(**draft.model_dump(), id=uuid4().hex, conditionLabel=label, createdAt=now)
     with store.connect() as db:
         db.execute("INSERT INTO research_alert VALUES (?, 1, ?, 0, ?)", (rule.id, rule.kind, rule.model_dump_json()))
+        if initial is not None and rule.kind == "probability_move":
+            from .research_market_alerts import observe_move
+            from .research_quote_alerts import QuoteCheck
+
+            observe_move(db, rule, initial, now, QuoteCheck())
     return rule
 
 
@@ -118,7 +144,7 @@ class QuoteAlertsDisabled(Exception):
     pass
 
 
-def switch_alert(store: "ResearchStore", rule_id: str, enabled: bool, *, allow_quotes: bool) -> AlertRule | None:
+def switch_alert(store: "ResearchStore", rule_id: str, enabled: bool, *, allow_quotes: bool, now: datetime | None = None) -> AlertRule | None:
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT data FROM research_alert WHERE id = ?", (rule_id,)).fetchone()
@@ -127,6 +153,16 @@ def switch_alert(store: "ResearchStore", rule_id: str, enabled: bool, *, allow_q
         rule = AlertRule.model_validate_json(row[0])
         if enabled and rule.kind == "quote" and not allow_quotes:
             raise QuoteAlertsDisabled
+        if rule.kind in ("large_trade", "wallet_consensus") and enabled != rule.enabled:
+            db.execute("DELETE FROM consensus_active WHERE rule_id=?", (rule.id,))
+            rule.monitorSince = now
+            rule.lastStatus = "pending"
+            rule.lastObservation = rule.lastQuoteAt = rule.lastCheckedAt = None
+        if rule.kind == "probability_move" and enabled != rule.enabled:
+            db.execute("DELETE FROM market_alert_sample WHERE rule_id = ?", (rule_id,))
+            db.execute("UPDATE research_alert SET matched = 0 WHERE id = ?", (rule_id,))
+            rule.lastStatus = "pending"
+            rule.lastObservation = rule.lastQuoteAt = rule.lastCheckedAt = None
         rule.enabled = enabled
         db.execute("UPDATE research_alert SET enabled = ?, data = ? WHERE id = ?", (enabled, rule.model_dump_json(), rule_id))
         return rule
@@ -140,7 +176,8 @@ def remove_alert(store: "ResearchStore", rule_id: str) -> bool:
 def record_alert(
     db: Connection, rule: AlertRule, now: datetime, status: AlertStatus, *, source: str | None = None,
     observation: str | None = None, mark: MarketMark | None = None, report_id: str | None = None,
-    earnings_date: date | None = None, quote_at: datetime | None = None,
+    earnings_date: date | None = None, quote_at: datetime | None = None, trade: MarketTrade | None = None,
+    signal_market: str | None = None, signal_id: str | None = None,
 ) -> bool:
     # Missing or stale data cannot re-arm a threshold that has already fired.
     if rule.createdAt > now or (rule.lastCheckedAt is not None and rule.lastCheckedAt > now):
@@ -155,16 +192,24 @@ def record_alert(
     if status == "matched" and source and observation:
         hit = AlertHit(id=uuid4().hex, ruleId=rule.id, name=rule.name, kind=rule.kind, conditionLabel=rule.conditionLabel,
                        triggeredAt=now, source=source, observation=observation, reportId=report_id,
-                       evidenceId=mark.evidenceId if mark else None, instrumentId=rule.instrumentId, earningsDate=earnings_date)
+                       evidenceId=mark.evidenceId if mark else None, instrumentId=rule.instrumentId, earningsDate=earnings_date,
+                       conditionId=trade.conditionId if trade else signal_market or rule.conditionId)
         # Thresholds fire on entry. An upcoming release fires once per confirmed local date across providers.
         observed = quote_at or earnings_date
+        observation_id = signal_id or (trade.id if trade else observed.isoformat() if observed else report_id)
         inserted = db.execute("""
             INSERT OR IGNORE INTO research_alert_hit(rule_id, observation_id, data)
-            SELECT id, ?, ? FROM research_alert WHERE id = ? AND (matched = 0 OR kind = 'earnings')
-        """, (observed.isoformat() if observed else report_id, hit.model_dump_json(), rule.id))
+            SELECT id, ?, ? FROM research_alert WHERE id = ? AND (matched = 0 OR kind IN ('earnings','large_trade','wallet_consensus'))
+        """, (observation_id, hit.model_dump_json(), rule.id))
         if inserted.rowcount:
             triggered = True
             rule.lastTriggeredAt = now
+            if rule.kind in ("probability_move", "large_trade", "wallet_consensus"):
+                # Snapshot recipients with the hit. Later subscribers never receive past alerts.
+                db.execute("""
+                    INSERT INTO market_push_queue(device, hit, payload, created, due)
+                    SELECT id, ?, ?, ?, ? FROM market_push_subscription
+                """, (hit.id, hit.model_dump_json(), now.timestamp(), now.timestamp()))
     matched = status == "matched" if status in ("waiting", "matched") else None
     db.execute("UPDATE research_alert SET data = ?, matched = coalesce(?, matched) WHERE id = ?",
                (rule.model_dump_json(), matched, rule.id))
@@ -174,7 +219,7 @@ def record_alert(
 def evaluate_alerts(
     db: Connection, report: ResearchReport, snapshots: dict[str, Overview], *, checked_at: datetime | None = None,
 ) -> None:
-    rows = db.execute("SELECT data FROM research_alert WHERE enabled = 1 AND kind NOT IN ('earnings', 'quote')").fetchall()
+    rows = db.execute("SELECT data FROM research_alert WHERE enabled = 1 AND kind NOT IN ('earnings', 'quote', 'probability_move', 'large_trade', 'wallet_consensus')").fetchall()
     if not rows:
         return
     marks = {item.id: item for item in report.marks}

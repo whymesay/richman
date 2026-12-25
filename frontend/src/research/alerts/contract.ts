@@ -1,4 +1,4 @@
-export type AlertKind = 'quote' | 'price' | 'volume' | 'earnings' | 'macro' | 'probability';
+export type AlertKind = 'quote' | 'price' | 'volume' | 'earnings' | 'macro' | 'probability' | 'probability_move' | 'large_trade' | 'wallet_consensus';
 export type AlertStatus = 'closed' | 'pending' | 'waiting' | 'matched' | 'unavailable' | 'stale';
 export interface AlertDraft {
   name: string;
@@ -9,6 +9,10 @@ export interface AlertDraft {
   outcome: string | null;
   comparison: 'gte' | 'lte' | null;
   threshold: number | null;
+  minWallets?: number | null;
+  wallet?: string | null;
+  side?: 'BUY' | 'SELL' | null;
+  windowMinutes?: 5 | 15 | 60 | null;
   daysBefore: number | null;
 }
 export interface AlertRule extends AlertDraft {
@@ -16,6 +20,7 @@ export interface AlertRule extends AlertDraft {
   enabled: boolean;
   conditionLabel: string;
   createdAt: string;
+  monitorSince: string | null;
   lastCheckedAt: string | null;
   lastTriggeredAt: string | null;
   lastStatus: AlertStatus;
@@ -36,6 +41,7 @@ export interface AlertHit {
   evidenceId: string | null;
   instrumentId: string | null;
   earningsDate: string | null;
+  conditionId: string | null;
 }
 export interface AlertCenter {
   rules: AlertRule[];
@@ -52,4 +58,14 @@ export interface QuoteCheck {
   unchanged: number;
   closed: number;
   unavailable: number;
+}
+
+export interface MarketPushConfig {
+  enabled: boolean;
+  publicKey: string | null;
+}
+export interface DeviceRegistration {
+  registered: boolean;
+  failed: boolean;
+  keepSubscription: boolean;
 }

@@ -45,3 +45,7 @@
   background: var(--surface-soft);
 }
 .alert-reference button { min-height: 26px; }
+
+.market-push > .text-link { display: inline-flex; align-items: center; gap: 6px; font-size: .875rem; }
+.market-push > .research-stack { margin-top: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); }
+.market-push .research-stack p { font-size: .8125rem; margin: 0; }

@@ -1,0 +1,116 @@
+.market-activity { font-variant-numeric: tabular-nums; }
+.activity-toolbar, .activity-caption, .activity-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.activity-toolbar .field-control { width: auto; max-width: 100%; font-size: .85rem; }
+.activity-toolbar [aria-pressed="true"] { color: var(--accent-ink); border-color: var(--accent); }
+.activity-toolbar > span, .activity-caption span, .activity-caption small {
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 400;
+}
+.activity-toolbar > span { margin-inline-start: auto; }
+.activity-condition { overflow-wrap: anywhere; margin: 12px 0; font-size: .85rem; }
+.activity-summary { display: grid; grid-template-columns: repeat(4, 1fr); margin: 20px 0 24px; border-block: 1px solid var(--border); }
+.activity-summary > div { padding-block: 16px; }
+.activity-summary dt { color: var(--muted); font-size: .8125rem; }
+.activity-summary dd { margin: 6px 0 0; font: 600 clamp(1.1rem, 2vw, 1.6rem)/1.25 var(--heading-font); overflow-wrap: anywhere; }
+.market-activity [data-direction="up"] { color: var(--up); }
+.market-activity [data-direction="down"] { color: var(--down); }
+.activity-caption { justify-content: space-between; margin-bottom: 10px; }
+.activity-caption h2 { font-size: 1.1rem; }
+.activity-caption small { margin-left: 6px; }
+.activity-limit { color: var(--warn); font-size: .8125rem; margin-bottom: 10px; }
+.activity-frame { overflow: auto; margin-top: 10px; }
+.activity-table :is(th, td):nth-child(n+3) { text-align: right; white-space: nowrap; }
+.activity-table td:first-child { color: var(--muted); width: 40px; }
+.activity-table td:nth-child(2) { width: 38%; min-width: 200px; white-space: normal; overflow-wrap: anywhere; }
+.activity-title { font-size: .9rem; font-weight: 550; text-decoration: none; line-height: 1.45; color: var(--ink); }
+.activity-title:hover { color: var(--accent-ink); }
+.activity-meta { font-size: .78rem; color: var(--secondary); margin-top: 6px; }
+.activity-table .market-star { color: var(--muted); background: none; border: none; cursor: pointer; padding: 7px; }
+.activity-table .market-star[aria-pressed="true"] { color: var(--warn); }
+.activity-bar { margin-top: 5px; min-width: 78px; height: 4px; background: var(--down); border-radius: 4px; overflow: hidden; }
+.activity-bar i { display: block; height: 100%; background: var(--up); }
+.activity-caption { scroll-margin-top: 90px; }
+.activity-pager { display: flex; justify-content: center; align-items: center; gap: 14px; margin: 10px 0; color: var(--muted); font-size: .8rem; }
+.activity-pager button { padding: 6px 0; }
+.activity-pager button:disabled { color: var(--muted); opacity: .55; cursor: default; }
+@media (max-width: 960px) {
+  .activity-toolbar > span { margin-inline-start: 0; }
+  .activity-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+  .activity-table, .activity-table tbody { display: block; }
+  .activity-table thead { display: none; }
+  .activity-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 14px; gap: 12px; border-bottom: 1px solid var(--border); }
+  .activity-table tr td { border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+  .activity-table tr td:first-child { display: none; }
+  .activity-table tr td:nth-child(2) { grid-column: span 3; min-width: 0; width: auto; }
+  .activity-table tr td:nth-child(n+3) { text-align: left; white-space: normal; font-size: .8125rem; }
+  .activity-table td:last-child { grid-column: span 2; }
+  .activity-table td[data-label]::before { display: block; content: attr(data-label); color: var(--muted); font-size: .75rem; }
+}
+
+.activity-coverage { display: flex; gap: 4px 18px; flex-wrap: wrap; margin: -10px 0 16px; color: var(--muted); font-size: .78rem; }
+.activity-coverage strong, .activity-new { color: var(--accent-ink); }
+.activity-table tr[data-new] td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.activity-hash { margin-top: 5px; color: var(--muted); font-size: .75rem; }
+.activity-hash summary { cursor: pointer; width: fit-content; }
+.activity-hash code { display: block; white-space: normal; overflow-wrap: anywhere; max-width: 32ch; user-select: all; }
+.activity-rank { display: none; }
+@media (max-width: 960px) {
+  .activity-rank { display: inline; color: var(--muted); }
+}
+
+.activity-wallet { font-size: .8rem; margin-top: 12px; }
+.activity-wallet code { overflow-wrap: anywhere; }
+.wallet-form { margin-block: 14px; }
+.wallet-form input:first-child { flex: 1; min-width: min(100%, 24rem); }
+.wallet-heading { margin-top: 32px; }
+.wallet-heading select { width: auto; }
+.trade-alerts { font-size: .82rem; color: var(--secondary); margin: 14px 0; }
+.trade-alerts summary { display: flex; align-items: center; gap: 6px; color: var(--accent-ink); cursor: pointer; width: fit-content; }
+.trade-alerts summary::after { content: '＋'; }
+.trade-alerts[open] summary::after { content: '−'; }
+.trade-alerts[open] { background: var(--surface-soft); border-radius: var(--radius); padding: 14px; }
+.trade-alerts p, .trade-alerts form { margin-block: 10px; }
+.trade-alerts label input { max-width: 9rem !important; }
+.flow-chart { padding: 18px; border: 1px solid var(--border); border-radius: var(--radius); }
+.flow-readout, .flow-axis { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--secondary); font-size: .8rem; }
+.flow-axis { justify-content: space-between; color: var(--muted); font-size: .75rem; }
+.flow-bars { display: flex; gap: 2px; height: 216px; margin: 14px 0 8px; border-block: 1px solid var(--border);
+  background: linear-gradient(transparent calc(50% - .5px), var(--border) 50%, transparent calc(50% + .5px)); }
+.flow-bars > * { flex: 1; min-width: 0; }
+.flow-bars button { position: relative; border: 0; background: transparent; cursor: pointer; padding: 0; }
+.flow-bars button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.flow-bars :is(i, em) { position: absolute; width: min(80%, 44px); left: 50%; transform: translateX(-50%); min-height: 2px; }
+.flow-bars i { background: var(--up); bottom: 50%; border-radius: 3px 3px 0 0; }
+.flow-bars em { background: var(--down); top: 50%; border-radius: 0 0 3px 3px; }
+.history-collect { margin: 16px 0; }
+@media (max-width: 520px) {
+  .wallet-form input, .wallet-form button { flex: 1 1 100%; min-width: 0; }
+  .flow-chart { padding: 12px; }
+  .flow-bars { height: 160px; gap: 1px; }
+  .flow-axis { gap: 4px; font-size: .7rem; }
+  .activity-table tr td:nth-child(5):last-child { grid-column: auto; }
+  .activity-table tr td:nth-child(5):last-child button { padding-inline: 6px; }
+}
+
+.wallet-chart { margin-block: 18px; }
+.wallet-plot { height: 170px; position: relative; margin: 18px 4px 10px; }
+.wallet-plot :is(svg, input) { width: 100%; height: 100%; position: absolute; inset: 0; margin: 0; }
+.wallet-plot input { opacity: 0; cursor: crosshair; }
+.wallet-plot:focus-within { outline: 1px solid var(--accent); }
+.wallet-plot i { position: absolute; transform: translate(-50%, -50%); width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.wallet-stats { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: .88rem; margin-block: 12px; }
+.consensus-alert, .consensus-row { padding: 16px; border-radius: var(--radius); border: 1px solid var(--border); margin-top: 16px; font-size: .85rem; }
+.consensus-alert .market-push { margin-top: 12px; }
+.consensus-alert .market-panel-note { margin: 8px 0 0; }
+.consensus-row { overflow-wrap: anywhere; }
+.consensus-buyer { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px 22px; padding-block: 10px; border-top: 1px solid var(--border); }
+.consensus-buyer time { color: var(--muted); }
+.consensus-buyer .text-link { white-space: normal; justify-self: start; }
+@media (max-width: 600px) {
+  .consensus-buyer { grid-template-columns: minmax(0, 1fr) auto; }
+  .consensus-buyer time { grid-column: span 2; }
+  .wallet-chart .flow-axis span:nth-child(2) { order: 1; flex-basis: 100%; }
+  .wallet-stats { gap: 6px 10px; font-size: .8rem; }
+  .activity-table tr td:nth-child(7):last-child { grid-column: auto; }
+}

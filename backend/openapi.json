@@ -591,6 +591,600 @@
         }
       }
     },
+    "/api/v1/prediction-markets/trades": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Market Trades",
+        "operationId": "market_trades_api_v1_prediction_markets_trades_get",
+        "parameters": [
+          {
+            "name": "conditionId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^0x[0-9a-fA-F]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Conditionid"
+            }
+          },
+          {
+            "name": "wallet",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^0x[0-9a-fA-F]{40}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Wallet"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "minimum",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000000,
+              "minimum": 0,
+              "default": 1000,
+              "title": "Minimum"
+            }
+          },
+          {
+            "name": "minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 43200,
+              "minimum": 1,
+              "default": 60,
+              "title": "Minutes"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TradeActivity"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown trade cursor or incompatible filters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Trade data unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/wallets/{wallet}/performance": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Wallet Performance",
+        "operationId": "wallet_performance_api_v1_prediction_markets_wallets__wallet__performance_get",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{40}$",
+              "title": "Wallet"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1w",
+                "1m",
+                "all"
+              ],
+              "type": "string",
+              "default": "1m",
+              "title": "Period"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/backend__polymarket_portfolio__Performance"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/wallets/{wallet}/positions": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Wallet Positions",
+        "operationId": "wallet_positions_api_v1_prediction_markets_wallets__wallet__positions_get",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{40}$",
+              "title": "Wallet"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "OPEN",
+                "REDEEMABLE",
+                "CLOSED"
+              ],
+              "type": "string",
+              "title": "Status"
+            }
+          },
+          {
+            "name": "asOf",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "title": "Asof"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1w",
+                "1m",
+                "all"
+              ],
+              "type": "string",
+              "default": "1m",
+              "title": "Period"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/consensus": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Wallet Consensus",
+        "operationId": "wallet_consensus_api_v1_prediction_markets_consensus_get",
+        "parameters": [
+          {
+            "name": "windowMinutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 60,
+              "minimum": 1,
+              "default": 15,
+              "title": "Windowminutes"
+            }
+          },
+          {
+            "name": "minWallets",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 2,
+              "default": 2,
+              "title": "Minwallets"
+            }
+          },
+          {
+            "name": "minimum",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000000,
+              "minimum": 0,
+              "default": 100,
+              "title": "Minimum"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsensusBoard"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/wallets": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Wallet Board",
+        "operationId": "wallet_board_api_v1_prediction_markets_wallets_get",
+        "parameters": [
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "day",
+                "week",
+                "month",
+                "all"
+              ],
+              "type": "string",
+              "default": "month",
+              "title": "Window"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WalletBoard"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/wallets/{wallet}": {
+      "put": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Watch Wallet",
+        "operationId": "watch_wallet_api_v1_prediction_markets_wallets__wallet__put",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{40}$",
+              "title": "Wallet"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WalletName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Unwatch Wallet",
+        "operationId": "unwatch_wallet_api_v1_prediction_markets_wallets__wallet__delete",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{40}$",
+              "title": "Wallet"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/flow-history": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Flow History",
+        "operationId": "flow_history_api_v1_prediction_markets_flow_history_get",
+        "parameters": [
+          {
+            "name": "conditionId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^0x[0-9a-fA-F]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Conditionid"
+            }
+          },
+          {
+            "name": "wallet",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^0x[0-9a-fA-F]{40}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Wallet"
+            }
+          },
+          {
+            "name": "minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 43200,
+              "minimum": 1,
+              "default": 1440,
+              "title": "Minutes"
+            }
+          },
+          {
+            "name": "minimum",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000000,
+              "minimum": 0,
+              "default": 1000,
+              "title": "Minimum"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 1,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Outcome"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/prediction-markets": {
       "get": {
         "tags": [
@@ -609,7 +1203,195 @@
                   "enum": [
                     "finance",
                     "economy",
-                    "crypto"
+                    "crypto",
+                    "politics",
+                    "geopolitics",
+                    "tech",
+                    "sports",
+                    "weather",
+                    "science"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Topic"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "default",
+                "liquidity",
+                "volume",
+                "total",
+                "newest",
+                "soon",
+                "rising",
+                "falling"
+              ],
+              "type": "string",
+              "default": "default",
+              "title": "Order"
+            }
+          },
+          {
+            "name": "closed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Closed"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "description": "Search official events in relevance order.",
+              "default": "",
+              "title": "Search"
+            },
+            "description": "Search official events in relevance order."
+          },
+          {
+            "name": "event",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,255}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact official event slug.",
+              "title": "Event"
+            },
+            "description": "Exact official event slug."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ListedMarket"
+                  },
+                  "title": "Response List Prediction Markets Api V1 Prediction Markets Get"
+                }
+              }
+            },
+            "headers": {
+              "X-Next-Cursor": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Pass unchanged as the cursor parameter. Absent on last page."
+              },
+              "X-Market-Provider": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "polymarket",
+                    "skewtape",
+                    "demo"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor or incompatible filters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Official market metadata unavailable (prediction_markets_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/movers": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Market Movers",
+        "operationId": "market_movers_api_v1_prediction_markets_movers_get",
+        "parameters": [
+          {
+            "name": "topic",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "finance",
+                    "economy",
+                    "crypto",
+                    "politics",
+                    "geopolitics",
+                    "tech",
+                    "sports",
+                    "weather",
+                    "science"
                   ],
                   "type": "string"
                 },
@@ -627,17 +1409,186 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ListedMarket"
-                  },
-                  "title": "Response List Prediction Markets Api V1 Prediction Markets Get"
+                  "$ref": "#/components/schemas/MarketMovers"
                 }
               }
             }
           },
           "503": {
             "description": "Official market metadata unavailable (prediction_markets_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/selection": {
+      "post": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Selected Markets",
+        "operationId": "selected_markets_api_v1_prediction_markets_selection_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ListedMarket"
+                  },
+                  "type": "array",
+                  "title": "Response Selected Markets Api V1 Prediction Markets Selection Post"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Official market metadata unavailable (prediction_markets_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/titles-zh": {
+      "post": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Chinese Titles",
+        "operationId": "chinese_titles_api_v1_prediction_markets_titles_zh_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChineseTitle"
+                  },
+                  "type": "array",
+                  "title": "Response Chinese Titles Api V1 Prediction Markets Titles Zh Post"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Official market metadata unavailable (prediction_markets_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/prediction-markets/{conditionId}/rules-zh": {
+      "get": {
+        "tags": [
+          "Prediction markets"
+        ],
+        "summary": "Translate Rules",
+        "operationId": "translate_rules_api_v1_prediction_markets__conditionId__rules_zh_get",
+        "parameters": [
+          {
+            "name": "conditionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{64}$",
+              "title": "Conditionid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChineseRules"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Original rules unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Market or local translation unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5341,6 +6292,187 @@
         }
       }
     },
+    "/api/v1/research/alerts/market-push": {
+      "get": {
+        "tags": [
+          "Research alerts"
+        ],
+        "summary": "Push Config",
+        "operationId": "push_config_api_v1_research_alerts_market_push_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketPushConfig"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Research alerts"
+        ],
+        "summary": "Subscribe",
+        "operationId": "subscribe_api_v1_research_alerts_market_push_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceRegistration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Research alerts"
+        ],
+        "summary": "Unsubscribe",
+        "operationId": "unsubscribe_api_v1_research_alerts_market_push_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceRegistration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/alerts/market-push/status": {
+      "post": {
+        "tags": [
+          "Research alerts"
+        ],
+        "summary": "Push Status",
+        "operationId": "push_status_api_v1_research_alerts_market_push_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceRegistration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/alerts/market-push/test": {
+      "post": {
+        "tags": [
+          "Research alerts"
+        ],
+        "summary": "Test Device",
+        "operationId": "test_device_api_v1_research_alerts_market_push_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSendResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/alerts": {
       "get": {
         "tags": [
@@ -5467,6 +6599,27 @@
         ],
         "summary": "Check Quotes",
         "operationId": "check_quotes_api_v1_research_alerts_check_quotes_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuoteCheck"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/alerts/check-markets": {
+      "post": {
+        "tags": [
+          "Research alerts"
+        ],
+        "summary": "Check Markets",
+        "operationId": "check_markets_api_v1_research_alerts_check_markets_post",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -11546,9 +12699,52 @@
               "volume",
               "earnings",
               "macro",
-              "probability"
+              "probability",
+              "probability_move",
+              "large_trade",
+              "wallet_consensus"
             ],
             "title": "Kind"
+          },
+          "wallet": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^0x[0-9a-fA-F]{40}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wallet"
+          },
+          "minWallets": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minwallets"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "BUY",
+                  "SELL"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Side"
           },
           "instrumentId": {
             "anyOf": [
@@ -11626,6 +12822,22 @@
             "title": "Threshold",
             "description": "Probability thresholds are fractions from 0 to 1."
           },
+          "windowMinutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  5,
+                  15,
+                  60
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Windowminutes"
+          },
           "daysBefore": {
             "anyOf": [
               {
@@ -11670,7 +12882,10 @@
               "volume",
               "earnings",
               "macro",
-              "probability"
+              "probability",
+              "probability_move",
+              "large_trade",
+              "wallet_consensus"
             ],
             "title": "Kind"
           },
@@ -11735,6 +12950,18 @@
               }
             ],
             "title": "Earningsdate"
+          },
+          "conditionId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^0x[0-9a-fA-F]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conditionid"
           }
         },
         "type": "object",
@@ -11770,9 +12997,52 @@
               "volume",
               "earnings",
               "macro",
-              "probability"
+              "probability",
+              "probability_move",
+              "large_trade",
+              "wallet_consensus"
             ],
             "title": "Kind"
+          },
+          "wallet": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^0x[0-9a-fA-F]{40}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wallet"
+          },
+          "minWallets": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minwallets"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "BUY",
+                  "SELL"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Side"
           },
           "instrumentId": {
             "anyOf": [
@@ -11850,6 +13120,22 @@
             "title": "Threshold",
             "description": "Probability thresholds are fractions from 0 to 1."
           },
+          "windowMinutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  5,
+                  15,
+                  60
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Windowminutes"
+          },
           "daysBefore": {
             "anyOf": [
               {
@@ -11880,6 +13166,18 @@
             "type": "string",
             "format": "date-time",
             "title": "Createdat"
+          },
+          "monitorSince": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monitorsince"
           },
           "lastCheckedAt": {
             "anyOf": [
@@ -14694,6 +15992,36 @@
         ],
         "title": "BudgetEdit"
       },
+      "Buyer": {
+        "properties": {
+          "wallet": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "title": "Wallet"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount"
+          },
+          "lastBuy": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Lastbuy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "wallet",
+          "name",
+          "amount",
+          "lastBuy"
+        ],
+        "title": "Buyer"
+      },
       "CalculationSample": {
         "properties": {
           "sessionDate": {
@@ -15834,6 +17162,78 @@
           "matched"
         ],
         "title": "Checkpoint"
+      },
+      "ChineseRules": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "title": "Conditionid"
+          },
+          "original": {
+            "type": "string",
+            "title": "Original"
+          },
+          "translation": {
+            "type": "string",
+            "title": "Translation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "original",
+          "translation"
+        ],
+        "title": "ChineseRules"
+      },
+      "ChineseTitle": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "title": "Conditionid"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "eventSlug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eventslug"
+          },
+          "eventTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eventtitle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "question",
+          "eventSlug",
+          "eventTitle"
+        ],
+        "title": "ChineseTitle"
       },
       "Citation": {
         "properties": {
@@ -17070,6 +18470,89 @@
           "signal"
         ],
         "title": "ConnectionNote"
+      },
+      "ConsensusBoard": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "polymarket"
+            ],
+            "title": "Source"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "watchCount": {
+            "type": "integer",
+            "title": "Watchcount"
+          },
+          "signals": {
+            "items": {
+              "$ref": "#/components/schemas/ConsensusSignal"
+            },
+            "type": "array",
+            "title": "Signals"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "asOf",
+          "watchCount",
+          "signals"
+        ],
+        "title": "ConsensusBoard"
+      },
+      "ConsensusSignal": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "title": "Conditionid"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "outcomeIndex": {
+            "type": "integer",
+            "title": "Outcomeindex"
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount"
+          },
+          "lastBuy": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Lastbuy"
+          },
+          "buyers": {
+            "items": {
+              "$ref": "#/components/schemas/Buyer"
+            },
+            "type": "array",
+            "title": "Buyers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "question",
+          "outcome",
+          "outcomeIndex",
+          "amount",
+          "lastBuy",
+          "buyers"
+        ],
+        "title": "ConsensusSignal"
       },
       "Consumption": {
         "properties": {
@@ -19829,6 +21312,29 @@
           "state"
         ],
         "title": "DesktopStatus"
+      },
+      "DeviceRegistration": {
+        "properties": {
+          "registered": {
+            "type": "boolean",
+            "title": "Registered"
+          },
+          "failed": {
+            "type": "boolean",
+            "title": "Failed"
+          },
+          "keepSubscription": {
+            "type": "boolean",
+            "title": "Keepsubscription"
+          }
+        },
+        "type": "object",
+        "required": [
+          "registered",
+          "failed",
+          "keepSubscription"
+        ],
+        "title": "DeviceRegistration"
       },
       "DirectoryResults": {
         "properties": {
@@ -22949,6 +24455,112 @@
         ],
         "title": "FirstUpdate"
       },
+      "FlowBucket": {
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "buyAmount": {
+            "type": "number",
+            "title": "Buyamount"
+          },
+          "sellAmount": {
+            "type": "number",
+            "title": "Sellamount"
+          },
+          "netBuy": {
+            "type": "number",
+            "title": "Netbuy"
+          },
+          "cumulative": {
+            "type": "number",
+            "title": "Cumulative"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "count",
+          "buyAmount",
+          "sellAmount",
+          "netBuy",
+          "cumulative"
+        ],
+        "title": "FlowBucket"
+      },
+      "FlowHistory": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "polymarket"
+            ],
+            "title": "Source"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "intervalMinutes": {
+            "type": "integer",
+            "title": "Intervalminutes"
+          },
+          "windowMinutes": {
+            "type": "integer",
+            "title": "Windowminutes"
+          },
+          "firstTrade": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firsttrade"
+          },
+          "lastTrade": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasttrade"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/FlowBucket"
+            },
+            "type": "array",
+            "title": "Buckets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "asOf",
+          "intervalMinutes",
+          "windowMinutes",
+          "firstTrade",
+          "lastTrade",
+          "buckets"
+        ],
+        "title": "FlowHistory"
+      },
       "FlowSplit": {
         "properties": {
           "retrievedAt": {
@@ -24969,6 +26581,18 @@
                 "type": "null"
               }
             ]
+          },
+          "totalVolume": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totalvolume"
           }
         },
         "type": "object",
@@ -24983,7 +26607,8 @@
           "marketEndUtc",
           "tradingStatus",
           "outcomeLabels",
-          "preview"
+          "preview",
+          "totalVolume"
         ],
         "title": "ListedMarket"
       },
@@ -25402,6 +27027,58 @@
         ],
         "title": "MarketBoard"
       },
+      "MarketFlow": {
+        "properties": {
+          "conditionId": {
+            "type": "string",
+            "title": "Conditionid"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "outcomeIndex": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "title": "Outcomeindex"
+          },
+          "buyAmount": {
+            "type": "number",
+            "title": "Buyamount"
+          },
+          "sellAmount": {
+            "type": "number",
+            "title": "Sellamount"
+          },
+          "netBuy": {
+            "type": "number",
+            "title": "Netbuy"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionId",
+          "question",
+          "outcome",
+          "outcomeIndex",
+          "buyAmount",
+          "sellAmount",
+          "netBuy",
+          "count"
+        ],
+        "title": "MarketFlow"
+      },
       "MarketHistory": {
         "properties": {
           "conditionId": {
@@ -25590,6 +27267,37 @@
         ],
         "title": "MarketMark"
       },
+      "MarketMovers": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "polymarket"
+            ],
+            "title": "Source"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "markets": {
+            "items": {
+              "$ref": "#/components/schemas/ListedMarket"
+            },
+            "type": "array",
+            "title": "Markets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "asOf",
+          "markets"
+        ],
+        "title": "MarketMovers"
+      },
       "MarketPreview": {
         "properties": {
           "updatedAt": {
@@ -25633,16 +27341,69 @@
               }
             ],
             "title": "Volume24H"
+          },
+          "liquidity": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Liquidity"
+          },
+          "priceChange24h": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": -1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricechange24H",
+            "description": "First outcome price change as a fraction. Multiply by 100 for percentage points."
           }
         },
         "type": "object",
         "required": [
           "updatedAt",
           "outcomePrices",
-          "volume24h"
+          "volume24h",
+          "liquidity",
+          "priceChange24h"
         ],
         "title": "MarketPreview",
         "description": "Directory data only. Never used for settlement, depth, research signals, or alerts."
+      },
+      "MarketPushConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "publicKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publickey"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "publicKey"
+        ],
+        "title": "MarketPushConfig"
       },
       "MarketReview": {
         "properties": {
@@ -25676,7 +27437,7 @@
           "before": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Performance"
+                "$ref": "#/components/schemas/backend__research_chip_market__Performance"
               },
               {
                 "type": "null"
@@ -25686,7 +27447,7 @@
           "first": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Performance"
+                "$ref": "#/components/schemas/backend__research_chip_market__Performance"
               },
               {
                 "type": "null"
@@ -25696,7 +27457,7 @@
           "fifth": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Performance"
+                "$ref": "#/components/schemas/backend__research_chip_market__Performance"
               },
               {
                 "type": "null"
@@ -25734,6 +27495,25 @@
           "capturedAt"
         ],
         "title": "MarketReview"
+      },
+      "MarketSelection": {
+        "properties": {
+          "conditionIds": {
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{64}$"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Conditionids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conditionIds"
+        ],
+        "title": "MarketSelection"
       },
       "MarketSession": {
         "properties": {
@@ -25824,6 +27604,95 @@
           "previousSessionClose"
         ],
         "title": "MarketSession"
+      },
+      "MarketTrade": {
+        "properties": {
+          "wallet": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "title": "Wallet"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "conditionId": {
+            "type": "string",
+            "title": "Conditionid"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "outcomeIndex": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "title": "Outcomeindex"
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "BUY",
+              "SELL"
+            ],
+            "title": "Side"
+          },
+          "price": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Price"
+          },
+          "shares": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Shares"
+          },
+          "amount": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Amount"
+          },
+          "tradedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Tradedat"
+          },
+          "transactionHash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transactionhash"
+          }
+        },
+        "type": "object",
+        "required": [
+          "wallet",
+          "id",
+          "conditionId",
+          "question",
+          "outcome",
+          "outcomeIndex",
+          "side",
+          "price",
+          "shares",
+          "amount",
+          "tradedAt",
+          "transactionHash"
+        ],
+        "title": "MarketTrade"
       },
       "MaterialExcerpt": {
         "properties": {
@@ -28276,6 +30145,32 @@
             ],
             "title": "Bookat"
           },
+          "bestBid": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bestbid"
+          },
+          "bestAsk": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bestask"
+          },
           "bidSize": {
             "anyOf": [
               {
@@ -28802,46 +30697,6 @@
         ],
         "title": "PendingEvidence"
       },
-      "Performance": {
-        "properties": {
-          "start": {
-            "type": "string",
-            "format": "date",
-            "title": "Start"
-          },
-          "end": {
-            "type": "string",
-            "format": "date",
-            "title": "End"
-          },
-          "sessions": {
-            "type": "integer",
-            "title": "Sessions"
-          },
-          "soxPct": {
-            "type": "number",
-            "title": "Soxpct"
-          },
-          "ndxPct": {
-            "type": "number",
-            "title": "Ndxpct"
-          },
-          "relativePp": {
-            "type": "number",
-            "title": "Relativepp"
-          }
-        },
-        "type": "object",
-        "required": [
-          "start",
-          "end",
-          "sessions",
-          "soxPct",
-          "ndxPct",
-          "relativePp"
-        ],
-        "title": "Performance"
-      },
       "PlanInput": {
         "properties": {
           "prompt": {
@@ -28857,6 +30712,25 @@
           "prompt"
         ],
         "title": "PlanInput"
+      },
+      "PnlPoint": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "realized": {
+            "type": "number",
+            "title": "Realized"
+          }
+        },
+        "type": "object",
+        "required": [
+          "at",
+          "realized"
+        ],
+        "title": "PnlPoint"
       },
       "PolicyDecision": {
         "properties": {
@@ -29639,10 +31513,10 @@
             "title": "Scheduledat"
           },
           "first": {
-            "$ref": "#/components/schemas/Performance"
+            "$ref": "#/components/schemas/backend__research_chip_market__Performance"
           },
           "second": {
-            "$ref": "#/components/schemas/Performance"
+            "$ref": "#/components/schemas/backend__research_chip_market__Performance"
           }
         },
         "type": "object",
@@ -29885,6 +31759,44 @@
           "note"
         ],
         "title": "PositionOperation"
+      },
+      "PositionPage": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "REDEEMABLE",
+              "CLOSED"
+            ],
+            "title": "Status"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/WalletPosition"
+            },
+            "type": "array",
+            "title": "Positions"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "positions",
+          "nextCursor"
+        ],
+        "title": "PositionPage"
       },
       "PositionPoint": {
         "properties": {
@@ -31673,6 +33585,11 @@
       },
       "PushConfig": {
         "properties": {
+          "keepSubscription": {
+            "type": "boolean",
+            "title": "Keepsubscription",
+            "default": false
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled"
@@ -32779,7 +34696,7 @@
           "move": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Performance"
+                "$ref": "#/components/schemas/backend__research_chip_market__Performance"
               },
               {
                 "type": "null"
@@ -37939,7 +39856,7 @@
       "StrengthResult": {
         "properties": {
           "move": {
-            "$ref": "#/components/schemas/Performance"
+            "$ref": "#/components/schemas/backend__research_chip_market__Performance"
           },
           "realBp": {
             "type": "number",
@@ -39311,6 +41228,71 @@
         ],
         "title": "Tracking"
       },
+      "TradeActivity": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "polymarket",
+              "demo"
+            ],
+            "title": "Source"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "hasMore": {
+            "type": "boolean",
+            "title": "Hasmore"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor"
+          },
+          "trades": {
+            "items": {
+              "$ref": "#/components/schemas/MarketTrade"
+            },
+            "type": "array",
+            "title": "Trades"
+          },
+          "windowMinutes": {
+            "type": "integer",
+            "title": "Windowminutes"
+          },
+          "minimum": {
+            "type": "integer",
+            "title": "Minimum"
+          },
+          "flows": {
+            "items": {
+              "$ref": "#/components/schemas/MarketFlow"
+            },
+            "type": "array",
+            "title": "Flows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "asOf",
+          "hasMore",
+          "trades",
+          "windowMinutes",
+          "minimum",
+          "flows"
+        ],
+        "title": "TradeActivity"
+      },
       "TradeFlow": {
         "properties": {
           "currency": {
@@ -39353,6 +41335,47 @@
           "netInvested"
         ],
         "title": "TradeFlow"
+      },
+      "Trader": {
+        "properties": {
+          "wallet": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "title": "Wallet"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "rank": {
+            "type": "integer",
+            "title": "Rank"
+          },
+          "pnl": {
+            "type": "number",
+            "title": "Pnl"
+          },
+          "volume": {
+            "type": "number",
+            "title": "Volume"
+          }
+        },
+        "type": "object",
+        "required": [
+          "wallet",
+          "name",
+          "rank",
+          "pnl",
+          "volume"
+        ],
+        "title": "Trader"
       },
       "TreasuryDay": {
         "properties": {
@@ -39812,6 +41835,208 @@
           "meanAbsoluteErrorRatio"
         ],
         "title": "WalkForward"
+      },
+      "WalletBoard": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "polymarket"
+            ],
+            "title": "Source"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "leaders": {
+            "items": {
+              "$ref": "#/components/schemas/Trader"
+            },
+            "type": "array",
+            "title": "Leaders"
+          },
+          "unavailable": {
+            "type": "boolean",
+            "title": "Unavailable"
+          },
+          "watches": {
+            "items": {
+              "$ref": "#/components/schemas/Watch"
+            },
+            "type": "array",
+            "title": "Watches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "asOf",
+          "leaders",
+          "unavailable",
+          "watches"
+        ],
+        "title": "WalletBoard"
+      },
+      "WalletName": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 60,
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "WalletName"
+      },
+      "WalletPosition": {
+        "properties": {
+          "assetId": {
+            "type": "string",
+            "title": "Assetid"
+          },
+          "conditionId": {
+            "type": "string",
+            "title": "Conditionid"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "shares": {
+            "type": "number",
+            "title": "Shares"
+          },
+          "averagePrice": {
+            "type": "number",
+            "title": "Averageprice"
+          },
+          "currentPrice": {
+            "type": "number",
+            "title": "Currentprice"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "realized": {
+            "type": "number",
+            "title": "Realized"
+          },
+          "unrealized": {
+            "type": "number",
+            "title": "Unrealized"
+          },
+          "lastEventAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasteventat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "assetId",
+          "conditionId",
+          "question",
+          "outcome",
+          "shares",
+          "averagePrice",
+          "currentPrice",
+          "value",
+          "realized",
+          "unrealized",
+          "lastEventAt"
+        ],
+        "title": "WalletPosition"
+      },
+      "Watch": {
+        "properties": {
+          "wallet": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "title": "Wallet"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "lastTrade": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasttrade"
+          },
+          "syncStatus": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "complete",
+              "retrying",
+              "demo"
+            ],
+            "title": "Syncstatus"
+          },
+          "oldestTrade": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldesttrade"
+          },
+          "count24h": {
+            "type": "integer",
+            "title": "Count24H"
+          },
+          "net24h": {
+            "type": "number",
+            "title": "Net24H"
+          }
+        },
+        "type": "object",
+        "required": [
+          "wallet",
+          "name",
+          "since",
+          "lastTrade",
+          "syncStatus",
+          "oldestTrade",
+          "count24h",
+          "net24h"
+        ],
+        "title": "Watch"
       },
       "WatchBoard": {
         "properties": {
@@ -40656,6 +42881,134 @@
           "limitations"
         ],
         "title": "WorkspaceResult"
+      },
+      "backend__polymarket_portfolio__Performance": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "polymarket"
+            ],
+            "title": "Source"
+          },
+          "wallet": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "title": "Wallet"
+          },
+          "asOf": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asof"
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "1w",
+              "1m",
+              "all"
+            ],
+            "title": "Period"
+          },
+          "portfolioValue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portfoliovalue"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PnlPoint"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History"
+          },
+          "holdings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PositionPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "closed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PositionPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "wallet",
+          "asOf",
+          "period",
+          "portfolioValue",
+          "history",
+          "holdings",
+          "closed"
+        ],
+        "title": "Performance"
+      },
+      "backend__research_chip_market__Performance": {
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "soxPct": {
+            "type": "number",
+            "title": "Soxpct"
+          },
+          "ndxPct": {
+            "type": "number",
+            "title": "Ndxpct"
+          },
+          "relativePp": {
+            "type": "number",
+            "title": "Relativepp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "sessions",
+          "soxPct",
+          "ndxPct",
+          "relativePp"
+        ],
+        "title": "Performance"
       }
     }
   }

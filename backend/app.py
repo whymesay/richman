@@ -34,6 +34,7 @@ from .research import ResearchEngine, public_database_path, research_database_pa
 from .research_api import router as research_router
 from .research_autopilot import router as autopilot_router
 from .company_api import router as company_router
+from .polymarket_tracking_api import router as tracking_markets_router
 from .research_alerts_api import router as alerts_router
 from .research_claude_api import router as claude_router
 from .research_alert_impact import router as impact_router
@@ -45,6 +46,7 @@ from .research_quality import router as quality_router
 from .research_screener import ScreenerRow
 from .research_store import ResearchStore
 from .research_push import WebPushService
+from .research_market_push import router as market_push_router
 from .research_tasks import ResearchTaskManager
 from .vendor_config import demo_data_enabled
 
@@ -405,9 +407,11 @@ def create_app(
         clock=lambda: app.state.research.now(),
         model_getter=lambda: app.state.research.local_model or app.state.research.acp_agent_model,
     )
+    app.include_router(tracking_markets_router)
     app.include_router(prediction_router)
     app.include_router(research_router)
     app.include_router(autopilot_router)
+    app.include_router(market_push_router)
     app.include_router(alerts_router)
     app.include_router(wealth_router)
     app.include_router(cashflow_router)

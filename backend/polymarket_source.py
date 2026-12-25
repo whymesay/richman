@@ -1,23 +1,57 @@
 import asyncio
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, Protocol
-from collections.abc import Awaitable
 
 import httpx
 from polymarket import AsyncPublicClient, Event, Market, OrderBook, PolymarketError, Resolution
+from polymarket.models.clob.market_events import MarketBookPayload
 from pydantic import ValidationError
 
+from .polymarket_translation import HAN, TranslationUnavailable, search_english
 from .provider_permissions import PermissionGate, response_retry_after
 
 
-MarketTopic = Literal["finance", "economy", "crypto"]
+MarketTopic = Literal["finance", "economy", "crypto", "politics", "geopolitics", "tech", "sports", "weather", "science"]
+MarketOrder = Literal["default", "liquidity", "volume", "total", "newest", "soon", "rising", "falling"]
 HistoryInterval = Literal["1d", "1w", "1m"]
 HISTORY_BUCKETS: dict[HistoryInterval, int] = {"1d": 300, "1w": 1800, "1m": 10800}
 # Official Gamma tag IDs, resolved via /tags/slug/{slug}. Keep tag lookups out of the request path.
-TOPIC_TAGS: dict[MarketTopic, str] = {"finance": "120", "economy": "100328", "crypto": "21"}
+TOPIC_TAGS: dict[MarketTopic, str] = {
+    "finance": "120", "economy": "100328", "crypto": "21", "politics": "2", "geopolitics": "100265",
+    "tech": "1401", "sports": "1", "weather": "84", "science": "74",
+}
+ORDER_FIELDS = {
+    "liquidity": "liquidityNum", "volume": "volume24hr", "total": "volumeNum", "newest": "createdAt",
+    "soon": "endDate", "rising": "oneDayPriceChange", "falling": "oneDayPriceChange",
+}
+
+
+@dataclass(frozen=True)
+class DirectoryQuery:
+    topic: MarketTopic | None = None
+    order: MarketOrder = "default"
+    closed: bool = False
+    search: str = ""
+    cursor: str | None = None
+    event: str | None = None
+
+    @property
+    def official_only(self) -> bool:
+        return bool(self.topic or self.search or self.event or self.closed or self.order != "default")
+
+
+@dataclass
+class DirectoryRows:
+    rows: list[dict[str, Any]]
+    next_cursor: str | None = None
+
+
+class InvalidCursor(Exception):
+    pass
 
 
 class UpstreamUnavailable(Exception):
@@ -31,6 +65,16 @@ class Book:
     observed_at: datetime | None = None
     bid_size: Decimal | None = None
     ask_size: Decimal | None = None
+
+    @staticmethod
+    def from_snapshot(result: OrderBook | MarketBookPayload) -> "Book":
+        bids = [level for level in result.bids if level.size > 0 and level.price.is_finite() and 0 <= level.price <= 1]
+        asks = [level for level in result.asks if level.size > 0 and level.price.is_finite() and 0 <= level.price <= 1]
+        bid = max((level.price for level in bids), default=None)
+        ask = min((level.price for level in asks), default=None)
+        return Book(bid, ask, result.timestamp,
+                    sum((level.size for level in bids if level.price == bid), Decimal(0)) if bid is not None else None,
+                    sum((level.size for level in asks if level.price == ask), Decimal(0)) if ask is not None else None)
 
 
 class PredictionSource(Protocol):
@@ -52,31 +96,112 @@ class PublicPolymarket:
         self.client = client
 
     async def markets(self, condition_id: str | None = None) -> list[dict[str, Any]]:
-        # The SDK's closed filter is boolean. Gamma also accepts closed=any with an ID.
-        params = (
-            {"closed": "any", "condition_ids": condition_id}
-            if condition_id is not None
-            else {"closed": "false", "limit": "50", "order": "liquidityNum", "ascending": "false"}
-        )
-        return await self._market_rows(params)
+        if condition_id is None:
+            return (await self.directory(DirectoryQuery(), datetime.now(UTC))).rows
+        payload = await self._gamma("/markets/keyset", {"closed": "any", "condition_ids": condition_id})
+        return self._rows(payload.get("markets"))
 
-    async def by_topic(self, topic: MarketTopic) -> list[dict[str, Any]]:
-        return await self._market_rows({
-            "closed": "false", "limit": "50", "order": "volume24hr",
-            "ascending": "false", "tag_id": TOPIC_TAGS[topic],
-        })
+    async def selection(self, ids: tuple[str, ...], chinese: bool = False) -> list[dict[str, Any]]:
+        params = httpx.QueryParams({"condition_ids": ids, "limit": str(len(ids)), "closed": "any"})
+        if chinese:
+            params = params.set("locale", "zh")
+        payload = await self._gamma("/markets/keyset", params)
+        return self._rows(payload.get("markets"))
 
-    async def _market_rows(self, params: dict[str, str]) -> list[dict[str, Any]]:
+    async def _gamma(self, path: str, params: dict[str, str] | httpx.QueryParams) -> dict[str, Any]:
         try:
-            response = await self.gamma.get("/markets/keyset", params=params)
+            response = await self.gamma.get(path, params=params)
+            if path.startswith("/events/slug/") and response.status_code == 404:
+                return {}
+            if "after_cursor" in params and response.status_code in (400, 422):
+                raise InvalidCursor
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, ValueError) as error:
             raise UpstreamUnavailable from error
-        rows = payload.get("markets") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            raise UpstreamUnavailable
+        return payload
+
+    @staticmethod
+    def _rows(rows: object) -> list[dict[str, Any]]:
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise UpstreamUnavailable
         return rows
+
+    async def directory(self, query: DirectoryQuery, now: datetime) -> DirectoryRows:
+        if query.event:
+            return await self._event(query)
+        if query.search:
+            return await self._search(query)
+        default = "closedTime" if query.closed else "volume24hr"
+        params = {
+            "closed": str(query.closed).lower(), "limit": "50",
+            "order": ORDER_FIELDS.get(query.order, default),
+            "ascending": str(query.order in ("soon", "falling")).lower(),
+        }
+        if query.topic:
+            params["tag_id"] = TOPIC_TAGS[query.topic]
+        # The keyset cursor is bound to the original filters, including the time boundary.
+        since = ""
+        if query.cursor:
+            match = re.fullmatch(r"gamma:(\d{0,10}):(.+)", query.cursor)
+            if not match:
+                raise InvalidCursor
+            since, params["after_cursor"] = match.groups()
+        if query.order in ("soon", "rising", "falling") and not query.closed:
+            since = since or str(int(now.timestamp()))
+            params["end_date_min"] = datetime.fromtimestamp(int(since), UTC).isoformat()
+        payload = await self._gamma("/markets/keyset", params)
+        cursor = payload.get("next_cursor")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor or cursor == params.get("after_cursor")):
+            raise UpstreamUnavailable
+        return DirectoryRows(self._rows(payload.get("markets")), f"gamma:{since}:{cursor}" if cursor else None)
+
+    def _contracts(self, event: dict[str, Any], closed: bool) -> list[dict[str, Any]]:
+        parent = {"slug": event.get("slug"), "title": event.get("title")}
+        return [{**row, "events": [parent]} for row in self._rows(event.get("markets", []))
+                if row.get("closed") is closed]
+
+    async def _event(self, query: DirectoryQuery) -> DirectoryRows:
+        event = await self._gamma(f"/events/slug/{query.event}", {})
+        if not event:
+            return DirectoryRows([])
+        if event.get("slug") != query.event:
+            raise UpstreamUnavailable
+        return DirectoryRows(self._contracts(event, query.closed))
+
+    async def _search(self, query: DirectoryQuery) -> DirectoryRows:
+        # Public search paginates events. Keep sibling contracts together and retain event links.
+        page = 1
+        if query.cursor:
+            match = re.fullmatch(r"search:([1-9]\d{0,7})", query.cursor)
+            if not match:
+                raise InvalidCursor
+            page = int(match[1])
+        keyword = query.search
+        if HAN.search(keyword):
+            try:
+                keyword = await asyncio.to_thread(search_english, keyword)
+            except TranslationUnavailable:
+                pass  # Gamma can still match some untranslated phrases.
+        params = {
+            "q": keyword, "page": str(page), "limit_per_type": "5",
+            "events_status": "closed" if query.closed else "active",
+        }
+        if query.topic:
+            params["events_tag"] = query.topic
+        payload = await self._gamma("/public-search", params)
+        pagination = payload.get("pagination")
+        if not isinstance(pagination, dict) or type(pagination.get("hasMore")) is not bool:
+            raise UpstreamUnavailable
+        rows = []
+        for event in self._rows(payload.get("events", [])):
+            if query.topic and not any(str(tag.get("id")) == TOPIC_TAGS[query.topic]
+                                       for tag in self._rows(event.get("tags", []))):
+                continue
+            rows.extend(self._contracts(event, query.closed))
+        return DirectoryRows(rows, f"search:{page + 1}" if pagination["hasMore"] else None)
 
     @staticmethod
     async def _sdk[T](request: Awaitable[T]) -> T:
@@ -114,19 +239,48 @@ class PublicPolymarket:
         result = await self._sdk(self.client.get_order_book(asset_id=asset_id))
         if result.asset_id != asset_id or result.condition_id != condition_id:
             raise UpstreamUnavailable
-        bids = [level for level in result.bids if level.size > 0 and 0 <= level.price <= 1]
-        asks = [level for level in result.asks if level.size > 0 and 0 <= level.price <= 1]
-        bid = max((level.price for level in bids), default=None)
-        ask = min((level.price for level in asks), default=None)
-        return Book(bid, ask, result.timestamp,
-                    sum((level.size for level in bids if level.price == bid), Decimal(0)) if bid is not None else None,
-                    sum((level.size for level in asks if level.price == ask), Decimal(0)) if ask is not None else None)
+        return Book.from_snapshot(result)
 
     async def market_by_slug(self, slug: str) -> Market:
         return await self._sdk(self.client.get_market(slug=slug))
 
     async def order_books(self, asset_ids: tuple[str, str]) -> tuple[OrderBook, ...]:
         return await self._sdk(self.client.get_order_books(asset_ids=asset_ids))
+
+    async def wallet_pnl(self, wallet, period):
+        return await self._sdk(self.client.get_user_pnl(user=wallet, interval=period, fidelity="1d"))
+
+    async def wallet_value(self, wallet):
+        return await self._sdk(self.client.get_portfolio_value(user=wallet))
+
+    async def position_page(self, wallet, status, start, cursor):
+        try:
+            pages = self.client.list_positions(
+                user=wallet, status=status, page_size=100, start=start,
+                sort_by="TIMESTAMP" if status == "CLOSED" else "CURRENT_VALUE",
+                sort_direction="DESC", include_archived=True if status != "CLOSED" else None,
+            )
+            if cursor:
+                pages = pages.from_cursor(cursor)
+            return await self._sdk(pages.first_page())
+        except (PolymarketError, OverflowError, ValueError) as error:
+            raise UpstreamUnavailable from error
+
+    async def leaderboard(self, window):
+        pages = self.client.list_trader_leaderboard(window=window, sort_by="PNL", page_size=30)
+        return (await self._sdk(pages.first_page())).items
+
+    async def trade_page(self, condition_id: str | None, minimum: int, wallet: str | None, cursor: str | None):
+        try:
+            pages = self.client.list_trades(
+                condition_id=condition_id, user=wallet, taker_only=True, page_size=500, full_history=bool(wallet),
+                filter_type="CASH" if minimum else None, filter_amount=minimum or None,
+            )
+            if cursor:
+                pages = pages.from_cursor(cursor)
+            return await self._sdk(pages.first_page())
+        except (ValidationError, ValueError, OverflowError) as error:
+            raise UpstreamUnavailable from error
 
     async def price_history(self, asset_id: str, interval: HistoryInterval) -> list[tuple[datetime, Decimal, int]]:
         pages = self.client.list_price_history(
@@ -182,9 +336,22 @@ class SkewtapePolymarket:
         return rows, cursor
 
     async def markets(self, condition_id: str | None = None) -> list[dict[str, Any]]:
-        params = ({"market_id": condition_id} if condition_id is not None else
-                  {"status": "open", "sort": "updated_at", "order": "desc", "limit": "50"})
-        rows, _ = await self._page("markets", params)
+        if condition_id is None:
+            return (await self.directory(DirectoryQuery())).rows
+        rows, _ = await self._page("markets", {"market_id": condition_id})
+        return self._markets(rows, condition_id)
+
+    async def directory(self, query: DirectoryQuery) -> DirectoryRows:
+        params = {"status": "open", "sort": "updated_at", "order": "desc", "limit": "50"}
+        if query.cursor:
+            params["cursor"] = query.cursor.removeprefix("skewtape:")
+        rows, cursor = await self._page("markets", params)
+        if cursor and cursor == params.get("cursor"):
+            raise UpstreamUnavailable
+        return DirectoryRows(self._markets(rows), f"skewtape:{cursor}" if cursor else None)
+
+    @staticmethod
+    def _markets(rows: list[dict[str, Any]], condition_id: str | None = None) -> list[dict[str, Any]]:
         markets = []
         for row in rows:
             market_id = row.get("market_id")
@@ -274,6 +441,8 @@ DEMO_MARKETS = [
         "outcomePrices": ["0.47", "0.53"],
         "updatedAt": "2026-12-01T12:00:00Z",
         "volume24hr": 12340.50,
+        "liquidityNum": 8700.25,
+        "oneDayPriceChange": 0.035,
         "clobTokenIds": ["9007199254740993", "9007199254740992"],
         "description": "以 2026-12-01 21:00 UTC 的样例读数为准。超过 100 为 Yes，等于或低于 100 为 No。",
         "resolutionSource": "样例观测站",

@@ -36,16 +36,38 @@ async def check_quotes(engine: Engine) -> QuoteCheck:
     return result
 
 
+@router.post("/check-markets")
+async def check_markets(engine: Engine, markets: Markets) -> QuoteCheck:
+    result = await engine.market_alerts.check(markets)
+    if result is None:
+        raise HTTPException(409, "market_check_running")
+    consensus = await engine.consensus.check(markets)
+    result.checked += consensus.checked
+    result.triggered += consensus.triggered
+    result.unavailable += consensus.unavailable
+    trades = await engine.trade_alerts.check(markets)
+    if trades is not None:
+        result.checked += trades.checked
+        result.triggered += trades.triggered
+        result.unavailable += trades.unavailable
+    return result
+
+
 @router.post("", status_code=201)
 async def create_alert(draft: AlertDraft, engine: Engine, markets: Markets) -> AlertRule:
     invalid = HTTPException(422, "invalid_alert_condition")
+    initial = None
     required = {
+        "wallet_consensus": {"threshold", "minWallets", "windowMinutes"},
+        "large_trade": {"threshold"} | {key for key in ("conditionId", "wallet", "side") if getattr(draft, key)},
         "quote": {"instrumentId", "comparison", "threshold"},
         "price": {"instrumentId", "comparison", "threshold"},
         "volume": {"instrumentId", "comparison", "threshold"},
         "earnings": {"instrumentId", "daysBefore"},
         "macro": {"seriesId", "comparison", "threshold"},
         "probability": {"conditionId", "outcome", "comparison", "threshold"},
+        "probability_move": {"conditionId", "outcome", "windowMinutes", "threshold"} |
+                            ({"comparison"} if draft.comparison else set()),
     }
     if set(draft.model_dump(exclude_none=True)) != required[draft.kind] | {"name", "kind"}:
         raise invalid
@@ -68,13 +90,30 @@ async def create_alert(draft: AlertDraft, engine: Engine, markets: Markets) -> A
             label = f"{instrument.symbol} · {reference} {op} {threshold:,.10g} {instrument.quote or instrument.currency}"
         else:
             label = f"{instrument.symbol} · 20 期量比 {op} {threshold:,.10g} 倍"
+    elif draft.kind == "wallet_consensus":
+        if not 0 <= threshold <= 100_000_000 or not threshold.is_integer():
+            raise invalid
+        if "polymarket" not in (engine.active_prediction_order or ()):
+            raise HTTPException(422, "consensus_requires_live")
+        label = (f"{draft.windowMinutes} 分钟内至少 {draft.minWallets} 个追踪钱包买入同一结果"
+                 f" · 单笔 ≥ ${threshold:,.0f}")
+    elif draft.kind == "large_trade":
+        if not 100 <= threshold <= 100_000_000 or not threshold.is_integer():
+            raise invalid
+        if "polymarket" not in (engine.active_prediction_order or ()):
+            raise HTTPException(422, "large_trade_requires_live")
+        scope = f"合约 {draft.conditionId[:10]}…" if draft.conditionId else "全部市场"
+        if draft.wallet:
+            scope += f" · {draft.wallet[:8]}…{draft.wallet[-6:]}"
+        side = {None: "主动成交", "BUY": "主动买入", "SELL": "主动卖出"}[draft.side]
+        label = f"{scope} · {side} ≥ ${threshold:,.0f}"
     elif draft.kind == "macro":
         if draft.seriesId not in MACRO_NAMES:
             raise invalid
         unit = {"T10Y2Y": "个百分点", "DTWEXBGS": "指数点", "CPIAUCSL": "指数点"}.get(draft.seriesId, "%")
         label = f"{MACRO_NAMES[draft.seriesId]} {op} {threshold:,.10g} {unit}"
     else:
-        if not 0 <= threshold <= 1:
+        if not 0 <= threshold <= 1 or (draft.kind == "probability_move" and threshold < 0.0001):
             raise invalid
         try:
             async with asyncio.timeout(10):
@@ -90,13 +129,19 @@ async def create_alert(draft: AlertDraft, engine: Engine, markets: Markets) -> A
         if draft.outcome not in detail.outcomeLabels:
             raise HTTPException(422, "probability_outcome_unavailable")
         label = f"{detail.question} · {draft.outcome} 盘口中点 {op} {threshold * 100:.10g}%"
-    return await run_in_threadpool(save_alert, engine.store, draft, label, engine.now())
+        if draft.kind == "probability_move":
+            if detail.source != "polymarket" or detail.conditionId != draft.conditionId:
+                raise HTTPException(422, "market_move_requires_live")
+            direction = {"gte": "上涨", "lte": "下跌", None: "涨跌"}[draft.comparison]
+            label = f"{detail.question} · {draft.outcome} 盘口中点 {draft.windowMinutes} 分钟内{direction} ≥ {threshold * 100:.10g} 个百分点"
+            initial = detail
+    return await run_in_threadpool(save_alert, engine.store, draft, label, engine.now(), initial)
 
 
 @router.patch("/{rule_id}")
 def toggle_alert(rule_id: str, change: AlertSwitch, engine: Engine) -> AlertRule:
     try:
-        rule = switch_alert(engine.store, rule_id, change.enabled, allow_quotes=engine.quote_alerts.enabled)
+        rule = switch_alert(engine.store, rule_id, change.enabled, allow_quotes=engine.quote_alerts.enabled, now=engine.now())
     except QuoteAlertsDisabled:
         raise HTTPException(409, "quote_alerts_disabled") from None
     if rule is None:

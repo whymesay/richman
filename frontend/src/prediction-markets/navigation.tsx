@@ -2,7 +2,7 @@ import type { MouseEvent } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Link, matchPath, useLocation, useNavigate } from 'react-router';
 import type { Location } from 'react-router';
-import { marketListPath } from './contract';
+import { activityPath, marketListPath } from './contract';
 
 export const searchInputId = 'market-search';
 
@@ -26,6 +26,11 @@ function isSameTabClick(event: MouseEvent<HTMLAnchorElement>) {
 export function MarketBackLink() {
   const { state } = useLocation();
   const navigate = useNavigate();
+  if (typeof state?.activitySearch === 'string') {
+    return <Link className="back-link" to={{ pathname: activityPath, search: state.activitySearch }}>
+      <ArrowLeft size={15} aria-hidden="true" />返回市场监控
+    </Link>;
+  }
   const search = typeof state?.listSearch === 'string' && state.listSearch ? `?${state.listSearch}` : '';
 
   function returnToList(event: MouseEvent<HTMLAnchorElement>) {

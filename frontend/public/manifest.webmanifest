@@ -1,0 +1,13 @@
+{
+  "id": "/",
+  "name": "Richman 个人金融面板",
+  "short_name": "Richman",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#0b0d10",
+  "background_color": "#0b0d10",
+  "icons": [
+    { "src": "/brand/richman-icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/brand/richman-mark.png", "sizes": "64x64", "type": "image/png" }
+  ]
+}

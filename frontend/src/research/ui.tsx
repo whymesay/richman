@@ -39,6 +39,7 @@ const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
 const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const pairedReturnFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 6 });
 const errorLabel: Record<string, string> = {
+  market_check_running: '正在核对市场异动，完成后请刷新记录。',
   quote_check_running: '正在核对最新价，完成后请刷新记录。',
   quote_alerts_disabled: '最新价提醒已关闭。请在系统设置的功能开关中开启。',
   alert_not_found: '这条规则已被移除，请刷新记录。',

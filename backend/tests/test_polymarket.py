@@ -22,6 +22,7 @@ from backend.app import create_app
 from backend.credentials import ApiCredential, CredentialStore
 from backend.polymarket import PredictionMarkets, get_prediction_markets
 from backend.polymarket_source import PublicPolymarket
+from backend.polymarket_translation import rules_chinese
 
 
 ROOT = "/api/v1/prediction-markets"
@@ -63,7 +64,7 @@ class Upstream:
                     return httpx.Response(422)
             else:
                 self.catalog_params.append(dict(params))
-                if params.get("order") != ("volume24hr" if params.get("tag_id") else "liquidityNum"):
+                if params.get("order") != "volume24hr":
                     return httpx.Response(422)
             rows = []
             for name in self.list_names:
@@ -161,6 +162,222 @@ class PredictionMarketTest(TestCase):
         response = client.get(f"{ROOT}/{condition_id}")
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_activity_filters_and_sums_taker_cash_by_outcome(self):
+        calls = []
+        condition = FIXTURE["markets"]["station-a"]["conditionId"]
+
+        class Trades(Upstream):
+            def __call__(self, request):
+                if request.url.path != "/v2/trades":
+                    return super().__call__(request)
+                calls.append(dict(request.url.params))
+                trade = dict(proxy_wallet="0x" + "b" * 40, token_id="300", condition_id=condition, side="BUY",
+                             size=4000, price=.5, timestamp=int(self.now.timestamp()) - 10, title="Station A",
+                             outcome="Yes", outcome_index=0, transaction_hash="0x" + "a" * 64)
+                rows = [trade, trade, {**trade, "size": 2200, "side": "SELL"},
+                        {**trade, "token_id": "301", "outcome": "No", "outcome_index": 1},
+                        {**trade, "size": 10}, {**trade, "condition_id": "0x" + "c" * 64},
+                        {**trade, "timestamp": int(self.now.timestamp()) - 400, "size": 3000}]
+                return httpx.Response(200, json={"data": rows, "pagination": {"has_more": True, "next_cursor": "next"}})
+
+        client = self.client(Trades())
+        path = ROOT + "/trades"
+        params = {"conditionId": condition, "minutes": 5}
+        response = client.get(path, params=params)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(len(result["trades"]), 3)
+        self.assertFalse(result["hasMore"])
+        self.assertEqual([(flow["outcome"], flow["netBuy"]) for flow in result["flows"]], [("No", 2000), ("Yes", 900)])
+        self.assertEqual(result["trades"][0]["wallet"], "0x" + "b" * 40)
+        wider = client.get(path, params=params | {"minutes": 15}).raise_for_status().json()
+        self.assertTrue(wider["hasMore"])
+        self.assertEqual(len(wider["trades"]), 4)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["condition_id"], condition)
+        self.assertEqual(calls[0]["taker_only"], "true")
+        self.assertEqual(calls[0]["filter_type"], "CASH")
+        for invalid in ({"minimum": -1}, {"minutes": 0}, {"conditionId": "bad"}):
+            self.assertEqual(client.get(path, params=invalid).status_code, 422)
+
+    def test_wallet_performance_keeps_partial_data_and_resumes_position_pages(self):
+        calls = []
+        wallet = "0x" + "c" * 40
+        condition = FIXTURE["markets"]["station-a"]["conditionId"]
+
+        class Positions(Upstream):
+            def __call__(self, request):
+                if request.url.path != "/v2/positions":
+                    return httpx.Response(503)
+                query = dict(request.url.params)
+                calls.append(query)
+                status = query["status"]
+                row = dict(proxy_wallet=wallet, condition_id=condition, title="Station A", outcome="Yes",
+                           token_id="123", current_size=10, avg_price=.4, entry_cost_usdc=4, entry_fees_usdc=0,
+                           total_cost_usdc=4, current_price=.6, current_value=6, total_size=10, realized_pnl=3,
+                           unrealized_pnl=2, total_pnl=5, percent_pnl=125, percent_realized_pnl=75,
+                           status=status, redeemable=False, mergeable=False, negative_risk=False, archived=False,
+                           verified=True, outcome_index=0, last_event_at=int(self.now.timestamp()))
+                more = "cursor" not in query
+                rows = [row, {**row, "token_id": "125", "status": "REDEEMABLE"}] if more else [
+                    {**row, "token_id": "456", "realized_pnl": -7}]
+                return httpx.Response(200, json={"data": rows, "pagination": {
+                    "has_more": more, "next_cursor": "page2" if more else None}})
+
+        client = self.client(Positions())
+        base = ROOT + "/wallets/" + wallet
+        profile = client.get(base + "/performance?period=1w").raise_for_status().json()
+        self.assertIsNone(profile["history"])
+        self.assertIsNone(profile["portfolioValue"])
+        self.assertEqual(len(profile["holdings"]["positions"]), 1)
+        self.assertEqual(profile["closed"]["positions"][0]["realized"], 3)
+        result = client.get(base + "/positions", params={"asOf": profile["asOf"], "status": "CLOSED",
+                            "period": "1w", "cursor": profile["closed"]["nextCursor"]}).raise_for_status().json()
+        self.assertIsNone(result["nextCursor"])
+        self.assertEqual(result["positions"][0]["realized"], -7)
+        self.assertEqual(calls[-1]["start"], next(c["start"] for c in calls if c["status"] == "CLOSED"))
+        self.assertEqual(client.get(ROOT + "/wallets/not-valid/performance").status_code, 422)
+
+    def test_wallet_trades_pin_cursor_and_archive_distinct_fills_beyond_first_page(self):
+        calls = []
+        wallet = "0x" + "c" * 40
+        condition = FIXTURE["markets"]["station-a"]["conditionId"]
+
+        class Pages(Upstream):
+            def __call__(self, request):
+                if request.url.path == "/v2/leaderboard":
+                    trader = dict(user_id=wallet, user_name="Top", rank=1, volume=8000, pnl=700, verified=True)
+                    return httpx.Response(200, json={"data": [trader], "pagination": {"has_more": False, "next_cursor": None}})
+                calls.append(dict(request.url.params))
+                cursor = request.url.params.get("cursor")
+                trade = dict(proxy_wallet=wallet, token_id="300", condition_id=condition, side="BUY", size=4000,
+                             price=.5, timestamp=int(self.now.timestamp()) - 10, title="A", outcome="Yes", outcome_index=0)
+                rows = [dict(trade, transaction_hash=f"0x{i:064x}") for i in range(500)]
+                if cursor:
+                    rows = [rows[0], dict(rows[0], side="SELL", size=3000, timestamp=int(self.now.timestamp()) - 500)]
+                return httpx.Response(200, json={"data": rows, "pagination": {
+                    "has_more": not cursor, "next_cursor": None if cursor else "two"}})
+
+        upstream = Pages()
+        client = self.client(upstream)
+        q = {"wallet": wallet, "minutes": 1440}
+        path = ROOT + "/trades"
+        first = client.get(path, params=q).raise_for_status().json()
+        self.assertEqual(len(first["trades"]), 500)
+        upstream.now += timedelta(seconds=45)
+        q["cursor"] = first["nextCursor"]
+        for changed in (dict(minutes=60), dict(wallet="0x" + "a" * 40), dict(minimum=0)):
+            self.assertEqual(client.get(path, params=q | changed).json()["detail"], "invalid_trade_cursor")
+        more = client.get(path, params=q).raise_for_status().json()
+        self.assertEqual(first["asOf"], more["asOf"])
+        self.assertIsNone(more["nextCursor"])
+        self.assertEqual(calls[-1]["cursor"], "two")
+        self.assertEqual(calls[-1]["user"], wallet)
+        client.get(path, params=q).raise_for_status()
+        history = client.get(ROOT + "/flow-history", params={"wallet": wallet, "outcome": 0}).raise_for_status().json()
+        self.assertEqual(sum(b["count"] for b in history["buckets"]), 501)
+        self.assertEqual(history["buckets"][-1]["cumulative"], 998500)
+        self.assertEqual(client.get(ROOT + "/flow-history?outcome=1").json()["buckets"], [])
+        board = ROOT + "/wallets"
+        self.assertEqual(client.put(board + "/bad", json={"name": "test"}).status_code, 422)
+        client.put(board + "/" + wallet, json={"name": "自选"}).raise_for_status()
+        result = client.get(board).raise_for_status().json()
+        self.assertEqual(result["watches"][0]["count24h"], 501)
+        self.assertEqual(result["leaders"][0]["wallet"], wallet)
+        client.delete(board + "/" + wallet).raise_for_status()
+        self.assertEqual(client.get(board).json()["watches"], [])
+
+    def test_movers_requests_both_directions_and_excludes_missing_values(self):
+        calls = []
+
+        class Movers(Upstream):
+            def __call__(self, request):
+                params = request.url.params
+                calls.append(dict(params))
+                name = "station-b" if params["ascending"] == "true" else "station-a"
+                rows = [{**self.rows[key], "acceptingOrders": True, "closed": False, "updatedAt": self.now.isoformat(),
+                         "outcomePrices": [".65", ".35"], "oneDayPriceChange": change}
+                        for key, change in [(name, -.30 if name == "station-b" else .22), ("station-a", None)]]
+                return httpx.Response(200, json={"markets": rows})
+
+        client = self.client(Movers())
+        result = client.get(ROOT + "/movers?topic=finance").raise_for_status().json()
+        self.assertEqual([row["preview"]["priceChange24h"] for row in result["markets"]], [-.30, .22])
+        self.assertEqual({call["ascending"] for call in calls}, {"true", "false"})
+        self.assertTrue(all(call["order"] == "oneDayPriceChange" and call["tag_id"] == "120" for call in calls))
+
+    def test_chinese_directory_search_titles_and_selection_keep_raw_outcomes(self):
+        queries = []
+        requests = []
+
+        class Selection(Upstream):
+            def __call__(self, request):
+                params = request.url.params
+                if request.url.path == "/public-search":
+                    queries.append(params["q"])
+                    return httpx.Response(200, json={"events": [], "pagination": {"hasMore": False}})
+                if request.url.path == "/markets/keyset":
+                    requests.append(params.get_list("condition_ids"))
+                    rows = []
+                    for name in ("station-a", "station-b"):
+                        item = self.rows[name]
+                        zh = params.get("locale") == "zh"
+                        rows.append({**item, "closed": False, "acceptingOrders": True,
+                                     "question": "中文标题" if zh else "English question",
+                                     "events": [{"slug": item["eventSlug"], "title": "中文事件" if zh else "Event"}],
+                                     "outcomes": json.dumps(["是", "否"] if zh else item["outcomes"])})
+                    return httpx.Response(200, json={"markets": rows})
+                return super().__call__(request)
+
+        upstream = Selection()
+        client = self.client(upstream)
+        for query in ("美联储降息", "比特币 2027", "Ethereum", "美联储1月降息", "俄乌停火"):
+            client.get(ROOT, params={"search": query}).raise_for_status()
+        self.assertEqual(queries, ["Fed rate cuts", "Bitcoin 2027", "Ethereum", "Fed January rate cuts",
+                                   "Russia Ukraine ceasefire"])
+        ids = [upstream.rows[name]["conditionId"] for name in ("station-b", "station-a")]
+        body = {"conditionIds": ids + ids}
+        titles = client.post(ROOT + "/titles-zh", json=body).raise_for_status().json()
+        self.assertEqual(titles[0]["question"], "中文标题")
+        self.assertEqual(titles[0]["eventTitle"], "中文事件")
+        markets = client.post(ROOT + "/selection", json=body).raise_for_status().json()
+        self.assertEqual([row["conditionId"] for row in markets], ids)
+        self.assertEqual(markets[1]["outcomeLabels"], ["Yes", "No"])
+        self.assertEqual(markets[1]["question"], "English question")
+        self.assertEqual(requests, [ids, ids])
+        for invalid in ([], ids * 26, ["invalid"]):
+            self.assertEqual(client.post(ROOT + "/selection", json={"conditionIds": invalid}).status_code, 422)
+
+    def test_candle_rule_preserves_timezone_direction_and_inclusive_limit(self):
+        text = ('This market will immediately resolve to "Yes" if any Binance 1-minute candle for Bitcoin (BTC/USDT) '
+                'on the date specified in the title, between 12:00 AM ET and 11:59 PM ET has a final "Low" price '
+                'equal to or less than the price specified in the title. Otherwise, this market will resolve to "No."')
+        translated = rules_chinese(text)
+        self.assertIn("美东时间 00:00 至 23:59", translated)
+        self.assertIn("BTC/USDT", translated)
+        self.assertIn("最低价小于或等于", translated)
+        self.assertIn("立即结算为 Yes", translated)
+        self.assertIn("结算为 No。", translated)
+
+    def test_rules_translation_preserves_original_links_and_labels(self):
+        upstream = Upstream()
+        upstream.list_names = ["station-a"]
+        original = ('This market will resolve to "Yes" if Bitcoin reaches the target. '
+                    'Otherwise, this market will resolve to "No". The resolution source for this market is Binance.\n'
+                    'https://example.org/rules')
+        upstream.market_overrides["station-a"] = {"description": original}
+        upstream.price_input(FIXTURE["cases"]["P01"]["input"])
+        client = self.client(upstream)
+        path = ROOT + "/" + upstream.rows["station-a"]["conditionId"]
+        with patch("backend.polymarket_translation.translate", return_value=["比特币达到目标价。"]):
+            result = client.get(path + "/rules-zh").raise_for_status().json()
+        self.assertEqual(result["original"], original)
+        self.assertIn("市场结算为 Yes", result["translation"])
+        self.assertIn("市场结算为 No", result["translation"])
+        self.assertIn("结算依据为Binance", result["translation"])
+        self.assertIn("https://example.org/rules", result["translation"])
+        self.assertEqual(client.get(path).json()["rulesText"], original)
 
     def observe(self, case_id, case):
         upstream = Upstream()
@@ -292,8 +509,10 @@ class PredictionMarketTest(TestCase):
         for topic, tag in (("finance", "120"), ("crypto", "21"), ("economy", "100328")):
             url = f"{ROOT}?topic={topic}"
             first, second = client.get(url).raise_for_status().json()
-            self.assertEqual(first["preview"], {"outcomePrices": [0.5, 0.5], "updatedAt": FIXTURE["clock"]["t0"],
-                                                "volume24h": 0})
+            self.assertEqual(first["preview"], {
+                "liquidity": None, "priceChange24h": None, "outcomePrices": [0.5, 0.5],
+                "updatedAt": FIXTURE["clock"]["t0"], "volume24h": 0,
+            })
             self.assertEqual(second["outcomeLabels"], ["Under 50", "50 or above"])
             self.assertEqual(second["preview"]["outcomePrices"], [0.27, 0.73])
             self.assertIsNone(second["preview"]["volume24h"])
@@ -307,6 +526,102 @@ class PredictionMarketTest(TestCase):
         upstream.now += timedelta(seconds=61)
         self.assertEqual(len(client.get(f"{ROOT}?topic=crypto").json()), 2)
         self.assertEqual(upstream.calls, {"/markets/keyset": 5})
+
+    def test_directory_has_no_thirty_market_cap_and_reuses_time_boundary_on_next_page(self):
+        class Catalog(Upstream):
+            def __call__(self, request):
+                self.catalog_params.append(dict(request.url.params))
+                if request.url.params.get("after_cursor"):
+                    return httpx.Response(200, json={"markets": [self.row(50)]})
+                rows = [self.row(index) for index in range(49)]
+                return httpx.Response(200, json={"markets": [*rows, rows[0]], "next_cursor": "key+/=%"})
+
+            def row(self, index):
+                return {
+                    "conditionId": f"0x{index:064x}", "question": f"Market {index}", "outcomes": ["Yes", "No"],
+                    "updatedAt": self.now.isoformat(), "closed": False, "acceptingOrders": True,
+                    "outcomePrices": ["0.44", "0.56"], "volumeNum": 4000, "volume24hr": 500,
+                    "liquidityNum": 250 if index else -1, "oneDayPriceChange": -0.17 if index else True,
+                }
+
+        upstream = Catalog()
+        client = self.client(upstream)
+        params = {"order": "falling", "topic": "tech"}
+        response = client.get(ROOT, params=params).raise_for_status()
+        rows = response.json()
+        self.assertEqual(len(rows), 49)
+        self.assertEqual(response.headers["X-Market-Provider"], "polymarket")
+        self.assertIsNone(rows[0]["preview"]["liquidity"])
+        self.assertIsNone(rows[0]["preview"]["priceChange24h"])
+        self.assertEqual(rows[1]["preview"]["priceChange24h"], -0.17)
+        self.assertEqual(rows[1]["preview"]["liquidity"], 250)
+        self.assertEqual(rows[1]["totalVolume"], 4000)
+        original = upstream.catalog_params[0]
+        self.assertEqual(original["tag_id"], "1401")
+        self.assertEqual((original["order"], original["ascending"]), ("oneDayPriceChange", "true"))
+        self.assertIn("end_date_min", original)
+        params["cursor"] = response.headers["X-Next-Cursor"]
+        upstream.now += timedelta(seconds=20)
+        last = client.get(ROOT, params=params).raise_for_status()
+        self.assertNotIn("X-Next-Cursor", last.headers)
+        self.assertEqual(last.json()[0]["question"], "Market 50")
+        self.assertEqual(client.get(ROOT, params=params).json(), last.json())
+        self.assertEqual(upstream.catalog_params, [original, original | {"after_cursor": "key+/=%"}])
+
+    def test_directory_search_pages_preserve_parent_filter_by_tag_and_allow_closed_event_browsing(self):
+        class Search(Upstream):
+            def __call__(self, request):
+                self.catalog_params.append((request.url.path, dict(request.url.params)))
+                first = {**self.rows["station-a"], "slug": "target", "closed": False, "acceptingOrders": True}
+                second = {**self.rows["station-b"], "slug": "closed", "closed": True}
+                event = {"slug": "station", "title": "Station", "tags": [{"id": "2"}],
+                         "markets": [first, second, first, {**self.rows["non-binary"], "closed": False}]}
+                if request.url.path == "/events/slug/station":
+                    return httpx.Response(200, json=event)
+                if request.url.params["page"] == "2":
+                    return httpx.Response(200, json={"pagination": {"hasMore": False}})
+                return httpx.Response(200, json={
+                    "events": [event | {"tags": [], "slug": "unrelated"}, event], "pagination": {"hasMore": True},
+                })
+
+        upstream = Search()
+        client = self.client(upstream)
+        params = {"search": "Station & nearby", "topic": "politics"}
+        first = client.get(ROOT, params=params).raise_for_status()
+        row, = first.json()
+        self.assertEqual(row["eventTitle"], "Station")
+        self.assertEqual(row["marketUrl"], "https://polymarket.com/event/station/target")
+        self.assertEqual(upstream.catalog_params[0], ("/public-search", {
+            "q": "Station & nearby", "events_tag": "politics", "events_status": "active", "page": "1", "limit_per_type": "5",
+        }))
+        last = client.get(ROOT, params=params | {"cursor": first.headers["X-Next-Cursor"]})
+        self.assertEqual(last.json(), [])
+        self.assertNotIn("X-Next-Cursor", last.headers)
+        self.assertEqual(upstream.catalog_params[-1][1]["page"], "2")
+        closed, = client.get(ROOT, params=params | {"closed": True}).json()
+        self.assertEqual(upstream.catalog_params[-1][1]["events_status"], "closed")
+        self.assertEqual(closed["tradingStatus"], "closed")
+        self.assertIsNone(closed["preview"])
+        self.assertEqual(client.get(f"{ROOT}?event=station&closed=true").json(), [closed])
+        self.assertEqual(client.get(f"{ROOT}?event=station").json(), [row])
+        self.assertEqual(client.get(f"{ROOT}?event=station&topic=crypto").status_code, 400)
+        self.assertEqual(client.get(f"{ROOT}?event=../other").status_code, 422)
+        self.assertEqual(client.get(f"{ROOT}?cursor=search:2").status_code, 400)
+        self.assertEqual(client.get(f"{ROOT}?search=abc&cursor=gamma::a").status_code, 400)
+        self.assertEqual(client.get(f"{ROOT}?cursor=gamma:invalid").json()["detail"], "invalid_market_cursor")
+        self.assertEqual(len(upstream.catalog_params), 5)
+
+    def test_directory_rejects_stalled_or_invalid_upstream_pagination(self):
+        class Broken(Upstream):
+            def __call__(self, request):
+                if request.url.params.get("after_cursor") == "expired":
+                    return httpx.Response(422)
+                return httpx.Response(200, json={"markets": [], "next_cursor": "stuck"})
+
+        client = self.client(Broken())
+        self.assertEqual(client.get(f"{ROOT}?cursor=gamma::expired").status_code, 400)
+        self.assertEqual(client.get(f"{ROOT}?cursor=gamma::stuck").status_code, 503)
+        self.assertEqual(client.get(f"{ROOT}?search=missing").status_code, 503)
 
     def test_list_rejects_invalid_directory_prices_without_removing_the_market(self):
         upstream = Upstream()
@@ -493,10 +808,12 @@ class PredictionMarketTest(TestCase):
                 first = quotes(socket)[yes]
                 self.assertEqual((first["bestBid"], first["bestAsk"], first["method"], first["price"]), (0.40, 0.50, "midpoint", 0.45))
                 self.assertIsNone(first["lastTradePrice"])
+                self.assertEqual((first["bidSize"], first["askSize"]), (5, 3))
                 one_sided = quotes(socket)[no]
                 self.assertEqual((one_sided["reason"], one_sided["bestAsk"], one_sided["price"]), ("one_sided", None, None))
                 changed = quotes(socket)
                 self.assertEqual(set(changed), {yes, no})
+                self.assertIsNone(changed[yes]["bidSize"])
                 self.assertEqual((changed[yes]["method"], changed[yes]["price"]), ("last_trade", 0.81))
                 self.assertEqual((changed[no]["method"], changed[no]["price"]), ("midpoint", 0.565))
                 yes_trade = quotes(socket)[yes]
@@ -535,6 +852,8 @@ class PredictionMarketTest(TestCase):
             self.assertEqual([row["source"] for row in rows], ["demo", "demo"])
             details = [client.get(f"{ROOT}/{row['conditionId']}").json() for row in rows]
             self.assertAlmostEqual(details[0]["outcomes"][0]["price"], 0.47)
+            self.assertEqual(details[0]["outcomes"][0]["bestBid"], 0.42)
+            self.assertEqual(details[0]["outcomes"][0]["bestAsk"], 0.52)
             self.assertEqual(details[1]["settlementResult"]["winningOutcome"], "Yes")
             with client.websocket_connect(f"{LIVE_ROOT}/{rows[0]['conditionId']}") as socket:
                 with self.assertRaises(WebSocketDisconnect) as close:
@@ -600,6 +919,19 @@ class PredictionVendorTest(TestCase):
         self.enterContext(patch.dict(environ, settings, clear=True))
         self.enterContext(patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=transport.handle_async_request))
         return self.enterContext(TestClient(create_app(credentials=credentials)))
+
+    def test_continuation_and_filtered_queries_never_switch_providers(self):
+        upstream = VendorUpstream()
+        client = self.client(upstream, RICHMAN_PREDICTION_VENDORS="polymarket,skewtape")
+        upstream.gamma_status = 503
+        self.assertEqual(client.get(f"{ROOT}?cursor=gamma::next").status_code, 503)
+        self.assertEqual(client.get(f"{ROOT}?topic=politics").status_code, 503)
+        self.assertEqual(client.get(f"{ROOT}?closed=true").status_code, 503)
+        self.assertEqual(upstream.skew_requests, [])
+        page = client.get(f"{ROOT}?cursor=skewtape:page2").raise_for_status()
+        self.assertEqual(page.headers["X-Market-Provider"], "skewtape")
+        self.assertEqual(upstream.calls[-1][1]["cursor"], "page2")
+        self.assertEqual(client.get(f"{ROOT}?cursor=skewtape:page2&topic=finance").status_code, 400)
 
     def test_official_success_short_circuits_backup_through_lifespan(self):
         upstream = VendorUpstream()

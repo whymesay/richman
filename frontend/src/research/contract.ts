@@ -609,6 +609,7 @@ export interface AutopilotPushRegistration {
 }
 
 export interface AutopilotPushConfig {
+  keepSubscription: boolean;
   enabled: boolean; publicKey: string | null; subscribed: boolean; subscriptionCount: number; failedCount: number;
   lastSentAt: string | null; lastError: string | null; updatedAt: string | null;
 }

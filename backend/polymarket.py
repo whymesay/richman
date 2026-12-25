@@ -7,13 +7,13 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from math import isfinite
+from secrets import token_urlsafe
 from time import monotonic
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, WebSocket
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, Response, WebSocket
 from polymarket import AsyncPublicClient, PolymarketError, Resolution
 from polymarket.models.clob.market_events import (
     MarketBestBidAskEvent, MarketBookEvent, MarketLastTradePriceEvent, MarketPriceChangeEvent, MarketResolvedEvent,
@@ -25,11 +25,14 @@ from starlette.requests import HTTPConnection
 from .credentials import ApiCredential
 from .live import FeedInactive, FeedUnavailable, relay_live
 from .models import ApiError, UtcDatetime
+from .polymarket_activity import TradeActivity, TradeSample, Trader, Window, activity, leaders, read_sample
 from .polymarket_alerts import watch_opportunities
+from .polymarket_portfolio import Performance, performance
 from .polymarket_source import (
-    HISTORY_BUCKETS, Book, DemoPolymarket, HistoryInterval, MarketTopic, PredictionSource, PublicPolymarket,
-    SkewtapePolymarket, UpstreamUnavailable,
+    HISTORY_BUCKETS, Book, DemoPolymarket, DirectoryQuery, DirectoryRows, HistoryInterval, InvalidCursor, MarketOrder,
+    MarketTopic, PredictionSource, PublicPolymarket, SkewtapePolymarket, UpstreamUnavailable,
 )
+from .polymarket_translation import HAN, TranslationUnavailable, rules_chinese, translate
 from .provider_permissions import PermissionGate
 from .vendor_config import vendor_order
 
@@ -58,15 +61,69 @@ class PredictionMarket(BaseModel):
     outcomeLabels: tuple[str, str]
 
 
+Amount = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
 class MarketPreview(BaseModel):
     """Directory data only. Never used for settlement, depth, research signals, or alerts."""
     updatedAt: UtcDatetime
     outcomePrices: tuple[Fraction, Fraction] | None
-    volume24h: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None
+    volume24h: Amount | None
+    liquidity: Amount | None
+    priceChange24h: Annotated[float, Field(ge=-1, le=1)] | None = Field(
+        description="First outcome price change as a fraction. Multiply by 100 for percentage points.",
+    )
 
 
 class ListedMarket(PredictionMarket):
     preview: MarketPreview | None
+    totalVolume: Amount | None
+
+
+@dataclass
+class DirectoryPage:
+    markets: list[ListedMarket]
+    next_cursor: str | None
+    provider: Literal["demo", "polymarket", "skewtape"]
+
+
+class MarketSelection(BaseModel):
+    conditionIds: list[Annotated[str, Field(pattern=CONDITION_ID)]] = Field(min_length=1, max_length=50)
+
+    def ids(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(item.lower() for item in self.conditionIds))
+
+
+class ChineseTitle(BaseModel):
+    conditionId: str
+    question: str | None
+    eventSlug: str | None
+    eventTitle: str | None
+
+
+class ChineseRules(BaseModel):
+    conditionId: str
+    original: str
+    translation: str
+
+
+def _localized_titles(markets: list[PredictionMarket]) -> list[ChineseTitle]:
+    missing = list(dict.fromkeys(text for market in markets for text in (market.question, market.eventTitle)
+                                 if text and not HAN.search(text) and re.search("[a-zA-Z]", text)))
+    translated = {}
+    if missing:
+        try:
+            translated = dict(zip(missing, translate(missing), strict=True))
+        except TranslationUnavailable:
+            pass
+
+    def localized(text: str | None) -> str | None:
+        if not text or HAN.search(text):
+            return text
+        return translated.get(text)
+
+    return [ChineseTitle(conditionId=item.conditionId, question=localized(item.question),
+                         eventSlug=item.eventSlug, eventTitle=localized(item.eventTitle)) for item in markets]
 
 
 class HistoryPrice(BaseModel):
@@ -92,6 +149,8 @@ class OutcomeQuote(BaseModel):
     spread: Fraction | None = None
     asOf: UtcDatetime | None = None
     bookAt: UtcDatetime | None = None
+    bestBid: Fraction | None = None
+    bestAsk: Fraction | None = None
     bidSize: float | None = None
     askSize: float | None = None
     tradeAt: UtcDatetime | None = None
@@ -121,8 +180,6 @@ class PredictionDetail(PredictionMarket):
 
 
 class LiveOutcomeQuote(OutcomeQuote):
-    bestBid: Fraction | None = None
-    bestAsk: Fraction | None = None
     lastTradePrice: Fraction | None = None
 
 
@@ -138,7 +195,8 @@ class LiveMarketResolved(BaseModel):
 
 
 class TtlCache[K, V]:
-    def __init__(self, ttl: int, elapsed: Callable[[], float]):
+    def __init__(self, ttl: int, elapsed: Callable[[], float], capacity: int = 256):
+        self.capacity = capacity
         self.ttl = ttl
         self.elapsed = elapsed
         self.values: OrderedDict[K, tuple[float, V]] = OrderedDict()
@@ -153,7 +211,7 @@ class TtlCache[K, V]:
             value = await load()
             self.values[key] = (self.elapsed() + self.ttl, value)
             self.values.move_to_end(key)
-            if len(self.values) > 256:
+            if len(self.values) > self.capacity:
                 self.values.popitem(last=False)
             return value
 
@@ -237,6 +295,10 @@ def _catalog_prices(raw: object) -> tuple[float, float] | None:
         return None
 
 
+def _amount(value: object) -> float | None:
+    return value if type(value) in (int, float) and 0 <= value <= 1e20 else None
+
+
 def _preview(row: dict[str, Any], market: PredictionMarket, now: datetime) -> MarketPreview | None:
     if market.tradingStatus != "open" or not isinstance(row.get("updatedAt"), str):
         return None
@@ -249,13 +311,15 @@ def _preview(row: dict[str, Any], market: PredictionMarket, now: datetime) -> Ma
         or (market.marketEndUtc is not None and market.marketEndUtc <= now)
     ):
         return None
-    volume = row.get("volume24hr")
-    if type(volume) not in (int, float) or not 0 <= volume <= 1e20 or not isfinite(volume):
-        volume = None
+    volume = _amount(row.get("volume24hr"))
+    liquidity = _amount(row.get("liquidityNum"))
     prices = _catalog_prices(row.get("outcomePrices"))
-    if prices is None and volume is None:
+    change = row.get("oneDayPriceChange")
+    if prices is None or type(change) not in (int, float) or not -1 <= change <= 1:
+        change = None
+    if prices is None and volume is None and liquidity is None:
         return None
-    return MarketPreview(updatedAt=stamp, outcomePrices=prices, volume24h=volume)
+    return MarketPreview(updatedAt=stamp, outcomePrices=prices, volume24h=volume, liquidity=liquidity, priceChange24h=change)
 
 
 def valid_price(value: Decimal | None) -> bool:
@@ -329,7 +393,7 @@ class _LiveOutcome:
             label=self.label, assetId=self.asset_id, method=method, price=price, impliedProbability=price,
             spread=spread, reason=reason, asOf=now(), bookAt=self.book.observed_at, tradeAt=self.trade_at,
             bestBid=bid if valid_price(bid) else None, bestAsk=ask if valid_price(ask) else None,
-            lastTradePrice=self.last_trade,
+            bidSize=self.book.bid_size, askSize=self.book.ask_size, lastTradePrice=self.last_trade,
         )
 
 
@@ -354,7 +418,14 @@ class _PredictionVendor:
     ):
         self.source = source
         self.now = now
-        self.markets = TtlCache[str | None, list[dict[str, Any]]](60, elapsed)
+        self.markets = TtlCache[str, list[dict[str, Any]]](60, elapsed)
+        self.selections = TtlCache[tuple[str, ...], list[dict[str, Any]]](60, elapsed, capacity=16)
+        self.titles = TtlCache[tuple[str, ...], list[ChineseTitle]](3600, elapsed, capacity=64)
+        self.trade_samples = TtlCache[tuple, TradeSample](20, elapsed, capacity=24)
+        self.trade_cursors = OrderedDict()
+        self.wallet_cache = TtlCache[tuple, Performance](45, elapsed, capacity=32)
+        self.rankings = TtlCache[Window, list[Trader]](300, elapsed)
+        self.catalog = TtlCache[DirectoryQuery, DirectoryRows](60, elapsed, capacity=32)
         self.resolutions = TtlCache[str, Resolution | dict[str, Any] | None](60, elapsed)
         self.history_cache = TtlCache[tuple[str, str, HistoryInterval], list[HistoryPrice]](120, elapsed)
         if isinstance(source, SkewtapePolymarket):
@@ -363,22 +434,89 @@ class _PredictionVendor:
             self.notes = TtlCache[str, list[str]](60, elapsed)
             self.quotes = TtlCache[tuple[str, str, str], OutcomeQuote](30, elapsed)
 
-    async def list(self, topic: MarketTopic | None = None) -> list[ListedMarket]:
-        if topic is not None:
-            official = self.source
-            if not isinstance(official, PublicPolymarket):
-                return []
-            rows = await self.markets.read(f"topic:{topic}", lambda: official.by_topic(topic))
-        else:
-            rows = await self.markets.read(None, self.source.markets)
+    async def directory(self, query: DirectoryQuery) -> DirectoryPage:
+        source = self.source
+
+        async def load() -> DirectoryRows:
+            if isinstance(source, PublicPolymarket):
+                return await source.directory(query, self.now())
+            if isinstance(source, SkewtapePolymarket):
+                return await source.directory(query)
+            return DirectoryRows(await source.markets())
+
+        page = await self.catalog.read(query, load)
+        provider = "skewtape" if isinstance(source, SkewtapePolymarket) else source.name
+        return DirectoryPage(self._listed(page.rows, query.closed), page.next_cursor, provider)
+
+    def _listed(self, rows: list[dict[str, Any]], closed: bool = False) -> list[ListedMarket]:
         markets = {}
         now = self.now()
         for row in rows:
             if market := market_summary(row, self.source.name):
+                if self.source.name == "demo" and closed and market.tradingStatus != "closed":
+                    continue
                 markets.setdefault(market.conditionId, ListedMarket(
-                    **market.model_dump(), preview=_preview(row, market, now),
+                    **market.model_dump(), preview=_preview(row, market, now), totalVolume=_amount(row.get("volumeNum")),
                 ))
-        return list(markets.values())[:30]
+        return list(markets.values())
+
+    async def wallet_performance(self, wallet, period):
+        return await self.wallet_cache.read((wallet, period), lambda: performance(self.source, wallet, period, self.now()))
+
+    async def leaderboard(self, window: Window) -> list[Trader]:
+        return await self.rankings.read(window, lambda: leaders(self.source, window))
+
+    async def trades(self, condition_id: str | None, minimum: int, minutes: int,
+                     wallet: str | None = None, cursor: str | None = None) -> TradeActivity:
+        # Bind upstream cursors to their original scope and clock. Never slide the window mid-scan.
+        scope = (condition_id, minimum, wallet)
+        start = self.now()
+        upstream = None
+        if cursor:
+            state = self.trade_cursors.get(cursor)
+            if not state or state[:2] != (scope, minutes):
+                raise InvalidCursor
+            start, upstream = state[2:]
+
+        async def load() -> TradeSample:
+            return await read_sample(self.source, start, condition_id, minimum, wallet, upstream)
+
+        sample = await self.trade_samples.read((*scope, cursor), load)
+        page = activity(sample, minutes, minimum)
+        if page.nextCursor:
+            token = token_urlsafe(24)
+            self.trade_cursors[token] = (scope, minutes, page.asOf, page.nextCursor)
+            if len(self.trade_cursors) > 4096:
+                self.trade_cursors.popitem(last=False)
+            page.nextCursor = token
+        return page
+
+    async def selection(self, ids: tuple[str, ...]) -> list[ListedMarket]:
+        source = self.source
+        if isinstance(source, PublicPolymarket):
+            rows = await self.selections.read(ids, lambda: source.selection(ids))
+        elif isinstance(source, DemoPolymarket):
+            rows = await source.markets()
+        else:
+            raise UpstreamUnavailable
+        found = {item.conditionId: item for item in self._listed(rows)}
+        return [found[key] for key in ids if key in found]
+
+    async def chinese_titles(self, ids: tuple[str, ...]) -> list[ChineseTitle]:
+        source = self.source
+        if not isinstance(source, PublicPolymarket):
+            return []
+
+        async def load() -> list[ChineseTitle]:
+            rows = await source.selection(ids, chinese=True)
+            markets = [market for row in rows if (market := market_summary(row, source.name)) and market.conditionId in ids]
+            return await asyncio.to_thread(_localized_titles, markets)
+
+        titles = await self.titles.read(ids, load)
+        # A failed model download must not make the retry button serve cached failures.
+        if any(item.question is None for item in titles) or len(titles) < len(ids):
+            await self.titles.discard(ids)
+        return titles
 
     async def history(self, condition_id: str, outcome: int, interval: HistoryInterval) -> MarketHistory | None:
         source = self.source
@@ -421,6 +559,8 @@ class _PredictionVendor:
             bid, ask = book.bid, book.ask
             fields = {"label": label, "assetId": asset_id, "asOf": collected,
                       "bookAt": book.observed_at,
+                      "bestBid": float(bid) if valid_price(bid) else None,
+                      "bestAsk": float(ask) if valid_price(ask) else None,
                       "bidSize": float(book.bid_size) if book.bid_size is not None else None,
                       "askSize": float(book.ask_size) if book.ask_size is not None else None}
             spread, price, reason = _book_values(bid, ask)
@@ -593,8 +733,8 @@ class _SkewtapeVendor:
             raise UpstreamUnavailable
         return self._vendor
 
-    async def list(self) -> list[ListedMarket]:
-        return await self._current().list()
+    async def directory(self, query: DirectoryQuery) -> DirectoryPage:
+        return await self._current().directory(query)
 
     async def detail(self, condition_id: str) -> PredictionDetail | None:
         return await self._current().detail(condition_id)
@@ -612,24 +752,49 @@ class PredictionMarkets:
         )
 
     async def list(self, topic: MarketTopic | None = None) -> list[ListedMarket]:
-        if topic is not None:
-            # Only Gamma supports these categories. Never present an unrelated fallback as a filtered list.
-            for vendor in self.vendors:
-                if isinstance(vendor, _PredictionVendor) and isinstance(vendor.source, PublicPolymarket):
-                    return await vendor.list(topic)
-            return []
-        reachable = False
+        return (await self.directory(DirectoryQuery(topic=topic))).markets
+
+    async def directory(self, query: DirectoryQuery) -> DirectoryPage:
+        # Never send one provider's cursor to another or replace a filtered page with an unrelated feed.
+        provider = None
+        if query.cursor:
+            prefix, _, token = query.cursor.partition(":")
+            if not token or (prefix == "search") != bool(query.search) or prefix not in ("search", "gamma", "skewtape"):
+                raise InvalidCursor
+            provider = "skewtape" if prefix == "skewtape" else "polymarket"
+            if query.official_only and provider == "skewtape":
+                raise InvalidCursor
+        empty = None
+        failed = False
         for vendor in self.vendors:
-            try:
-                markets = await vendor.list()
-            except UpstreamUnavailable:
+            if isinstance(vendor, _SkewtapeVendor):
+                if query.official_only or provider == "polymarket":
+                    continue
+            elif provider == "skewtape" or (
+                not isinstance(vendor.source, PublicPolymarket) and (provider or query.topic or query.search or query.event)
+            ):
                 continue
-            reachable = True
-            if markets:
-                return markets
-        if not reachable:
+            try:
+                page = await vendor.directory(query)
+            except UpstreamUnavailable:
+                failed = True
+                continue
+            if page.markets or page.next_cursor or provider:
+                return page
+            empty = page
+        if empty is not None:
+            return empty
+        if failed:
             raise UpstreamUnavailable
-        return []
+        if provider:
+            raise InvalidCursor
+        return DirectoryPage([], None, "demo" if isinstance(self.source, DemoPolymarket) else "skewtape")
+
+    def directory_vendor(self) -> _PredictionVendor:
+        for vendor in self.vendors:
+            if isinstance(vendor, _PredictionVendor) and isinstance(vendor.source, (PublicPolymarket, DemoPolymarket)):
+                return vendor
+        raise UpstreamUnavailable
 
     async def history(self, condition_id: str, outcome: int, interval: HistoryInterval) -> MarketHistory | None:
         for vendor in self.vendors:
@@ -747,10 +912,8 @@ class PredictionMarkets:
                                 changed.add(change.asset_id)
                     elif (outcome := outcomes.get(payload.asset_id)) is not None:
                         if isinstance(event, MarketBookEvent):
-                            bid = max((level.price for level in payload.bids if level.size > 0 and valid_price(level.price)), default=None)
-                            ask = min((level.price for level in payload.asks if level.size > 0 and valid_price(level.price)), default=None)
-                            # The book snapshot can repeat one last trade price across both tokens.
-                            accepted = outcome.set_book(Book(bid, ask, payload.timestamp))
+                            # A snapshot can repeat one last trade price across both tokens.
+                            accepted = outcome.set_book(Book.from_snapshot(payload))
                         elif isinstance(event, MarketBestBidAskEvent):
                             accepted = outcome.top(payload.best_bid, payload.best_ask, payload.timestamp)
                         elif isinstance(event, MarketLastTradePriceEvent):
@@ -807,12 +970,90 @@ Service = Annotated[PredictionMarkets, Depends(get_prediction_markets)]
 UNAVAILABLE = {"model": ApiError, "description": "Official market metadata unavailable (prediction_markets_unavailable)."}
 
 
-@router.get("/prediction-markets", responses={503: UNAVAILABLE}, summary="List binary prediction markets")
-async def list_prediction_markets(service: Service, topic: MarketTopic | None = None) -> list[ListedMarket]:
+@router.get("/prediction-markets", summary="List binary prediction markets", responses={
+    200: {"headers": {
+        "X-Next-Cursor": {"schema": {"type": "string"}, "description": "Pass unchanged as the cursor parameter. Absent on last page."},
+        "X-Market-Provider": {"schema": {"type": "string", "enum": ["polymarket", "skewtape", "demo"]}},
+    }},
+    400: {"model": ApiError, "description": "Invalid cursor or incompatible filters."},
+    503: UNAVAILABLE,
+})
+async def list_prediction_markets(
+    service: Service, response: Response, topic: MarketTopic | None = None,
+    order: MarketOrder = "default", closed: bool = False,
+    search: Annotated[str, Query(max_length=120, description="Search official events in relevance order.")] = "",
+    event: Annotated[str | None, Query(pattern=r"^[a-zA-Z0-9_-]{1,255}$", description="Exact official event slug.")] = None,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=2048)] = None,
+) -> list[ListedMarket]:
+    if (event and (search.strip() or topic or cursor)) or ((event or search.strip()) and order != "default"):
+        raise HTTPException(400, "invalid_market_filters")
     try:
-        return await service.list(topic)
+        page = await service.directory(DirectoryQuery(
+            topic=topic, order=order, closed=closed, search=search.strip(), event=event,
+            cursor=unquote(cursor) if cursor else None,
+        ))
+    except InvalidCursor as error:
+        raise HTTPException(400, "invalid_market_cursor") from error
     except UpstreamUnavailable as error:
         raise HTTPException(503, "prediction_markets_unavailable") from error
+    response.headers["X-Market-Provider"] = page.provider
+    if page.next_cursor:
+        response.headers["X-Next-Cursor"] = quote(page.next_cursor, safe=":")
+    return page.markets
+
+
+class MarketMovers(BaseModel):
+    source: Literal["demo", "polymarket"]
+    asOf: UtcDatetime
+    markets: list[ListedMarket]
+
+
+@router.get("/prediction-markets/movers", responses={503: UNAVAILABLE})
+async def market_movers(service: Service, topic: MarketTopic | None = None) -> MarketMovers:
+    try:
+        vendor = service.directory_vendor()
+        pages = await asyncio.gather(*(vendor.directory(DirectoryQuery(order=order, topic=topic))
+                                       for order in ("rising", "falling")))
+    except UpstreamUnavailable as error:
+        raise HTTPException(503, "prediction_markets_unavailable") from error
+    rows = {row.conditionId: row for page in pages for row in page.markets
+            if row.preview and row.preview.priceChange24h is not None and row.tradingStatus == "open"}
+    return MarketMovers(source=vendor.source.name, asOf=vendor.now(),
+                        markets=sorted(rows.values(), key=lambda row: abs(row.preview.priceChange24h), reverse=True))
+
+
+@router.post("/prediction-markets/selection", responses={503: UNAVAILABLE})
+async def selected_markets(selection: MarketSelection, service: Service) -> list[ListedMarket]:
+    try:
+        return await service.directory_vendor().selection(selection.ids())
+    except UpstreamUnavailable as error:
+        raise HTTPException(503, "prediction_markets_unavailable") from error
+
+
+@router.post("/prediction-markets/titles-zh", responses={503: UNAVAILABLE})
+async def chinese_titles(selection: MarketSelection, service: Service) -> list[ChineseTitle]:
+    try:
+        return await service.directory_vendor().chinese_titles(selection.ids())
+    except UpstreamUnavailable as error:
+        raise HTTPException(503, "prediction_markets_unavailable") from error
+
+
+@router.get("/prediction-markets/{conditionId}/rules-zh", responses={
+    404: {"model": ApiError, "description": "Original rules unavailable."},
+    503: {"model": ApiError, "description": "Market or local translation unavailable."},
+})
+async def translate_rules(conditionId: Annotated[str, Path(pattern=CONDITION_ID)], service: Service) -> ChineseRules:
+    try:
+        detail = await service.detail(conditionId.lower())
+        if not detail or not detail.rulesText:
+            raise HTTPException(404, "prediction_rules_not_found")
+        original = detail.rulesText
+        translated = original if detail.source == "demo" else await asyncio.to_thread(rules_chinese, original)
+        return ChineseRules(conditionId=detail.conditionId, original=original, translation=translated)
+    except UpstreamUnavailable as error:
+        raise HTTPException(503, "prediction_markets_unavailable") from error
+    except TranslationUnavailable as error:
+        raise HTTPException(503, "prediction_translation_unavailable") from error
 
 
 @router.get(

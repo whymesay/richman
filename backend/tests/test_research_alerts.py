@@ -11,11 +11,13 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.demo import DemoUsEquityProvider
-from backend.polymarket import PredictionMarkets
+from backend.polymarket import PredictionDetail, PredictionMarkets
 from backend.polymarket_source import DEMO_OPEN, DEMO_SETTLED, DemoPolymarket
 from backend.research_earnings_archive import EarningsCalendar, EarningsCalendarRow, EarningsSourceCheck
 from backend.research_sources import MacroPoint, SourceBatch, _series
 from backend.research_store import ResearchStore
+from backend.research_market_push import deliver_pending
+from backend.research_push import PushDelivery
 
 
 ROOT = "/api/v1/research"
@@ -81,6 +83,309 @@ class AlertTest(TestCase):
 
     def state(self, client):
         return client.get(ALERTS).raise_for_status().json()
+
+    def test_consensus_counts_distinct_live_buyers_per_outcome_and_pushes_once(self):
+        from backend.polymarket_activity import TradeSample, demo_wallet, fixture
+        from backend.polymarket_archive import archive
+
+        client = self.client()
+        draft = dict(kind="wallet_consensus", name="共识", windowMinutes=5, threshold=500, minWallets=2)
+        self.assertEqual(client.post(ALERTS, json=draft).json()["detail"], "consensus_requires_live")
+        self.engine.active_prediction_order = ("polymarket",)
+        self.enterContext(patch.object(self.app.state.prediction_markets.source, "name", "polymarket"))
+        for bad in (dict(minWallets=1), dict(threshold=-10), dict(windowMinutes=10), dict(side="BUY")):
+            self.assertEqual(client.post(ALERTS, json=draft | bad).status_code, 422)
+        base = "/api/v1/prediction-markets"
+        for i in range(2):
+            client.put(base + "/wallets/" + demo_wallet(i), json={"name": f"鲸鱼{i}"}).raise_for_status()
+        rule = client.post(ALERTS, json=draft).raise_for_status().json()
+        path = ALERTS + "/" + rule["id"]
+        push = dict(endpoint="https://fcm.googleapis.com/fcm/send/consensus", keys=dict(auth="b" * 16, p256dh="a" * 32))
+        client.put(ALERTS + "/market-push", json=push).raise_for_status()
+        self.now += timedelta(minutes=2)
+        buy = fixture(self.now, None, 0, None).trades[0]
+        other = buy.model_copy(update={"wallet": demo_wallet(1), "id": "other"})
+        rows = [buy, buy, buy.model_copy(update={"id": "repeat"}),
+                other.model_copy(update={"id": "opposite", "outcomeIndex": 1, "outcome": "No"}),
+                other.model_copy(update={"id": "sale", "side": "SELL"}),
+                other.model_copy(update={"id": "small", "amount": 499}),
+                other.model_copy(update={"id": "old", "tradedAt": self.now - timedelta(minutes=3)})]
+
+        async def read(source, now, condition, minimum, wallet, cursor):
+            return TradeSample(source="polymarket", asOf=now, hasMore=False,
+                               trades=[row for row in rows if row.wallet == wallet])
+
+        self.enterContext(patch("backend.polymarket_consensus.read_sample", read))
+        self.enterContext(patch("backend.research_trade_alerts.read_sample", read))
+
+        def check():
+            return client.post(ALERTS + "/check-markets").raise_for_status().json()["triggered"]
+
+        archive(self.engine.store, TradeSample(source="polymarket", asOf=self.now, hasMore=False, trades=[other]))
+        self.assertEqual(check(), 0)
+        self.assertEqual(client.get(base + "/consensus?minimum=500").json()["signals"], [])
+        rows.append(other)
+        self.assertEqual(check(), 1)
+        self.assertEqual(check(), 0)
+        signal = client.get(base + "/consensus?minimum=500").json()["signals"][0]
+        self.assertEqual(len(signal["buyers"]), 2)
+        self.assertEqual(signal["amount"], 3 * buy.amount)
+        self.assertEqual(self.state(client)["history"][0]["conditionId"], DEMO_OPEN)
+        with patch.object(self.engine.web_push, "deliver", return_value=PushDelivery("a", True)) as send:
+            deliver_pending(self.engine)
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.args[1]["kind"], "wallet_consensus")
+            self.assertIn("2 个钱包", send.call_args.args[1]["body"])
+        self.now += timedelta(minutes=6)
+        self.assertEqual(check(), 0)
+        rows.extend([row.model_copy(update={"id": row.id + "2", "tradedAt": self.now}) for row in (buy, other)])
+        self.assertEqual(check(), 1)
+        client.patch(path, json={"enabled": False}).raise_for_status()
+        self.now += timedelta(seconds=5)
+        client.patch(path, json={"enabled": True}).raise_for_status()
+        self.assertEqual(check(), 0)
+        client.delete(base + "/wallets/" + demo_wallet(1)).raise_for_status()
+        self.assertEqual(client.get(base + "/consensus").json()["signals"], [])
+
+    def test_watched_wallet_background_resumes_backfill_and_reopens_archive(self):
+        from backend.polymarket_activity import TradeSample, fixture
+        from backend.polymarket_archive import history
+
+        client = self.client()
+        self.enterContext(patch.object(self.app.state.prediction_markets.source, "name", "polymarket"))
+        base = "/api/v1/prediction-markets"
+        fill = fixture(self.now, None, 0, None).trades[0]
+        address = base + "/wallets/" + fill.wallet
+        client.put(address, json={"name": "观察"}).raise_for_status()
+        cursors = []
+
+        async def read(source, now, condition, minimum, wallet, cursor):
+            self.assertEqual((wallet, minimum), (fill.wallet, 0))
+            cursors.append(cursor)
+            if cursor == "5" and cursors.count("5") == 1:
+                raise TimeoutError
+            index = int(cursor or 0)
+            row = fill.model_copy(update={"id": str(index), "tradedAt": fill.tradedAt - timedelta(hours=index)})
+            return TradeSample(source="polymarket", asOf=now, trades=[row],
+                               nextCursor=str(index + 1) if index < 11 else None, hasMore=index < 11)
+
+        self.enterContext(patch("backend.research_trade_alerts.read_sample", read))
+        for _ in range(2):
+            # Replace the in-memory worker as on restart. The SQLite checkpoint must survive.
+            self.engine.trade_alerts = type(self.engine.trade_alerts)(self.engine)
+            client.post(ALERTS + "/check-markets").raise_for_status()
+            self.now += timedelta(seconds=31)
+        self.assertEqual(cursors[-2:], ["10", "11"])
+        self.assertEqual(cursors.count("5"), 2)
+        self.assertEqual(cursors.count("4"), 1)
+        self.assertEqual(len(self.state(client)["history"]), 0)
+        client.delete(address).raise_for_status()
+        calls = len(cursors)
+        client.post(ALERTS + "/check-markets").raise_for_status()
+        self.assertEqual(len(cursors), calls)
+        archive = ResearchStore(self.path)
+        self.addCleanup(archive.close)
+        result = history(archive, "polymarket", self.now, 1440, 0, None, fill.wallet, None)
+        self.assertEqual(sum(row.count for row in result.buckets), 12)
+        self.assertEqual(result.buckets[-1].cumulative, 12 * fill.amount)
+
+    def test_large_trades_cross_pages_fire_per_fill_and_never_replay_on_resume(self):
+        from backend.polymarket_activity import TradeSample, fixture
+
+        client = self.client()
+        draft = dict(kind="large_trade", name="鲸鱼", wallet="0x" + "A" * 40, threshold=1000, side="BUY")
+        self.assertEqual(client.post(ALERTS, json=draft).json()["detail"], "large_trade_requires_live")
+        self.engine.active_prediction_order = ("polymarket",)
+        for bad in ({"wallet": "0x123"}, {"side": "BOTH"}, {"threshold": 9}, {"threshold": 101.1}, {"outcome": "No"}):
+            self.assertEqual(client.post(ALERTS, json=draft | bad).status_code, 422)
+        rule = client.post(ALERTS, json=draft).raise_for_status().json()
+        path = ALERTS + "/" + rule["id"]
+        push = dict(endpoint="https://fcm.googleapis.com/fcm/send/example", keys=dict(auth="b" * 16, p256dh="a" * 32))
+        client.put(ALERTS + "/market-push", json=push).raise_for_status()
+        self.now += timedelta(seconds=90)
+        fill = fixture(self.now, None, 0, None).trades[0]
+        second = fill.model_copy(update={"id": "second"})
+        first = [fill, fill.model_copy(update={"id": "sell", "side": "SELL"}),
+                 fill.model_copy(update={"id": "small", "amount": 999}),
+                 fill.model_copy(update={"id": "old", "tradedAt": self.now - timedelta(minutes=2)})]
+        calls = []
+
+        async def read(source, now, condition, minimum, wallet, cursor):
+            calls.append((minimum, wallet, cursor))
+            return TradeSample(source="polymarket", asOf=now, trades=[fill, second] if cursor else first,
+                               nextCursor=None if cursor else "more", hasMore=not cursor)
+
+        self.enterContext(patch("backend.research_trade_alerts.read_sample", read))
+        self.enterContext(patch.object(self.app.state.prediction_markets.source, "name", "polymarket"))
+
+        def check():
+            return client.post(ALERTS + "/check-markets").raise_for_status().json()["triggered"]
+
+        self.assertEqual(check(), 2)
+        self.assertEqual(calls, [(1000, fill.wallet, None), (1000, fill.wallet, "more")])
+        self.assertEqual(check(), 0)
+        self.assertEqual(len(self.state(client)["history"]), 2)
+        with patch.object(self.engine.web_push, "deliver", return_value=PushDelivery("a", True)) as send:
+            deliver_pending(self.engine)
+            self.assertEqual(send.call_count, 2)
+            notification = send.call_args.args[1]
+            self.assertEqual(notification["kind"], "large_trade")
+            self.assertEqual(notification["url"], "/prediction-markets/" + DEMO_OPEN)
+            self.assertIn("18,800.00", notification["body"])
+        client.patch(path, json={"enabled": False}).raise_for_status()
+        first.append(fill.model_copy(update={"id": "paused", "tradedAt": self.now}))
+        self.now += timedelta(minutes=1)
+        client.patch(path, json={"enabled": True}).raise_for_status()
+        self.assertEqual(check(), 0)
+        self.now += timedelta(seconds=30)
+        first.append(fill.model_copy(update={"id": "new", "tradedAt": self.now}))
+        self.assertEqual(check(), 1)
+        self.run_report(client)
+        self.assertEqual(len(self.state(client)["history"]), 3)
+
+    def test_market_move_uses_fresh_samples_deduplicates_and_resets_after_pause(self):
+        client = self.client()
+        detail = PredictionDetail.model_validate(client.get("/api/v1/prediction-markets/" + DEMO_OPEN).json())
+        detail.marketEndUtc = self.now + timedelta(hours=1)
+        detail.source = "polymarket"
+        quote = detail.outcomes[0]
+        quote.method, quote.spread = "midpoint", .02
+        quote.bidSize = quote.askSize = 5
+        quote.bookAt = quote.asOf = self.now
+        quote.price = quote.impliedProbability = .40
+
+        async def read(condition, outcome):
+            self.assertEqual((condition, outcome), (DEMO_OPEN, "Yes"))
+            return detail
+
+        self.enterContext(patch.object(self.app.state.prediction_markets, "probability_detail", read))
+        args = dict(conditionId=DEMO_OPEN, outcome="Yes", threshold=.05, windowMinutes=5)
+        rule = self.add(client, "probability_move", **args)
+        self.assertIn("基准 40.00%", rule["lastObservation"])
+        path = ALERTS + "/" + rule["id"]
+
+        def check(price, minutes=1):
+            self.now += timedelta(minutes=minutes)
+            quote.bookAt = quote.asOf = self.now
+            quote.impliedProbability = quote.price = price
+            return client.post(ALERTS + "/check-markets", headers={"X-Richman-Action": "research"}).raise_for_status().json()
+
+        self.assertEqual(check(.45)["triggered"], 1)
+        self.assertEqual(check(.46, 0)["unchanged"], 1)
+        quote.bidSize = None
+        self.assertEqual(check(.40)["unavailable"], 1)
+        quote.bidSize = 1
+        self.assertEqual(check(.47)["triggered"], 0)
+        self.assertEqual(check(.34)["triggered"], 1)
+        self.assertIn("-6.00", self.state(client)["history"][0]["observation"])
+        self.assertEqual(check(.60, 6)["triggered"], 0)
+        self.assertEqual(check(.61)["triggered"], 0)
+        client.patch(path, json={"enabled": False}).raise_for_status()
+        self.assertEqual(check(.8)["checked"], 0)
+        client.patch(path, json={"enabled": True}).raise_for_status()
+        self.assertEqual(check(.9)["triggered"], 0)
+        self.assertEqual(check(.8)["triggered"], 1)
+        detail.tradingStatus = "closed"
+        self.assertEqual(check(.35)["closed"], 1)
+        self.assertFalse(self.state(client)["rules"][0]["enabled"])
+        self.assertEqual(len(self.state(client)["history"]), 3)
+        self.assertEqual(self.state(client)["history"][0]["conditionId"], DEMO_OPEN)
+
+    def test_market_move_scheduler_restores_baseline_without_report_or_page(self):
+        client = self.client()
+        detail = PredictionDetail.model_validate(client.get("/api/v1/prediction-markets/" + DEMO_OPEN).json())
+        detail.marketEndUtc = self.now + timedelta(hours=1)
+        detail.source = "polymarket"
+        quote = detail.outcomes[1]
+        quote.method, quote.spread = "midpoint", .02
+        quote.bidSize = quote.askSize = 5
+        quote.bookAt = quote.asOf = self.now
+        quote.price = quote.impliedProbability = .75
+        with patch.object(self.app.state.prediction_markets, "probability_detail", return_value=detail):
+            for comparison in ("gte", "lte"):
+                self.add(client, "probability_move", conditionId=DEMO_OPEN, comparison=comparison,
+                         outcome=quote.label, threshold=.05, windowMinutes=15)
+        client.close()
+        self.now += timedelta(minutes=1)
+        quote.bookAt = quote.asOf = self.now
+        quote.price = quote.impliedProbability = .68
+
+        app = create_app(self.provider, research_store=ResearchStore(self.path), research_automatic=False)
+        app.state.research.now = lambda: self.now
+        worker = app.state.research.market_alerts
+        check = worker.check
+        done = Event()
+
+        async def checked(markets):
+            result = await check(markets)
+            done.set()
+            return result
+
+        with (patch.dict("os.environ", {"RICHMAN_PREDICTION_VENDORS": "polymarket"}),
+              patch.object(PredictionMarkets, "probability_detail", return_value=detail) as fetch,
+              patch.object(worker, "check", checked), TestClient(app) as restarted):
+            self.assertTrue(done.wait(3))
+            fetch.assert_awaited_once_with(DEMO_OPEN, quote.label)
+            hits = self.state(restarted)["history"]
+            self.assertEqual(len(hits), 1)
+            self.assertIn("下跌", hits[0]["conditionLabel"])
+            self.assertIn("-7.00", hits[0]["observation"])
+
+    def test_market_push_is_opt_in_per_device_retries_and_does_not_share_autopilot(self):
+        client = self.client()
+        path = ALERTS + "/market-push"
+        first = dict(endpoint="https://fcm.googleapis.com/fcm/send/testing", keys=dict(auth="b" * 16, p256dh="a" * 32))
+        second = first | {"endpoint": "https://web.push.apple.com/other"}
+        self.assertFalse(client.get(path).json()["enabled"])
+        self.engine.active_prediction_order = ("polymarket",)
+        self.assertTrue(client.get(path).json()["enabled"])
+        self.assertEqual(client.put(path, json=first | {"endpoint": "http://localhost/test"}).status_code, 422)
+        self.assertFalse(client.post(path + "/status", json=first).json()["registered"])
+        client.put(ROOT + "/autopilot/push/subscription", json=second).raise_for_status()
+        self.assertFalse(client.post(path + "/status", json=second).json()["registered"])
+        self.assertTrue(client.put(path, json=first).raise_for_status().json()["registered"])
+        self.assertEqual(self.engine.web_push.count(), 1)
+        detail = PredictionDetail.model_validate(client.get("/api/v1/prediction-markets/" + DEMO_OPEN).json())
+        detail.marketEndUtc = self.now + timedelta(hours=1)
+        detail.source = "polymarket"
+        quote = detail.outcomes[0]
+        quote.method, quote.spread, quote.bidSize, quote.askSize = "midpoint", .02, 5, 5
+        quote.bookAt = quote.asOf = self.now
+        quote.price = quote.impliedProbability = .40
+        with patch.object(self.app.state.prediction_markets, "probability_detail", return_value=detail):
+            self.add(client, "probability_move", conditionId=DEMO_OPEN, outcome="Yes", threshold=.05, windowMinutes=5)
+            self.now += timedelta(minutes=1)
+            quote.bookAt = quote.asOf = self.now
+            quote.price = quote.impliedProbability = .50
+            self.assertEqual(client.post(ALERTS + "/check-markets").raise_for_status().json()["triggered"], 1)
+        client.put(path, json=second).raise_for_status()
+        with patch.object(self.engine.web_push, "deliver", side_effect=[
+            PushDelivery("a", False), PushDelivery("a", True), PushDelivery("b", False, gone=True),
+        ]) as send:
+            deliver_pending(self.engine)
+            self.assertTrue(client.post(path + "/status", json=first).json()["failed"])
+            self.assertEqual(send.call_args.args[0]["endpoint"], first["endpoint"])
+            self.assertEqual(send.call_args.args[1]["url"], "/prediction-markets/" + DEMO_OPEN)
+            self.assertIn("+10.00", send.call_args.args[1]["body"])
+            deliver_pending(self.engine)
+            self.assertEqual(send.call_count, 1)
+            self.now += timedelta(seconds=60)
+            deliver_pending(self.engine)
+            deliver_pending(self.engine)
+            self.assertEqual(send.call_count, 2)
+            self.assertFalse(client.post(path + "/status", json=first).json()["failed"])
+            self.assertTrue(client.request("DELETE", ROOT + "/autopilot/push/subscription", json=second).json()["keepSubscription"])
+            self.assertEqual(client.post(path + "/test", json=second).json()["removed"], 1)
+            self.assertFalse(client.post(path + "/status", json=second).json()["registered"])
+            self.assertFalse(client.request("DELETE", path, json=first).json()["registered"])
+            self.assertEqual(client.post(path + "/test", json=first).status_code, 409)
+
+    def test_market_move_rejects_invalid_parameters_and_demo(self):
+        client = self.client()
+        draft = dict(kind="probability_move", name="异动", conditionId=DEMO_OPEN, outcome="Yes", threshold=.05, windowMinutes=5)
+        for change in ({"threshold": 0}, {"threshold": 5}, {"windowMinutes": None}, {"windowMinutes": 7}):
+            self.assertEqual(client.post(ALERTS, json=draft | change).status_code, 422)
+        self.assertEqual(client.post(ALERTS, json=draft).json()["detail"], "market_move_requires_live")
 
     def test_all_five_kinds_use_archived_evidence_and_survive_restart(self):
         client = self.client()

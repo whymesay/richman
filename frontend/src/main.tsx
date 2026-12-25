@@ -11,8 +11,8 @@ import {
 } from 'react-router';
 import type { Location, ShouldRevalidateFunctionArgs } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
-import { loadMarketDetail, loadMarketList } from './prediction-markets/api';
-import { marketListPath } from './prediction-markets/contract';
+import { loadActivity, loadMarketDetail, loadMarketList, revalidateActivity, revalidateMarketList } from './prediction-markets/api';
+import { activityPath, marketListPath } from './prediction-markets/contract';
 import { MarketBackLink, restoreMarketListFocus } from './prediction-markets/navigation';
 import { loadInstruments, loadMarketBoard, loadOverview, readInstruments } from './stocks/api';
 import type { InstrumentDetail } from './stocks/api';
@@ -810,7 +810,14 @@ const router = createBrowserRouter([
         loader: loadMarketList,
         lazy: page(async () => (await import('./prediction-markets/MarketList')).MarketListPage),
         errorElement: <MarketRouteError />,
-        shouldRevalidate: revalidateFor('topic'),
+        shouldRevalidate: revalidateMarketList,
+      },
+      {
+        path: activityPath,
+        loader: loadActivity,
+        lazy: page(async () => (await import('./prediction-markets/MarketActivity')).MarketActivityPage),
+        errorElement: <MarketRouteError />,
+        shouldRevalidate: revalidateActivity,
       },
       {
         path: `${marketListPath}/:conditionId`,

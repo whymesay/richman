@@ -32,6 +32,9 @@ from .polymarket import PREDICTION_VENDORS, PredictionMarkets
 from .polymarket_source import DEMO_OPEN, UpstreamUnavailable
 from .research_agent_acp import ACPResearchModel
 from .research_agent_news import report_news
+from .research_market_alerts import MarketAlerts
+from .polymarket_consensus import ConsensusMonitor
+from .research_trade_alerts import TradeAlerts
 from .research_quote_alerts import QuoteAlerts, QuoteReader
 from .research_alerts import AlertQuote, active_alerts, alert_quotes, evaluate_earnings_alerts
 from .research_analysis import (
@@ -188,6 +191,9 @@ class ResearchEngine:
         self.sources = sources if sources is not None else self._configured_sources()
         self.now = clock or (lambda: datetime.now(UTC))
         offline = demo_data_enabled() or store.read_only
+        self.market_alerts = MarketAlerts(self)
+        self.trade_alerts = TradeAlerts(self)
+        self.consensus = ConsensusMonitor(self)
         self.quote_alerts = QuoteAlerts(self, None if offline else quote_reader)
         self.news_archive = NewsArchive(store, self.integrations, lambda: self.now(), offline=offline,
                                         public_store=self.public_store)
@@ -457,6 +463,14 @@ class ResearchEngine:
         self._settings_changed = lambda: loop.call_soon_threadsafe(start_enabled)
         try:
             start_enabled()
+            if "polymarket" in (self.active_prediction_order or ()) and not self.store.read_only:
+                start("market-alerts", self.market_alerts.run, markets)
+                start("wallet-consensus", self.consensus.run, markets)
+                start("trade-alerts", self.trade_alerts.run, markets)
+                if self.web_push and self.web_push.enabled:
+                    from .research_market_push import market_push_loop
+
+                    start("market-push", market_push_loop, self)
             if not self.news_archive.offline:
                 start("news", self.news_archive.run)
                 start("quotes", self.quote_alerts.run)

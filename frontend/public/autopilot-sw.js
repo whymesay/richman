@@ -12,7 +12,9 @@ self.addEventListener('activate', event => {
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   event.waitUntil((async () => {
-    const target = new URL('/autopilot', self.location.origin).href;
+    const path = event.notification.data?.url;
+    const allowed = path === '/alerts' || /^\/prediction-markets\/0x[a-f0-9]{64}$/i.test(path);
+    const target = new URL(allowed ? path : '/autopilot', self.location.origin).href;
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of windows) {
       if ('focus' in client) {
@@ -33,7 +35,10 @@ self.addEventListener('push', event => {
   const title = payload.title || 'Richman · 自动驾驶提醒';
   event.waitUntil(self.registration.showNotification(title, {
     body: payload.body || '有新的自动驾驶线索需要复核。',
-    tag: payload.notificationId ? `richman-autopilot-${payload.notificationId}` : 'richman-autopilot',
+    icon: '/brand/richman-mark.png',
+    tag: payload.kind === 'probability_move' || payload.kind === 'large_trade' || payload.kind === 'wallet_consensus' || payload.kind === 'market_test'
+      ? `richman-market-${payload.notificationId || 'test'}`
+      : payload.notificationId ? `richman-autopilot-${payload.notificationId}` : 'richman-autopilot',
     renotify: false,
     data: { url: payload.url || '/autopilot' },
   }));

@@ -22,6 +22,7 @@ from .research_agent_archive import MAX_AGE, read_agent_result
 from .research_claude import CLAUDE_SCHEMA
 from .research_radar_store import RADAR_SCHEMA
 from .research_public import PUBLIC_SCHEMA
+from .polymarket_archive import SCHEMA as MARKET_ARCHIVE_SCHEMA
 from .research_alerts import ALERT_SCHEMA, evaluate_alerts
 from .research_macro_events import CpiSourceStatus, Release, Snapshot
 from .research_analysis import (
@@ -572,7 +573,7 @@ class ResearchStore:
                 if self.path is not None:
                     db.execute("PRAGMA journal_mode = WAL")
                 db.executescript(SCHEMA + COMPANY_SCHEMA + cpi_archive.SCHEMA + EARNINGS_SCHEMA + POSITIONS_SCHEMA
-                                 + ALERT_SCHEMA + WEALTH_SCHEMA + CASHFLOW_SCHEMA + PUBLIC_SCHEMA + CLAUDE_SCHEMA + RADAR_SCHEMA
+                                 + ALERT_SCHEMA + MARKET_ARCHIVE_SCHEMA + WEALTH_SCHEMA + CASHFLOW_SCHEMA + PUBLIC_SCHEMA + CLAUDE_SCHEMA + RADAR_SCHEMA
                                  + NEWS_SCHEMA)
                 with db:
                     db.execute("BEGIN IMMEDIATE")

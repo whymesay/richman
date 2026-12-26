@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>看空判断与组合回报 · Richman 样本外复核</title>
+<style>
+:root{color-scheme:light;--ink:#142f32;--muted:#506666;--rule:#d5dfd9;--teal:#007567;--rust:#af4422;--soft:#e7f2eb;--paper:#fffefa;--navy:#274d99}
+*{box-sizing:border-box}
+body{margin:0;background:#f2f4ef;color:var(--ink);font:15px/1.65 system-ui,-apple-system,"PingFang SC","Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1180px,94%);margin:auto;padding:24px 0 44px}
+header,nav,.row,.tags,.toggles,.pager,.legend,.sig{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row,.pager{justify-content:space-between}
+header{border-bottom:1px solid #91a69b;padding-bottom:16px}
+.sig{gap:9px;font-weight:650;font-size:16px}
+.sig b{font-size:18px;letter-spacing:.08em}
+small,footer,.muted,.legend,.row span{font-size:13px;color:var(--muted)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(26px,3vw,40px);line-height:1.35;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:18px;line-height:1.5}
+.intro{margin:26px 0 19px}
+.intro p{margin-top:8px;color:var(--muted)}
+button,input{font:inherit;color:inherit;accent-color:var(--teal);cursor:pointer}
+button{padding:7px 13px;background:var(--paper);border:1px solid #b5c7bf;border-radius:7px;font-weight:550}
+button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:white}
+button:disabled{opacity:.5;cursor:default}
+button:not(:disabled):hover{border-color:var(--teal);box-shadow:0 1px 3px #153e3222}
+:focus-visible{outline:3px solid #4284d2;outline-offset:3px}
+nav{gap:8px}
+nav span{margin-left:auto;font-weight:600}
+.metric{display:grid;grid-template-columns:repeat(4,1fr);background:var(--ink);border-radius:12px;color:white;margin:16px 0;padding:19px 0}
+.metric>div{padding:0 22px;border-left:1px solid #ffffff30}
+.metric>div:first-child{border:none}
+.metric small{display:block;color:#c7dcd8}
+.metric strong{display:block;font-size:clamp(24px,2.5vw,34px);line-height:1.5;font-weight:560;letter-spacing:-.035em}
+#edge{color:#ffc596}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 306px;gap:16px}
+article,aside{border:1px solid var(--rule);background:var(--paper);border-radius:12px;padding:20px;min-width:0}
+.legend{gap:9px 16px;margin:12px 0 0}
+.legend span{display:flex;gap:6px;align-items:center}
+.legend i{display:inline-block;width:18px;height:0;border-top:3px solid var(--c)}
+.legend span:nth-child(3) i{border-top-style:dashed}
+#plot{width:100%;display:block;height:270px;overflow:visible;touch-action:pan-y;cursor:crosshair}
+input[type=range]{display:block;width:100%;margin:4px 0;height:27px}
+.pager{font-size:13px;gap:8px}
+.pager button{padding:4px 9px;min-width:36px}
+#period{font-weight:650}
+#inspect{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px;margin:12px 0 2px;padding:12px;background:#edf2ee;border-radius:7px}
+#inspect span{display:block;color:var(--muted);font-size:12px}
+#inspect b{font-size:17px}
+label{display:block;margin:14px 0}
+output{color:var(--teal);font-weight:700;font-size:18px}
+.toggles{gap:8px;margin:12px 0 16px}
+.toggles button{font-size:14px;flex:1 0 auto;padding:6px 9px}
+hr{border:0;border-top:1px solid var(--rule);margin:17px 0}
+.note{font-size:14px;margin-top:8px}
+.warn{color:var(--rust)}
+.good{color:var(--teal)}
+.section{margin-top:16px}
+table{border-collapse:collapse;text-align:right;width:100%;margin-top:14px}
+th,td{border-top:1px solid var(--rule);padding:10px 14px}
+th{font-size:13px;color:var(--muted);font-weight:550}
+tr>*:first-child{text-align:left}
+td:first-child{font-weight:550}
+tr.highlight{background:var(--soft)}
+tr.highlight td{font-weight:680}
+td:last-child{font-weight:650}
+.analysis{display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:8px 0 3px}
+.analysis p{margin-top:5px;font-size:14px;color:var(--muted)}
+.analysis b{color:var(--ink)}
+.analysis h2{font-size:16px}
+.rankrow{display:grid;grid-template-columns:110px minmax(115px,1fr) 230px;align-items:center;gap:18px;padding:6px 0}
+.track{height:23px;background:linear-gradient(90deg,transparent 49.8%,#617575 49.8% 50.2%,transparent 50.2%),linear-gradient(transparent 47%,#d5dfd9 47% 53%,transparent 53%);position:relative}
+.track i,.track b{position:absolute;top:50%;transform:translateY(-50%);border-radius:8px;background:#81bdb2;height:6px}
+.track b{height:13px;width:13px;transform:translate(-50%,-50%);background:var(--teal);border:1px solid white}
+.rankrow small{text-align:right}
+#qualityList{margin:14px 0}
+#qualityList .rankrow:last-child{font-weight:500;font-size:12px;color:var(--muted);padding:0}
+#qualityList .rankrow:last-child div{display:flex;justify-content:space-between}
+footer{margin:22px 0 0;border-top:1px solid #afc2b7;padding-top:14px}
+footer p{margin-bottom:6px}
+a{color:#046d63;text-underline-offset:3px}
+@media(max-width:920px){
+  .layout{grid-template-columns:1fr}
+  .metric>div{padding:0 14px}
+  aside{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:8px 30px}
+  aside h2,aside hr,aside p{grid-column:1/-1}
+  aside hr,label{margin:4px 0}
+  aside .toggles{margin:0}
+}
+@media(max-width:650px){
+  body{font-size:14px}
+  main{padding:14px 0 22px;width:calc(100% - 26px)}
+  header{gap:5px}
+  .sig,.sig b{font-size:15px}
+  .intro{margin:17px 0}
+  .metric{grid-template-columns:1fr 1fr;gap:15px 0;padding:14px 0;margin:12px 0}
+  .metric>div{padding:0 11px}
+  .metric>div:nth-child(odd){border:none}
+  .metric small{font-size:12px}
+  nav{gap:6px}
+  nav button{flex:1 1 auto;padding:7px 4px;font-size:13px}
+  nav span{font-size:13px;margin:3px 0 0}
+  article,aside{padding:14px 12px}
+  h2{font-size:16px}
+  .row{gap:2px 8px}
+  .tags,.pager{gap:5px}
+  .legend{font-size:12px;gap:4px 10px}
+  .legend i{width:12px}
+  #plot{height:226px}
+  #inspect{grid-template-columns:1fr 1fr;gap:6px 10px}
+  .pager{font-size:12px}
+  .analysis,aside{display:block}
+  label{margin:8px 0}
+  .analysis>div+div,aside hr{margin-top:16px}
+  .rankrow{grid-template-columns:1fr 2fr;gap:0 3px}
+  .rankrow small{font-size:12px}
+  .track,.rankrow:last-child div{grid-column:1/-1;grid-row:2}
+  .rankrow:last-child>span,.rankrow:last-child>small{display:none}
+  aside hr{margin-bottom:12px}
+  table{font-size:12px;table-layout:fixed;line-height:1.45}
+  th{font-size:11px}
+  th:first-child{width:27%}
+  th,td{padding:8px 2px}
+  td:not(:first-child){white-space:nowrap;letter-spacing:-.02em}
+  .section,.layout{gap:12px;margin-top:12px}
+}
+@media print{
+  main{width:100%;padding:0}
+  body{background:white}
+  article,aside,.metric,footer,tr{break-inside:avoid}
+  button:not([aria-pressed=true]),input{display:none!important}
+  .metric>div,.metric strong,.metric small,#edge{color:var(--ink)}
+  .metric{background:white;border:1px solid var(--rule)}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="sig"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24"><rect width="24" height="24" fill="#007567" rx="6"/><path d="M6 17v-5m6 5V6m6 11V9" stroke="#fff" stroke-width="2.8"/></svg><b>RICHMAN</b>样本外复核</div>
+  <small>2022-01-11 至 2026-12-18 · 美股 · 20 个交易日</small>
+</header>
+<section class="intro">
+  <h1>即使免去成本，也未稳定跑赢基准</h1>
+  <p>两批合计 603 家公司，使用同一组 62 个判断日。调整费用可复查收益差距，股票选择、方向和进出日期保持不变。</p>
+</section>
+<nav aria-label="切换样本">
+  <button data-sample="large" aria-pressed="true">大盘股</button>
+  <button data-sample="medium" aria-pressed="false">中盘股</button>
+  <button data-sample="ranked" aria-pressed="false">同次数诊断</button>
+  <span id="sample"></span>
+</nav>
+<noscript>请启用 JavaScript 查看本地试算，或阅读随附的成本情景 CSV 表。</noscript>
+<div class="metric" aria-live="polite" aria-atomic="true">
+  <div><small id="strategy"></small><strong id="total"></strong><small id="gross"></small></div>
+  <div><small>相对同股全多</small><strong id="edge"></strong><small>累计回报差 · 百分点</small></div>
+  <div><small>看空命中率</small><strong id="precision"></strong><small id="bear"></small></div>
+  <div><small>实际下跌识别率</small><strong id="recall"></strong><small id="days"></small></div>
+</div>
+<div class="layout">
+  <article>
+    <div class="row"><h2>各期末累计回报</h2><span>含现金分红 · 按期复利</span></div>
+    <div class="legend">
+      <span><i style="--c:#007567"></i><b id="series"></b></span>
+      <span><i style="--c:#b45327"></i>同股全多</span>
+      <span><i style="--c:#274d99"></i>SPY 同窗</span>
+      <span><i style="--c:#798785"></i>原规则</span>
+    </div>
+    <svg id="plot" role="img" aria-label="各组合在每个持有期末的累计回报曲线，下方柱形为每期空头仓位"></svg>
+    <div class="pager">
+      <span id="period"></span>
+      <div class="tags"><button id="prev" aria-label="上一期">←</button><button id="worst">最大落后期</button><button id="next" aria-label="下一期">→</button></div>
+    </div>
+    <input type="range" aria-label="查看第几期" min="1" max="62" step="1" value="62" id="cursor">
+    <div id="inspect" aria-live="polite"></div>
+    <small id="held"></small>
+  </article>
+  <aside>
+    <h2>交易成本试算</h2>
+    <label for="fee"><span class="row">单边交易费<output for="fee" id="feeOut"></output></span>
+      <input type="range" id="fee" min="0" max="30" step="1" value="10">
+    </label>
+    <label for="borrow"><span class="row">年化借券费<output for="borrow" id="borrowOut"></output></span>
+      <input type="range" id="borrow" min="0" max="12" step="0.5" value="3">
+    </label>
+    <div class="toggles"><button id="reset">恢复基准假设</button><button id="free">零成本</button></div>
+    <p class="muted">1 基点等于 0.01%。每期开仓与平仓各收费一次，借券费按空头仓位和持有自然日折算。</p>
+    <hr>
+    <h2>看空次数与仓位</h2>
+    <p class="note" id="weight"></p>
+    <p class="note muted" id="concentration"></p>
+  </aside>
+</div>
+<article class="section">
+  <div class="row"><h2>成本对累计回报的影响</h2><span>累计回报 · 非年化</span></div>
+  <table aria-label="不同成本情景下各组合的累计回报">
+    <thead><tr><th>组合</th><th>零成本</th><th>仅交易费</th><th>计入借券费</th></tr></thead>
+    <tbody id="returnsTable"></tbody>
+  </table>
+  <p class="note" id="impact"></p>
+  <p class="muted note">同股全多将该模型有方向的股票全部等权做多，合格池等权包含中性股票。SPY 同窗与各组合同时开平，连续持有仅开平一次，股息保留现金。</p>
+</article>
+<article class="section">
+  <div class="row"><h2>同一天里，分数能把下跌股排在前面吗？</h2><span>全部冻结分数 · 不设看空线</span></div>
+  <p class="note muted">每日选取所有“一只下跌、一只未跌”的组合，计算下跌股分数更高的比例，同分记半。各日等权，50% 表示与随机排序相当。横条表示 95% 区间。</p>
+  <div id="qualityList"></div>
+  <p class="note" id="loss"></p>
+  <p class="muted note">三组区间均包括 50%。预留组属于大盘股样本，未参与训练。两组股票共享判断日，不合并为独立时间证据。分数未经独立校准，不能视作下跌概率。</p>
+</article>
+<article class="section">
+  <div class="analysis">
+    <div><h2>改善能否重复？</h2><p id="uncertainty"></p></div>
+    <div><h2>多空方向是否有增益？</h2><p id="comparison"></p></div>
+  </div>
+</article>
+<footer>
+  <p>这份事后敏感性分析不参与选模。冻结模型只使用 2021 年底前已到期的训练样本，两轮检验均未通过。中盘股同次数诊断按原规则每日多空数量分配，不能独立用于交易。</p>
+  <p>历史成分与代码映射有误差，退市、亏损和资料不全的公司覆盖有限。每期全额等权，未模拟实际可借性、借券费跳升、交易冲击、追保和税费。这里的历史数字不代表未来收益。</p>
+  <p>数据截至 2026-12-24，离线打开无需联网。下列链接需访问本机服务或互联网。</p>
+  <div class="tags"><a href="http://127.0.0.1:5174/stocks/research/validation">本机验证总览</a><a href="https://www.sec.gov/search-filings/edgar-application-programming-interfaces">SEC 财报</a><a href="https://finance.yahoo.com/quote/SPY/history/">历史行情</a><a href="https://github.com/fja05680/sp500">大盘股成分</a><a href="https://github.com/arielNacamulli/pitindex/tree/be2a210bcdfb3c90dfee34b2eeb1baf24f9ce978">中盘股成分</a></div>
+</footer>
+</main>
+<script type="application/json" id="returns">__SEALED_RETURNS__</script>
+<script>
+'use strict'
+const el=id=>document.getElementById(id)
+const data=JSON.parse(el('returns').textContent)
+const put=(id,text)=>{el(id).textContent=text}
+const signed=x=>(x>0?'+':x<0?'−':'')+Math.abs(x).toFixed(2)
+const pct=x=>signed(x)+'%'
+const pc=x=>x.toFixed(2)+'%'
+const num=x=>x.toLocaleString('zh-CN')
+const texts={
+  large:'看空命中率比原规则高 4.35 个百分点，按日期分组的 95% 区间为 −5.13 至 +15.37。预留的 84 家公司里，实验模型只命中 14 / 34，低于原规则的 46.48%。',
+  medium:'换成没有参与首轮检验的中盘股，看空命中率比原规则高 3.02 个百分点，95% 区间为 −8.24 至 +13.73。下跌识别率从 10.93% 降到 1.62%。',
+  ranked:'固定每天看多和看空的次数后，中盘股看空命中 502 / 1,024，原规则为 499 / 1,024。只多命中 3 次，差值的 95% 区间为 −3.57 至 +4.72 个百分点。'
+}
+const books=['candidate','original','matched','pool','spy','hold']
+const sum=xs=>xs.reduce((a,b)=>a+b,0)
+function qualityChart(){
+  const q=data.quality
+  for(const [key,title] of [['large','大盘股'],['unseen','其中预留组'],['medium','中盘股']]){
+    const entry=q[key], [lo,hi]=entry.intervals.auc
+    const position=x=>(x-.44)/.12*100
+    const row=document.createElement('div')
+    row.className='rankrow'
+    const label=document.createElement('span'),bar=document.createElement('div'),reading=document.createElement('small')
+    label.textContent=title
+    bar.className='track'
+    bar.setAttribute('aria-hidden','true')
+    const range=document.createElement('i'),point=document.createElement('b')
+    range.style.left=position(lo)+'%'
+    range.style.width=position(hi)-position(lo)+'%'
+    point.style.left=position(entry.auc)+'%'
+    bar.append(range,point)
+    reading.textContent=pc(entry.auc*100)+'（'+pc(lo*100)+' 至 '+pc(hi*100)+'）'
+    row.append(label,bar,reading)
+    el('qualityList').append(row)
+  }
+  el('qualityList').insertAdjacentHTML('beforeend','<div class="rankrow" aria-hidden="true"><span></span><div><span>44%</span><span>50%</span><span>56%</span></div><small>同日排序正确率</small></div>')
+  const errors=v=>v.brier.toFixed(4)+' 对 '+v.base.toFixed(4)
+  put('loss','用未校准的分数预测涨跌，和始终使用训练期下跌比例（'+pc(q.prior*100)+'）相比，均方误差更小才表示改善。大盘股为 '+errors(q.large)+'，中盘股为 '+errors(q.medium)+'。')
+}
+const fraction=t=>{const [,n,s]=t.books.candidate; return n?s/n:0}
+const move=(t,k,fee,borrow)=>{
+  const [gross,n,shorts]=t.books[k]
+  return n?gross-fee*2/100-borrow*t.held/365*shorts/n:0
+}
+let current='large',results={},geometry
+function returns(v,k,fee,borrow){
+  if(k==='hold')return {end:v.spyHoldGross-fee*2/100}
+  const changes=v.days.map(t=>move(t,k,fee,borrow))
+  let wealth=1
+  const path=[0,...changes.map(n=>((wealth*=1+n/100)-1)*100)]
+  return {end:path.at(-1),changes,path}
+}
+function select(key){
+  current=key
+  const v=data[key], ranked=key==='ranked'
+  document.querySelectorAll('[data-sample]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.sample===key)))
+  put('sample',(key==='large'?'大盘股':'中盘股')+' · '+v.issuers+' 家公司 · '+num(v.windows)+' 个窗口')
+  put('strategy',ranked?'同次数排序累计回报':'实验模型累计回报')
+  put('series',ranked?'同次数排序':'冻结模型')
+  put('precision',pc(v.bearHits/v.bear*100))
+  put('bear','下跌 '+num(v.bearHits)+' / '+num(v.bear)+' 次')
+  put('recall',pc(v.bearRecall))
+  put('days',v.bearDays+' / '+v.days.length+' 期有看空')
+  const counts=v.days.map(t=>t.books.candidate[1]), weights=v.days.map(fraction)
+  put('weight','看空占全部多空判断的 '+pc(100*v.bear/sum(counts))+'，每期等权配置后，平均空头仓位为 '+pc(100*sum(weights)/weights.length)+'。')
+  put('concentration','持股数最少为 '+Math.min(...counts)+' 只，'+weights.filter(w=>w===1).length+' 期全部做空。每期分配同样的本金比例，信号少时单只股票的影响更大。')
+  put('uncertainty',texts[key])
+  put('comparison','多空合计命中率为 '+pc(v.accuracy)+'，对应股票在相同日期全部看多为 '+pc(v.matchedLong)+'，差值为 '+signed(v.accuracy-v.matchedLong)+' 个百分点。命中率只看股价方向，模拟收益还取决于涨跌幅、分红、权重与费用。')
+  update()
+}
+function update(){
+  const fee=+el('fee').value,borrow=+el('borrow').value,v=data[current]
+  put('feeOut',fee+' 基点')
+  put('borrowOut',borrow.toFixed(1)+'%')
+  const labels=[current==='ranked'?'同次数排序':'冻结模型','原规则','同股全多','合格池等权','SPY 同窗','SPY 持有']
+  const tbody=el('returnsTable')
+  tbody.replaceChildren()
+  books.forEach((k,i)=>{
+    const base=returns(v,k,0,0),cost=returns(v,k,fee,0),both=returns(v,k,fee,borrow)
+    results[k]={...both,base:base.end,cost:cost.end}
+    const row=tbody.insertRow()
+    if(!i)row.className='highlight'
+    row.insertCell().textContent=labels[i]
+    for(const value of [base.end,cost.end,both.end]){
+      const cell=row.insertCell()
+      cell.textContent=pct(value)
+      if(value<0)cell.className='warn'
+    }
+  })
+  const focus=results.candidate
+  put('total',pct(focus.end))
+  put('gross','零成本 '+pct(focus.base))
+  put('edge',signed(focus.end-results.matched.end))
+  put('impact','先计交易费，'+labels[0]+'的累计回报减少 '+(focus.base-focus.cost).toFixed(2)+' 个百分点。再计借券费，减少 '+(focus.cost-focus.end).toFixed(2)+' 个百分点。两步都按各期结果重新复利。')
+  plot()
+}
+function plot(){
+  const svg=el('plot'),width=svg.clientWidth,h=svg.clientHeight
+  if(!width||!h)return
+  const series={original:'#798785',spy:'#274d99',matched:'#b45327',candidate:'#007567'}
+  const values=Object.keys(series).flatMap(k=>results[k].path)
+  const step=(Math.max(...values)-Math.min(...values))<85?20:25
+  const top=Math.ceil(Math.max(...values)/step)*step,low=Math.floor(Math.min(...values)/step)*step
+  const days=data[current].days,count=days.length
+  const x=i=>46+i*(width-56)/count,y=n=>13+(top-n)/(top-low)*(h-86)
+  geometry={x,y,width,h,count}
+  let html=''
+  const line=(x1,y1,x2,y2,stroke)=>'<path d="M'+x1+' '+y1+' L'+x2+' '+y2+'" stroke="'+stroke+'"/>'
+  const label=(x,y,text,anchor='end')=>'<text x="'+x+'" y="'+y+'" font-size="11" text-anchor="'+anchor+'" fill="#506666">'+text+'</text>'
+  for(let n=low;n<=top;n+=step){
+    html+=line(46,y(n),width-10,y(n),n===0?'#829891':'#dbe5df')+label(38,y(n)+4,n+'%')
+  }
+  const barWidth=Math.max(1,(x(1)-x(0))*.8)
+  html+=line(x(0),h-25,width-10,h-25,'#d5dfd9')+label(38,h-34,'空头%')
+  let year=''
+  days.forEach((t,j)=>{
+    const i=j+1,yr=t.end.slice(0,4)
+    if(yr!==year){
+      const px=x(i-1)
+      html+=label(px,h-6,yr,'start')
+      if(year)html+=line(px,10,px,h-25,'#e4eae6')
+      year=yr
+    }
+    const bh=34*fraction(t)
+    html+='<rect x="'+(x(i)-barWidth/2)+'" y="'+(h-25-bh)+'" width="'+barWidth+'" height="'+bh+'" rx="1" fill="#bf7857"/>'
+  })
+  for(const [key,color] of Object.entries(series)){
+    const points=results[key].path.map((v,i)=>x(i)+','+y(v)).join(' ')
+    html+='<polyline points="'+points+'" fill="none" stroke="'+color+'" stroke-width="'+(key==='candidate'?2.7:1.7)+'" stroke-linejoin="round" '+(key==='spy'?'stroke-dasharray="5 3"':'')+'/>'
+  }
+  svg.innerHTML=html+'<g id="guide"></g>'
+  inspect()
+}
+function inspect(){
+  if(!geometry)return
+  const {x,y,h,count}=geometry,i=+el('cursor').value
+  const t=data[current].days[i-1], [,positions,shorts]=t.books.candidate
+  const change=results.candidate.changes[i-1],match=results.matched.changes[i-1]
+  el('cursor').setAttribute('aria-valuetext',t.day+' 判断，第 '+i+' 期')
+  el('prev').disabled=i===1
+  el('next').disabled=i===count
+  put('period','第 '+i+' 期 · '+t.day+' 判断')
+  put('held',t.entry+' 开盘至 '+t.end+' 收盘，借券计费 '+t.held+' 天。')
+  const details=[
+    ['当期回报',pct(change)],['当期相对同股全多',signed(change-match)+' 个百分点'],
+    ['期末累计回报',pct(results.candidate.path[i])],['空头 / 总持股',shorts+' / '+positions+' 只']
+  ]
+  el('inspect').replaceChildren(...details.map(([label,value])=>{
+    const div=document.createElement('div'),a=document.createElement('span'),b=document.createElement('b')
+    a.textContent=label
+    b.textContent=value
+    div.append(a,b)
+    return div
+  }))
+  el('guide').innerHTML='<path d="M'+x(i)+' 10V'+(h-25)+'" stroke="#142f32" stroke-dasharray="3 3"/><circle cx="'+x(i)+'" cy="'+y(results.candidate.path[i])+'" r="4.5" fill="#007567" stroke="white" stroke-width="1.6"/>'
+}
+function jump(i){el('cursor').value=i;inspect()}
+el('cursor').oninput=inspect
+el('prev').onclick=()=>jump(+el('cursor').value-1)
+el('next').onclick=()=>jump(+el('cursor').value+1)
+el('worst').onclick=()=>{
+  const gaps=results.candidate.changes.map((z,i)=>z-results.matched.changes[i])
+  jump(gaps.indexOf(Math.min(...gaps))+1)
+}
+el('plot').onclick=e=>{
+  if(!geometry)return
+  const {width,count}=geometry
+  jump(Math.round((e.clientX-el('plot').getBoundingClientRect().left-46)*count/(width-56)))
+}
+for(const b of document.querySelectorAll('[data-sample]'))b.onclick=()=>select(b.dataset.sample)
+for(const id of ['fee','borrow'])el(id).oninput=update
+function preset(fee,borrow){el('fee').value=fee;el('borrow').value=borrow;update()}
+el('reset').onclick=()=>preset(10,3)
+el('free').onclick=()=>preset(0,0)
+qualityChart()
+select('large')
+new ResizeObserver(plot).observe(el('plot'))
+</script>
+</body>
+</html>

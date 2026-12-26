@@ -1,10 +1,10 @@
 """Public inputs only. No portfolio fields, personal sources, model text or arbitrary URLs."""
 
+import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from math import isfinite
-import re
 from uuid import uuid4
 
 from yfinance.data import YfData
@@ -12,15 +12,15 @@ from yfinance.data import YfData
 from . import company_forecast as forecast
 from .company_financials import Filing, sec_identity, sync
 from .company_records import Citation
-from .models import Instrument
 from .market_vendors import EQUITY_VENDORS, NEWS_VENDORS
-from .vendor_config import vendor_order
+from .models import Instrument
 from .quote_vendors import FEED_ERRORS, _yahoo_ticker, yahoo_news
 from .research_profit import ISSUERS
 from .research_public import _Meter, _QuotaReached, quarter_key, refresh_feed
 from .research_quarters import quarter_series
 from .research_radar_store import data_left, policy
 from .research_sources import _iso_date
+from .vendor_config import vendor_order
 
 _TAGS = {
     "TotalRevenue": "revenue", "OperatingRevenue": "sales", "GrossProfit": "gross", "OperatingIncome": "operating",
@@ -118,7 +118,7 @@ _OPERATING_EVENT = re.compile(
     r"\b(earnings|revenue|sales|guidance|outlook|margins?|profit|demand|shipments?|suppl\w*|tariffs?|inventory|"
     r"factory|capacity|contracts?|customers?|lawsuit|antitrust|regulat\w+|ruling|investigat\w+|recall|partnership|"
     r"orders?|approv\w+|launch\w*|releas\w*|acqui\w+|merger|deal|layoffs?|restructur\w+|"
-    r"resign\w*|appoint\w*|capex|cash flow|dividend|buyback)\b|财报|订单|供应|裁员|收购|监管|诉讼|业绩", re.I)
+    r"resign\w*|appoint\w*|capex|cash flow|dividend|buyback)\b|财报|订单|供应|裁员|收购|监管|诉讼|业绩", re.IGNORECASE)
 
 
 def relevant(item: Citation) -> bool:
@@ -140,7 +140,8 @@ def _save(store, instrument: str, now: datetime, rows, *, replace_quote=False):
             if isinstance(row, forecast.Forecast):
                 continue
             if isinstance(row, Filing):
-                key = sha256(row.model_dump_json(exclude={"observed", "filed"}).encode()).hexdigest()
+                excluded = {"observed", "filed", "secCash", "secYtd", "cumulativeEps", "productivePurchases"}
+                key = sha256(row.model_dump_json(exclude=excluded).encode()).hexdigest()
                 db.execute("INSERT OR IGNORE INTO company_filing VALUES (?,'yahoo',?,?,?)",
                            (instrument, key, now.isoformat(), row.model_dump_json()))
             else:
@@ -219,8 +220,8 @@ def refresh(engine, item: Instrument, now: datetime) -> list[str]:
     cik = sec_identity(engine.sources, instrument)
     if cik:
         try:
-            debit("sec:company")
-            sync(engine.store, engine.sources, instrument, now)
+            meter = _Meter(public, "sec:company", now, single_document=True, on_request=guard)
+            sync(engine.store, engine.sources, instrument, now, meter=meter)
         except (ValueError, _QuotaReached):
             errors.append("sec")
     if instrument in ISSUERS:

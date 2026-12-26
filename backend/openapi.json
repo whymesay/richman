@@ -224,7 +224,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Overview"
+                  "$ref": "#/components/schemas/InstrumentOverview"
                 }
               }
             }
@@ -8385,6 +8385,107 @@
         }
       }
     },
+    "/api/v1/research/equity-opinions": {
+      "get": {
+        "tags": [
+          "Research boards"
+        ],
+        "summary": "Latest personal views, or the last 20 revisions for one equity",
+        "operationId": "opinions_api_v1_research_equity_opinions_get",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Instrument"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpinionBook"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/equity-opinions/{instrument}": {
+      "put": {
+        "tags": [
+          "Research boards"
+        ],
+        "summary": "Version a private equity view without changing any report",
+        "operationId": "edit_opinion_api_v1_research_equity_opinions__instrument__put",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpinionEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EquityOpinion"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/research/watchlist": {
       "get": {
         "tags": [
@@ -8581,6 +8682,357 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CompanyPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/quality": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Screen the local company list without requesting new filings or market data",
+        "operationId": "quality_screen_api_v1_research_companies_quality_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityScreen"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/judgments": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Compare local close-based composite calls, without upstream requests",
+        "operationId": "judgment_screen_api_v1_research_companies_judgments_get",
+        "parameters": [
+          {
+            "name": "horizon",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 20,
+              "title": "Horizon"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyBook"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/judgment": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Inspect the same four inputs on current and historical closes",
+        "operationId": "judgment_api_v1_research_companies__instrument__judgment_get",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "horizon",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 20,
+              "title": "Horizon"
+            }
+          },
+          {
+            "name": "brief",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Brief"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/judgment/forward": {
+      "post": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Freeze the displayed composite call once before the next session opens",
+        "operationId": "record_judgment_api_v1_research_companies__instrument__judgment_forward_post",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordCall"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardReview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/judgment/prices": {
+      "post": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Update long, split-adjusted daily histories for the selected stock and SPY",
+        "operationId": "judgment_prices_api_v1_research_companies__instrument__judgment_prices_post",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "authenticated_proxy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Authenticated Proxy"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Judgment Prices Api V1 Research Companies  Instrument  Judgment Prices Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/quality": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Compare the most recent financial statements without running research",
+        "operationId": "quality_api_v1_research_companies__instrument__quality_get",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyQuality"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/companies/{instrument}/quality/history": {
+      "get": {
+        "tags": [
+          "Company research"
+        ],
+        "summary": "Audit up to eight locally archived periods from one source",
+        "operationId": "history_quality_api_v1_research_companies__instrument__quality_history_get",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Instrument"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "sec",
+                    "issuer",
+                    "manual",
+                    "demo",
+                    "yahoo"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityHistory"
                 }
               }
             }
@@ -9029,6 +9481,216 @@
   },
   "components": {
     "schemas": {
+      "Accuracy": {
+        "properties": {
+          "accuracy": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "bullish": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "bearish": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "alwaysUp": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "firstDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firstdate"
+          },
+          "lastDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastdate"
+          },
+          "scheduled": {
+            "type": "integer",
+            "title": "Scheduled"
+          },
+          "skipped": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Skipped"
+          },
+          "neutral": {
+            "type": "integer",
+            "title": "Neutral"
+          },
+          "flat": {
+            "type": "integer",
+            "title": "Flat"
+          },
+          "signalDays": {
+            "type": "integer",
+            "title": "Signaldays"
+          },
+          "daysAhead": {
+            "type": "integer",
+            "title": "Daysahead"
+          },
+          "daysBehind": {
+            "type": "integer",
+            "title": "Daysbehind"
+          },
+          "unconfirmedBullish": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "unconfirmedBearish": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "upRecall": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "downRecall": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "balancedPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balancedpct"
+          },
+          "annual": {
+            "items": {
+              "$ref": "#/components/schemas/AnnualCount"
+            },
+            "type": "array",
+            "title": "Annual"
+          },
+          "relative": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "trend": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "trendFiltered": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "trendKept": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "added": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "coveragePct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coveragepct"
+          },
+          "offsets": {
+            "type": "integer",
+            "title": "Offsets",
+            "default": 0
+          },
+          "minOffsetPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minoffsetpct"
+          },
+          "maxOffsetPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxoffsetpct"
+          },
+          "offsetsAhead": {
+            "type": "integer",
+            "title": "Offsetsahead",
+            "default": 0
+          },
+          "minLeadPp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minleadpp"
+          },
+          "maxLeadPp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxleadpp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "accuracy",
+          "bullish",
+          "bearish",
+          "alwaysUp",
+          "firstDate",
+          "lastDate",
+          "scheduled",
+          "skipped",
+          "neutral",
+          "flat",
+          "signalDays",
+          "daysAhead",
+          "daysBehind",
+          "unconfirmedBullish",
+          "unconfirmedBearish",
+          "upRecall",
+          "downRecall",
+          "balancedPct",
+          "annual",
+          "relative",
+          "trend",
+          "trendFiltered",
+          "trendKept",
+          "added",
+          "coveragePct"
+        ],
+        "title": "Accuracy"
+      },
       "Acknowledge": {
         "properties": {
           "items": {
@@ -13348,6 +14010,39 @@
         ],
         "title": "Analogue"
       },
+      "AnnualCount": {
+        "properties": {
+          "year": {
+            "type": "integer",
+            "title": "Year"
+          },
+          "bullish": {
+            "type": "integer",
+            "title": "Bullish",
+            "default": 0
+          },
+          "bearish": {
+            "type": "integer",
+            "title": "Bearish",
+            "default": 0
+          },
+          "hits": {
+            "type": "integer",
+            "title": "Hits",
+            "default": 0
+          },
+          "rises": {
+            "type": "integer",
+            "title": "Rises",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "year"
+        ],
+        "title": "AnnualCount"
+      },
       "AnswerFavorite": {
         "properties": {
           "favorite": {
@@ -16808,6 +17503,68 @@
         ],
         "title": "CashPair"
       },
+      "CashProof": {
+        "properties": {
+          "purchaseBasis": {
+            "$ref": "#/components/schemas/PurchaseBasis",
+            "default": "capex"
+          },
+          "quarter": {
+            "type": "integer",
+            "enum": [
+              2,
+              3
+            ],
+            "title": "Quarter"
+          },
+          "start": {
+            "type": "string",
+            "format": "date",
+            "title": "Start"
+          },
+          "previousEnd": {
+            "type": "string",
+            "format": "date",
+            "title": "Previousend"
+          },
+          "previousFiled": {
+            "type": "string",
+            "format": "date",
+            "title": "Previousfiled"
+          },
+          "previousUrl": {
+            "type": "string",
+            "title": "Previousurl"
+          },
+          "cumulative": {
+            "$ref": "#/components/schemas/CumulativeAmounts"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/CumulativeAmounts"
+          },
+          "cash": {
+            "type": "number",
+            "title": "Cash"
+          },
+          "capex": {
+            "type": "number",
+            "title": "Capex"
+          }
+        },
+        "type": "object",
+        "required": [
+          "quarter",
+          "start",
+          "previousEnd",
+          "previousFiled",
+          "previousUrl",
+          "cumulative",
+          "previous",
+          "cash",
+          "capex"
+        ],
+        "title": "CashProof"
+      },
       "CashflowEntry": {
         "properties": {
           "currency": {
@@ -18118,6 +18875,16 @@
             "type": "array",
             "title": "Peerfilings"
           },
+          "peerQuality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompanyQuality"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agent": {
             "$ref": "#/components/schemas/AgentState"
           },
@@ -18127,6 +18894,12 @@
             },
             "type": "array",
             "title": "Forecasts"
+          },
+          "quality": {
+            "$ref": "#/components/schemas/CompanyQuality"
+          },
+          "valuationInputs": {
+            "$ref": "#/components/schemas/ValuationInputs"
           }
         },
         "type": "object",
@@ -18149,8 +18922,11 @@
           "model",
           "peer",
           "peerFilings",
+          "peerQuality",
           "agent",
-          "forecasts"
+          "forecasts",
+          "quality",
+          "valuationInputs"
         ],
         "title": "CompanyPage"
       },
@@ -18210,6 +18986,118 @@
           "risk"
         ],
         "title": "CompanyProfile"
+      },
+      "CompanyQuality": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "missing",
+              "stale",
+              "incomparable",
+              "partial"
+            ],
+            "title": "Status"
+          },
+          "trend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Trend"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rolling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollingMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bridge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperatingBridge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comparisonAfter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparisonafter"
+          },
+          "nextEarnings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EarningsDate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rollingEvidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollingEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Filing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Filing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "instrumentId",
+          "demo",
+          "status"
+        ],
+        "title": "CompanyQuality"
       },
       "CompanyRecord": {
         "properties": {
@@ -18403,6 +19291,209 @@
           "repeated"
         ],
         "title": "ComparisonPeriod"
+      },
+      "CompositeCall": {
+        "properties": {
+          "sessionDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Sessiondate"
+          },
+          "close": {
+            "type": "number",
+            "title": "Close"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bullish",
+                  "bearish",
+                  "neutral"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Issue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trend": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bullish",
+                  "bearish",
+                  "neutral"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trend"
+          },
+          "strength": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bullish",
+                  "bearish",
+                  "neutral"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strength"
+          },
+          "operations": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bullish",
+                  "bearish",
+                  "neutral"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operations"
+          },
+          "valuation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bullish",
+                  "bearish",
+                  "neutral"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuation"
+          },
+          "return20Pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return20Pct"
+          },
+          "spy20Pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spy20Pct"
+          },
+          "sma20": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sma20"
+          },
+          "sma50": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sma50"
+          },
+          "financialDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Financialdate"
+          },
+          "pe": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pe"
+          },
+          "peRankPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Perankpct"
+          },
+          "peMedian": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pemedian"
+          },
+          "peDays": {
+            "type": "integer",
+            "title": "Pedays",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "sessionDate",
+          "close"
+        ],
+        "title": "CompositeCall"
       },
       "ConnectionNote": {
         "properties": {
@@ -20059,6 +21150,52 @@
         ],
         "title": "CrossWatch"
       },
+      "CumulativeAmounts": {
+        "properties": {
+          "revenue": {
+            "type": "number",
+            "title": "Revenue"
+          },
+          "gross": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross"
+          },
+          "operating": {
+            "type": "number",
+            "title": "Operating"
+          },
+          "net": {
+            "type": "number",
+            "title": "Net"
+          },
+          "cash": {
+            "type": "number",
+            "title": "Cash"
+          },
+          "capex": {
+            "type": "number",
+            "title": "Capex"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revenue",
+          "gross",
+          "operating",
+          "net",
+          "cash",
+          "capex"
+        ],
+        "title": "CumulativeAmounts",
+        "description": "Original USD amounts in millions, just like the corresponding Filing."
+      },
       "CurrencyAnalysis": {
         "properties": {
           "marketValue": {
@@ -21336,6 +22473,122 @@
         ],
         "title": "DeviceRegistration"
       },
+      "DirectionReview": {
+        "properties": {
+          "horizon": {
+            "type": "integer",
+            "title": "Horizon"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/DirectionSample"
+            },
+            "type": "array",
+            "title": "Samples"
+          },
+          "medianPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Medianpct"
+          },
+          "upCount": {
+            "type": "integer",
+            "title": "Upcount"
+          },
+          "downCount": {
+            "type": "integer",
+            "title": "Downcount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "horizon",
+          "samples",
+          "medianPct",
+          "upCount",
+          "downCount"
+        ],
+        "title": "DirectionReview"
+      },
+      "DirectionSample": {
+        "properties": {
+          "signalDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Signaldate"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "neutral"
+            ],
+            "title": "Direction"
+          },
+          "entryDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Entrydate"
+          },
+          "entryOpen": {
+            "type": "number",
+            "title": "Entryopen"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Enddate"
+          },
+          "endClose": {
+            "type": "number",
+            "title": "Endclose"
+          },
+          "returnPct": {
+            "type": "number",
+            "title": "Returnpct"
+          },
+          "lowPct": {
+            "type": "number",
+            "title": "Lowpct"
+          },
+          "highPct": {
+            "type": "number",
+            "title": "Highpct"
+          },
+          "benchmarkReturnPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmarkreturnpct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "signalDate",
+          "direction",
+          "entryDate",
+          "entryOpen",
+          "endDate",
+          "endClose",
+          "returnPct",
+          "lowPct",
+          "highPct",
+          "benchmarkReturnPct"
+        ],
+        "title": "DirectionSample"
+      },
       "DirectoryResults": {
         "properties": {
           "source": {
@@ -21396,6 +22649,24 @@
           "bytesRead"
         ],
         "title": "DownloadUsage"
+      },
+      "Driver": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "effect": {
+            "type": "number",
+            "title": "Effect"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "effect"
+        ],
+        "title": "Driver"
       },
       "EarlyDemand": {
         "properties": {
@@ -21819,6 +23090,48 @@
           "revenueRevisionPct"
         ],
         "title": "EarningsComparison"
+      },
+      "EarningsDate": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "checkedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkedat"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "confirmed",
+          "source",
+          "checkedAt",
+          "stale"
+        ],
+        "title": "EarningsDate"
       },
       "EarningsEstimate": {
         "properties": {
@@ -22439,6 +23752,82 @@
         ],
         "title": "EarningsSurpriseSample"
       },
+      "EarningsTerm": {
+        "properties": {
+          "period": {
+            "type": "string",
+            "enum": [
+              "quarter",
+              "annual",
+              "ytd"
+            ],
+            "title": "Period"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "filed": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "subtract": {
+            "type": "boolean",
+            "title": "Subtract"
+          },
+          "reportedEps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reportedeps"
+          },
+          "splitDivisor": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Splitdivisor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "period",
+          "end",
+          "filed",
+          "reference",
+          "url",
+          "subtract",
+          "reportedEps",
+          "splitDivisor"
+        ],
+        "title": "EarningsTerm"
+      },
       "EarningsWindow": {
         "properties": {
           "evidenceId": {
@@ -22719,6 +24108,175 @@
         ],
         "title": "EpisodeStep"
       },
+      "EquityOpinion": {
+        "properties": {
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bullish",
+                  "bearish"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 400,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpinionAnchor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "recordedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recordedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "demo",
+          "revision",
+          "direction",
+          "instrumentId",
+          "recordedAt"
+        ],
+        "title": "EquityOpinion"
+      },
+      "EquityOutlook": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "stale",
+              "unavailable",
+              "insufficient"
+            ],
+            "title": "Status"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "signal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EquitySignal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "directionsByDate": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "bullish",
+                "bearish",
+                "neutral"
+              ]
+            },
+            "propertyNames": {
+              "format": "date"
+            },
+            "type": "object",
+            "title": "Directionsbydate"
+          },
+          "return5Pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return5Pct"
+          },
+          "cmf20": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cmf20"
+          },
+          "drawdown20Pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drawdown20Pct"
+          },
+          "relative": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RelativePerformance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reviews": {
+            "items": {
+              "$ref": "#/components/schemas/DirectionReview"
+            },
+            "type": "array",
+            "title": "Reviews"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "sessions"
+        ],
+        "title": "EquityOutlook"
+      },
       "EquityPoint": {
         "properties": {
           "sessionDate": {
@@ -22761,6 +24319,90 @@
           "entrySignalDate"
         ],
         "title": "EquityPoint"
+      },
+      "EquitySignal": {
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "neutral"
+            ],
+            "title": "Direction"
+          },
+          "previousDirection": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bullish",
+                  "bearish",
+                  "neutral"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousdirection"
+          },
+          "sessionDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Sessiondate"
+          },
+          "close": {
+            "type": "number",
+            "title": "Close"
+          },
+          "sma20": {
+            "type": "number",
+            "title": "Sma20"
+          },
+          "sma50": {
+            "type": "number",
+            "title": "Sma50"
+          },
+          "referenceDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Referencedate"
+          },
+          "referenceClose": {
+            "type": "number",
+            "title": "Referenceclose"
+          },
+          "nextSession": {
+            "type": "string",
+            "format": "date",
+            "title": "Nextsession"
+          },
+          "nextBullAbove": {
+            "type": "number",
+            "title": "Nextbullabove"
+          },
+          "nextBearBelow": {
+            "type": "number",
+            "title": "Nextbearbelow"
+          }
+        },
+        "type": "object",
+        "required": [
+          "direction",
+          "previousDirection",
+          "sessionDate",
+          "close",
+          "sma20",
+          "sma50",
+          "referenceDate",
+          "referenceClose",
+          "nextSession",
+          "nextBullAbove",
+          "nextBearBelow"
+        ],
+        "title": "EquitySignal",
+        "description": "The three comparisons refer to the same, completed split-adjusted series."
       },
       "EtfQuarter": {
         "properties": {
@@ -23569,6 +25211,79 @@
         ],
         "title": "EvidenceItem"
       },
+      "Experiment": {
+        "properties": {
+          "rule": {
+            "type": "string",
+            "const": "downside-v2",
+            "title": "Rule"
+          },
+          "modelId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Modelid"
+          },
+          "trainedThrough": {
+            "type": "string",
+            "format": "date",
+            "title": "Trainedthrough"
+          },
+          "sessionDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Sessiondate"
+          },
+          "horizon": {
+            "type": "integer",
+            "const": 20,
+            "title": "Horizon",
+            "default": 20
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "neutral"
+            ],
+            "title": "Direction"
+          },
+          "score": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Score"
+          },
+          "bullBelow": {
+            "type": "number",
+            "title": "Bullbelow"
+          },
+          "bearAbove": {
+            "type": "number",
+            "title": "Bearabove"
+          },
+          "drivers": {
+            "items": {
+              "$ref": "#/components/schemas/Driver"
+            },
+            "type": "array",
+            "title": "Drivers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "modelId",
+          "trainedThrough",
+          "sessionDate",
+          "direction",
+          "score",
+          "bullBelow",
+          "bearAbove",
+          "drivers"
+        ],
+        "title": "Experiment"
+      },
       "ExtendedQuote": {
         "properties": {
           "source": {
@@ -23998,6 +25713,52 @@
               }
             ],
             "title": "Baseurl"
+          },
+          "secCash": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CashProof"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "secYtd": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportedYtd"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cumulativeEps": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cumulativeeps"
+          },
+          "productivePurchases": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000000.0,
+                "minimum": -10000000000.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Productivepurchases"
           }
         },
         "additionalProperties": false,
@@ -24903,6 +26664,201 @@
         ],
         "title": "ForecastBounds"
       },
+      "ForwardResult": {
+        "properties": {
+          "saved": {
+            "$ref": "#/components/schemas/FrozenCall"
+          },
+          "entryDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Entrydate"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Enddate"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "missing",
+              "revised",
+              "complete"
+            ],
+            "title": "Status"
+          },
+          "entryOpen": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entryopen"
+          },
+          "endClose": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endclose"
+          },
+          "returnPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnpct"
+          },
+          "spyReturnPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spyreturnpct"
+          },
+          "correct": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correct"
+          },
+          "experimentCorrect": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experimentcorrect"
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved",
+          "entryDate",
+          "endDate",
+          "status"
+        ],
+        "title": "ForwardResult"
+      },
+      "ForwardReview": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "recorded",
+              "unavailable",
+              "readOnly",
+              "closed"
+            ],
+            "title": "State"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ForwardResult"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "deadline",
+          "entries"
+        ],
+        "title": "ForwardReview"
+      },
+      "FrozenCall": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "rule": {
+            "type": "string",
+            "title": "Rule"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version"
+          },
+          "recordedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recordedat"
+          },
+          "call": {
+            "$ref": "#/components/schemas/CompositeCall"
+          },
+          "financials": {
+            "$ref": "#/components/schemas/Fundamentals"
+          },
+          "spyClose": {
+            "type": "number",
+            "title": "Spyclose"
+          },
+          "experiment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Experiment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "instrumentId",
+          "rule",
+          "version",
+          "recordedAt",
+          "call",
+          "financials",
+          "spyClose"
+        ],
+        "title": "FrozenCall"
+      },
       "FundamentalFact": {
         "properties": {
           "field": {
@@ -24992,6 +26948,120 @@
           "url"
         ],
         "title": "FundamentalFact"
+      },
+      "Fundamentals": {
+        "properties": {
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "filed": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed"
+          },
+          "available": {
+            "type": "string",
+            "format": "date",
+            "title": "Available"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "growthPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Growthpct"
+          },
+          "marginChangePp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marginchangepp"
+          },
+          "operatingChange": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operatingchange"
+          },
+          "cashChange": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cashchange"
+          },
+          "eps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eps"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/EarningsTerm"
+            },
+            "type": "array",
+            "title": "Terms"
+          },
+          "priorUrls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Priorurls"
+          }
+        },
+        "type": "object",
+        "required": [
+          "end",
+          "filed",
+          "available",
+          "reference",
+          "url",
+          "terms",
+          "priorUrls"
+        ],
+        "title": "Fundamentals"
       },
       "Funding": {
         "properties": {
@@ -25370,35 +27440,6 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
-      "Headline": {
-        "properties": {
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
-          "url": {
-            "type": "string",
-            "title": "Url"
-          },
-          "at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "At"
-          },
-          "updatedOnly": {
-            "type": "boolean",
-            "title": "Updatedonly"
-          }
-        },
-        "type": "object",
-        "required": [
-          "title",
-          "url",
-          "at",
-          "updatedOnly"
-        ],
-        "title": "Headline"
-      },
       "HistoryPrice": {
         "properties": {
           "observedAt": {
@@ -25425,6 +27466,68 @@
           "resolutionSeconds"
         ],
         "title": "HistoryPrice"
+      },
+      "HitRate": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "hits": {
+            "type": "integer",
+            "title": "Hits"
+          },
+          "ratePct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ratepct"
+          },
+          "low95Pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low95Pct"
+          },
+          "high95Pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High95Pct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "hits",
+          "ratePct",
+          "low95Pct",
+          "high95Pct"
+        ],
+        "title": "HitRate"
+      },
+      "Horizon": {
+        "type": "integer",
+        "enum": [
+          5,
+          20,
+          60
+        ]
       },
       "Hour": {
         "properties": {
@@ -25955,6 +28058,105 @@
         ],
         "title": "Instrument"
       },
+      "InstrumentOverview": {
+        "properties": {
+          "instrument": {
+            "$ref": "#/components/schemas/Instrument"
+          },
+          "bars": {
+            "items": {
+              "$ref": "#/components/schemas/DailyBar"
+            },
+            "type": "array",
+            "title": "Bars",
+            "description": "Up to 252 daily bars, oldest session first. Equity prices are split-adjusted."
+          },
+          "indicators": {
+            "items": {
+              "$ref": "#/components/schemas/DailyIndicators"
+            },
+            "type": "array",
+            "title": "Indicators",
+            "description": "One row per displayed bar, oldest session first. Unavailable values are null."
+          },
+          "news": {
+            "items": {
+              "$ref": "#/components/schemas/News"
+            },
+            "type": "array",
+            "title": "News",
+            "description": "Up to 20 deduplicated articles from the seven days ending at newsMeta.fetchedAt, newest first."
+          },
+          "marketMeta": {
+            "$ref": "#/components/schemas/SourceMeta"
+          },
+          "newsMeta": {
+            "$ref": "#/components/schemas/SourceMeta"
+          },
+          "snapshotId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Snapshotid"
+          },
+          "evidence": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/BarEvidence"
+                },
+                {
+                  "$ref": "#/components/schemas/IndicatorEvidence"
+                },
+                {
+                  "$ref": "#/components/schemas/NewsEvidence"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "kind",
+                "mapping": {
+                  "bar": "#/components/schemas/BarEvidence",
+                  "indicator": "#/components/schemas/IndicatorEvidence",
+                  "news": "#/components/schemas/NewsEvidence"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Evidence",
+            "description": "Resolve brief evidenceIds to bars, latest indicators, or news within this snapshot."
+          },
+          "archivedNews": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ArchivedNews"
+            },
+            "type": "object",
+            "title": "Archivednews",
+            "description": "Local reader links keyed by news ID, independent of snapshot and brief evidence."
+          },
+          "outlook": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EquityOutlook"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "instrument",
+          "bars",
+          "indicators",
+          "news",
+          "marketMeta",
+          "newsMeta",
+          "snapshotId",
+          "evidence",
+          "outlook"
+        ],
+        "title": "InstrumentOverview"
+      },
       "IntegrationEdit": {
         "properties": {
           "revision": {
@@ -26140,6 +28342,22 @@
           "points"
         ],
         "title": "IntradaySeries"
+      },
+      "Issue": {
+        "type": "string",
+        "enum": [
+          "prices",
+          "stale",
+          "shortHistory",
+          "benchmark",
+          "filing",
+          "oldFiling",
+          "incomparable",
+          "split",
+          "earnings",
+          "nonPositive",
+          "peHistory"
+        ]
       },
       "Lab": {
         "properties": {
@@ -27907,6 +30125,14 @@
           "model"
         ],
         "title": "MemoRequest"
+      },
+      "Method": {
+        "type": "string",
+        "enum": [
+          "annual",
+          "quarters",
+          "rollForward"
+        ]
       },
       "MicronTiming": {
         "properties": {
@@ -29958,6 +32184,155 @@
         ],
         "title": "Omission"
       },
+      "OperatingBridge": {
+        "properties": {
+          "growthPct": {
+            "type": "number",
+            "title": "Growthpct"
+          },
+          "marginChangePp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marginchangepp"
+          },
+          "operatingChange": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operatingchange"
+          },
+          "revenueEffect": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revenueeffect"
+          },
+          "marginEffect": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margineffect"
+          },
+          "grossMarginEffect": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grossmargineffect"
+          },
+          "expenseRatioEffect": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expenseratioeffect"
+          },
+          "purchaseBasis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cashBasis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "secDifference",
+                  "issuerDifference"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cashbasis"
+          },
+          "freeCashFlow": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freecashflow"
+          },
+          "priorFreeCashFlow": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priorfreecashflow"
+          },
+          "cashChange": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cashchange"
+          }
+        },
+        "type": "object",
+        "required": [
+          "growthPct",
+          "marginChangePp",
+          "operatingChange",
+          "revenueEffect",
+          "marginEffect",
+          "grossMarginEffect",
+          "expenseRatioEffect",
+          "purchaseBasis",
+          "cashBasis",
+          "freeCashFlow",
+          "priorFreeCashFlow",
+          "cashChange"
+        ],
+        "title": "OperatingBridge"
+      },
       "OperationPage": {
         "properties": {
           "items": {
@@ -29985,6 +32360,121 @@
           "nextCursor"
         ],
         "title": "OperationPage"
+      },
+      "OpinionAnchor": {
+        "properties": {
+          "snapshotId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Snapshotid"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "signal": {
+            "$ref": "#/components/schemas/EquitySignal"
+          }
+        },
+        "type": "object",
+        "required": [
+          "snapshotId",
+          "source",
+          "currency",
+          "signal"
+        ],
+        "title": "OpinionAnchor"
+      },
+      "OpinionBook": {
+        "properties": {
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "Readonly"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/EquityOpinion"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "demo",
+          "readOnly",
+          "entries"
+        ],
+        "title": "OpinionBook"
+      },
+      "OpinionEdit": {
+        "properties": {
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bullish",
+                  "bearish"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 400,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "snapshotId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshotid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "demo",
+          "revision",
+          "direction"
+        ],
+        "title": "OpinionEdit"
       },
       "Opportunity": {
         "properties": {
@@ -30033,6 +32523,72 @@
         ],
         "title": "Opportunity",
         "description": "A test of a business mechanism using the cited comparison, never a price target."
+      },
+      "Outcome": {
+        "properties": {
+          "call": {
+            "$ref": "#/components/schemas/CompositeCall"
+          },
+          "entryDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Entrydate"
+          },
+          "entryOpen": {
+            "type": "number",
+            "title": "Entryopen"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "title": "Enddate"
+          },
+          "endClose": {
+            "type": "number",
+            "title": "Endclose"
+          },
+          "returnPct": {
+            "type": "number",
+            "title": "Returnpct"
+          },
+          "spyReturnPct": {
+            "type": "number",
+            "title": "Spyreturnpct"
+          },
+          "lowPct": {
+            "type": "number",
+            "title": "Lowpct"
+          },
+          "highPct": {
+            "type": "number",
+            "title": "Highpct"
+          },
+          "correct": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call",
+          "entryDate",
+          "entryOpen",
+          "endDate",
+          "endClose",
+          "returnPct",
+          "spyReturnPct",
+          "lowPct",
+          "highPct",
+          "correct"
+        ],
+        "title": "Outcome"
       },
       "OutcomePayout": {
         "properties": {
@@ -30388,94 +32944,6 @@
           "evidenceId"
         ],
         "title": "OvernightMove"
-      },
-      "Overview": {
-        "properties": {
-          "instrument": {
-            "$ref": "#/components/schemas/Instrument"
-          },
-          "bars": {
-            "items": {
-              "$ref": "#/components/schemas/DailyBar"
-            },
-            "type": "array",
-            "title": "Bars",
-            "description": "Up to 252 daily bars, oldest session first. Equity prices are split-adjusted."
-          },
-          "indicators": {
-            "items": {
-              "$ref": "#/components/schemas/DailyIndicators"
-            },
-            "type": "array",
-            "title": "Indicators",
-            "description": "One row per displayed bar, oldest session first. Unavailable values are null."
-          },
-          "news": {
-            "items": {
-              "$ref": "#/components/schemas/News"
-            },
-            "type": "array",
-            "title": "News",
-            "description": "Up to 20 deduplicated articles from the seven days ending at newsMeta.fetchedAt, newest first."
-          },
-          "marketMeta": {
-            "$ref": "#/components/schemas/SourceMeta"
-          },
-          "newsMeta": {
-            "$ref": "#/components/schemas/SourceMeta"
-          },
-          "snapshotId": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Snapshotid"
-          },
-          "evidence": {
-            "items": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/BarEvidence"
-                },
-                {
-                  "$ref": "#/components/schemas/IndicatorEvidence"
-                },
-                {
-                  "$ref": "#/components/schemas/NewsEvidence"
-                }
-              ],
-              "discriminator": {
-                "propertyName": "kind",
-                "mapping": {
-                  "bar": "#/components/schemas/BarEvidence",
-                  "indicator": "#/components/schemas/IndicatorEvidence",
-                  "news": "#/components/schemas/NewsEvidence"
-                }
-              }
-            },
-            "type": "array",
-            "title": "Evidence",
-            "description": "Resolve brief evidenceIds to bars, latest indicators, or news within this snapshot."
-          },
-          "archivedNews": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/ArchivedNews"
-            },
-            "type": "object",
-            "title": "Archivednews",
-            "description": "Local reader links keyed by news ID, independent of snapshot and brief evidence."
-          }
-        },
-        "type": "object",
-        "required": [
-          "instrument",
-          "bars",
-          "indicators",
-          "news",
-          "marketMeta",
-          "newsMeta",
-          "snapshotId",
-          "evidence"
-        ],
-        "title": "Overview"
       },
       "Packet": {
         "properties": {
@@ -33563,6 +36031,13 @@
         ],
         "title": "Pulse"
       },
+      "PurchaseBasis": {
+        "type": "string",
+        "enum": [
+          "capex",
+          "productivePurchases"
+        ]
+      },
       "PushCleanupResult": {
         "properties": {
           "removed": {
@@ -33842,6 +36317,57 @@
         ],
         "title": "QualityDetail"
       },
+      "QualityHistory": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sec",
+                  "issuer",
+                  "manual",
+                  "demo",
+                  "yahoo"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checkedat"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CompanyQuality"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "instrumentId",
+          "demo",
+          "source",
+          "checkedAt",
+          "rows"
+        ],
+        "title": "QualityHistory"
+      },
       "QualityReport": {
         "properties": {
           "days": {
@@ -33889,6 +36415,169 @@
           "providers"
         ],
         "title": "QualityReport"
+      },
+      "QualityRow": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "missing",
+              "stale",
+              "incomparable",
+              "partial"
+            ],
+            "title": "Status"
+          },
+          "trend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Trend"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rolling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollingMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bridge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperatingBridge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comparisonAfter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparisonafter"
+          },
+          "nextEarnings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EarningsDate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "period": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "quarter",
+                  "annual"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "instrumentId",
+          "demo",
+          "status",
+          "end",
+          "period",
+          "source"
+        ],
+        "title": "QualityRow"
+      },
+      "QualityScreen": {
+        "properties": {
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "Readonly"
+          },
+          "secSyncIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secsyncids"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checkedat"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/QualityRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "demo",
+          "readOnly",
+          "secSyncIds",
+          "checkedAt",
+          "rows"
+        ],
+        "title": "QualityScreen"
       },
       "QuarterGap": {
         "properties": {
@@ -34875,6 +37564,25 @@
         ],
         "title": "RealRatePair"
       },
+      "RecordCall": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version"
+          },
+          "horizon": {
+            "$ref": "#/components/schemas/Horizon"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "horizon"
+        ],
+        "title": "RecordCall"
+      },
       "RecordChange": {
         "properties": {
           "revision": {
@@ -35240,6 +37948,62 @@
         ],
         "title": "Relationship"
       },
+      "RelativePerformance": {
+        "properties": {
+          "benchmarkId": {
+            "type": "string",
+            "title": "Benchmarkid"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "snapshotId": {
+            "type": "string",
+            "title": "Snapshotid"
+          },
+          "closeByDate": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "propertyNames": {
+              "format": "date"
+            },
+            "type": "object",
+            "title": "Closebydate"
+          },
+          "return20Pct": {
+            "type": "number",
+            "title": "Return20Pct"
+          },
+          "excess20Pp": {
+            "type": "number",
+            "title": "Excess20Pp"
+          },
+          "beta60": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Beta60"
+          }
+        },
+        "type": "object",
+        "required": [
+          "benchmarkId",
+          "source",
+          "snapshotId",
+          "closeByDate",
+          "return20Pct",
+          "excess20Pp",
+          "beta60"
+        ],
+        "title": "RelativePerformance"
+      },
       "ReleaseCheck": {
         "properties": {
           "source": {
@@ -35257,7 +38021,7 @@
           },
           "documents": {
             "items": {
-              "$ref": "#/components/schemas/Headline"
+              "$ref": "#/components/schemas/backend__aihot_feeds__Headline"
             },
             "type": "array",
             "title": "Documents"
@@ -35564,6 +38328,83 @@
           "leveragedShort"
         ],
         "title": "ReportedSides"
+      },
+      "ReportedYtd": {
+        "properties": {
+          "quarter": {
+            "type": "integer",
+            "enum": [
+              2,
+              3
+            ],
+            "title": "Quarter"
+          },
+          "start": {
+            "type": "string",
+            "format": "date",
+            "title": "Start"
+          },
+          "revenue": {
+            "type": "number",
+            "title": "Revenue"
+          },
+          "operating": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating"
+          },
+          "cash": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash"
+          },
+          "capex": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capex"
+          },
+          "productivePurchases": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Productivepurchases"
+          }
+        },
+        "type": "object",
+        "required": [
+          "quarter",
+          "start",
+          "revenue",
+          "operating",
+          "cash",
+          "capex",
+          "productivePurchases"
+        ],
+        "title": "ReportedYtd",
+        "description": "A direct 6M/9M column. Never use this as a standalone quarter."
       },
       "RequestPlan": {
         "properties": {
@@ -37777,6 +40618,115 @@
         ],
         "title": "RiskSource"
       },
+      "RollingEvidence": {
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/RollingWindow"
+          },
+          "prior": {
+            "$ref": "#/components/schemas/RollingWindow"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current",
+          "prior"
+        ],
+        "title": "RollingEvidence"
+      },
+      "RollingMetrics": {
+        "properties": {
+          "method": {
+            "$ref": "#/components/schemas/Method"
+          },
+          "purchaseBasis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comparisonAfter": {
+            "type": "string",
+            "format": "date",
+            "title": "Comparisonafter"
+          },
+          "trend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Trend"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "growthPct": {
+            "type": "number",
+            "title": "Growthpct"
+          },
+          "marginChangePp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marginchangepp"
+          },
+          "operatingChange": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operatingchange"
+          },
+          "cashChange": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cashchange"
+          },
+          "cashMarginChangePp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cashmarginchangepp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "method",
+          "purchaseBasis",
+          "comparisonAfter",
+          "trend",
+          "growthPct",
+          "marginChangePp",
+          "operatingChange",
+          "cashChange",
+          "cashMarginChangePp"
+        ],
+        "title": "RollingMetrics"
+      },
       "RollingStatement": {
         "properties": {
           "current": {
@@ -37831,6 +40781,210 @@
           "unknownOrigins"
         ],
         "title": "RollingStatement"
+      },
+      "RollingTerm": {
+        "properties": {
+          "revenue": {
+            "type": "number",
+            "title": "Revenue"
+          },
+          "operating": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating"
+          },
+          "cash": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash"
+          },
+          "capex": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capex"
+          },
+          "purchaseBasis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subtract": {
+            "type": "boolean",
+            "title": "Subtract"
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "quarter",
+              "annual",
+              "ytd"
+            ],
+            "title": "Period"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "available": {
+            "type": "string",
+            "format": "date",
+            "title": "Available"
+          },
+          "observed": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed"
+          },
+          "filedKnown": {
+            "type": "boolean",
+            "title": "Filedknown"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "baseUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseurl"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revenue",
+          "operating",
+          "cash",
+          "capex",
+          "purchaseBasis",
+          "subtract",
+          "period",
+          "start",
+          "end",
+          "available",
+          "observed",
+          "filedKnown",
+          "reference",
+          "url",
+          "baseUrl"
+        ],
+        "title": "RollingTerm"
+      },
+      "RollingWindow": {
+        "properties": {
+          "revenue": {
+            "type": "number",
+            "title": "Revenue"
+          },
+          "operating": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating"
+          },
+          "cash": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash"
+          },
+          "capex": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capex"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/RollingTerm"
+            },
+            "type": "array",
+            "title": "Terms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revenue",
+          "operating",
+          "cash",
+          "capex",
+          "terms"
+        ],
+        "title": "RollingWindow"
       },
       "RotationBasis": {
         "properties": {
@@ -38081,6 +41235,84 @@
         "type": "object",
         "title": "ScanVersion"
       },
+      "Scenario": {
+        "properties": {
+          "priceChangePct": {
+            "type": "integer",
+            "title": "Pricechangepct"
+          },
+          "epsChangePct": {
+            "type": "integer",
+            "title": "Epschangepct"
+          },
+          "price": {
+            "type": "number",
+            "title": "Price"
+          },
+          "eps": {
+            "type": "number",
+            "title": "Eps"
+          },
+          "pe": {
+            "type": "number",
+            "title": "Pe"
+          },
+          "peRankPct": {
+            "type": "number",
+            "title": "Perankpct"
+          },
+          "trend": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "neutral"
+            ],
+            "title": "Trend"
+          },
+          "strength": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "neutral"
+            ],
+            "title": "Strength"
+          },
+          "valuation": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "neutral"
+            ],
+            "title": "Valuation"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "neutral"
+            ],
+            "title": "Direction"
+          }
+        },
+        "type": "object",
+        "required": [
+          "priceChangePct",
+          "epsChangePct",
+          "price",
+          "eps",
+          "pe",
+          "peRankPct",
+          "trend",
+          "strength",
+          "valuation",
+          "direction"
+        ],
+        "title": "Scenario"
+      },
       "ScreenerClose": {
         "properties": {
           "sessionDate": {
@@ -38294,6 +41526,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/StockSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EquitySignal"
               },
               {
                 "type": "null"
@@ -38647,6 +41889,108 @@
           "leverageAdjusted"
         ],
         "title": "Share"
+      },
+      "Side": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "hits": {
+            "type": "integer",
+            "title": "Hits"
+          },
+          "ratePct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ratepct"
+          },
+          "low95Pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low95Pct"
+          },
+          "high95Pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High95Pct"
+          },
+          "medianReturnPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Medianreturnpct"
+          },
+          "medianExcessPp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Medianexcesspp"
+          },
+          "medianAdversePct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Medianadversepct"
+          },
+          "worstAdversePct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worstadversepct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "hits",
+          "ratePct",
+          "low95Pct",
+          "high95Pct",
+          "medianReturnPct",
+          "medianExcessPp",
+          "medianAdversePct",
+          "worstAdversePct"
+        ],
+        "title": "Side"
       },
       "Signal": {
         "properties": {
@@ -40039,6 +43383,88 @@
         ],
         "title": "Study"
       },
+      "StudyBook": {
+        "properties": {
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "Readonly"
+          },
+          "expected": {
+            "type": "string",
+            "format": "date",
+            "title": "Expected"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checkedat"
+          },
+          "rule": {
+            "type": "string",
+            "title": "Rule",
+            "default": "consensus-v1"
+          },
+          "horizon": {
+            "$ref": "#/components/schemas/Horizon"
+          },
+          "canUpdatePrices": {
+            "type": "boolean",
+            "title": "Canupdateprices"
+          },
+          "secSyncIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secsyncids"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/StudyRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "accuracy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Accuracy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Accuracy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "demo",
+          "readOnly",
+          "expected",
+          "checkedAt",
+          "horizon",
+          "canUpdatePrices",
+          "secSyncIds",
+          "rows",
+          "accuracy",
+          "recent"
+        ],
+        "title": "StudyBook"
+      },
       "StudyCost": {
         "properties": {
           "calls": {
@@ -40107,6 +43533,240 @@
           "report"
         ],
         "title": "StudyLink"
+      },
+      "StudyPage": {
+        "properties": {
+          "demo": {
+            "type": "boolean",
+            "title": "Demo"
+          },
+          "readOnly": {
+            "type": "boolean",
+            "title": "Readonly"
+          },
+          "expected": {
+            "type": "string",
+            "format": "date",
+            "title": "Expected"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checkedat"
+          },
+          "rule": {
+            "type": "string",
+            "title": "Rule",
+            "default": "consensus-v1"
+          },
+          "horizon": {
+            "$ref": "#/components/schemas/Horizon"
+          },
+          "canUpdatePrices": {
+            "type": "boolean",
+            "title": "Canupdateprices"
+          },
+          "secSyncIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secsyncids"
+          },
+          "row": {
+            "$ref": "#/components/schemas/StudyRow"
+          },
+          "validation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Validation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Fundamentals"
+            },
+            "propertyNames": {
+              "format": "date"
+            },
+            "type": "object",
+            "title": "Filings"
+          },
+          "forward": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForwardReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/Scenario"
+            },
+            "type": "array",
+            "title": "Scenarios"
+          }
+        },
+        "type": "object",
+        "required": [
+          "demo",
+          "readOnly",
+          "expected",
+          "checkedAt",
+          "horizon",
+          "canUpdatePrices",
+          "secSyncIds",
+          "row",
+          "validation",
+          "filings",
+          "forward",
+          "scenarios"
+        ],
+        "title": "StudyPage"
+      },
+      "StudyRow": {
+        "properties": {
+          "instrumentId": {
+            "type": "string",
+            "title": "Instrumentid"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "priceStart": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricestart"
+          },
+          "fetchedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetchedat"
+          },
+          "benchmarkThrough": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmarkthrough"
+          },
+          "syncedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syncedat"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompositeCall"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "financials": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Fundamentals"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "accuracy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backend__equity_validation__Headline"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backend__equity_validation__Headline"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Experiment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "residualVol63Pct": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Residualvol63Pct",
+            "description": "Daily residual volatility in percent over 63 sessions versus SPY. For risk review only."
+          }
+        },
+        "type": "object",
+        "required": [
+          "instrumentId",
+          "version",
+          "priceStart",
+          "fetchedAt",
+          "benchmarkThrough",
+          "syncedAt",
+          "current",
+          "financials",
+          "accuracy",
+          "recent"
+        ],
+        "title": "StudyRow"
       },
       "StudyWatch": {
         "properties": {
@@ -41495,6 +45155,14 @@
         ],
         "title": "TreasuryPlan"
       },
+      "Trend": {
+        "type": "string",
+        "enum": [
+          "improving",
+          "weakening",
+          "mixed"
+        ]
+      },
       "Update": {
         "properties": {
           "at": {
@@ -41619,6 +45287,49 @@
           "sources"
         ],
         "title": "UsageDetail"
+      },
+      "Validation": {
+        "properties": {
+          "horizon": {
+            "$ref": "#/components/schemas/Horizon"
+          },
+          "boundary": {
+            "type": "string",
+            "format": "date",
+            "title": "Boundary"
+          },
+          "full": {
+            "$ref": "#/components/schemas/Accuracy"
+          },
+          "early": {
+            "$ref": "#/components/schemas/Accuracy"
+          },
+          "recent": {
+            "$ref": "#/components/schemas/Accuracy"
+          },
+          "crossing": {
+            "type": "integer",
+            "title": "Crossing"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/Outcome"
+            },
+            "type": "array",
+            "title": "Samples"
+          }
+        },
+        "type": "object",
+        "required": [
+          "horizon",
+          "boundary",
+          "full",
+          "early",
+          "recent",
+          "crossing",
+          "samples"
+        ],
+        "title": "Validation"
       },
       "ValidationError": {
         "properties": {
@@ -41746,6 +45457,72 @@
           "note"
         ],
         "title": "Valuation"
+      },
+      "ValuationInputs": {
+        "properties": {
+          "price": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValuationObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trailingEps": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValuationObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "ValuationInputs"
+      },
+      "ValuationObservation": {
+        "properties": {
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "yahoo"
+            ],
+            "title": "Source"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "date",
+          "source",
+          "url"
+        ],
+        "title": "ValuationObservation"
       },
       "Verification": {
         "properties": {
@@ -42881,6 +46658,60 @@
           "limitations"
         ],
         "title": "WorkspaceResult"
+      },
+      "backend__aihot_feeds__Headline": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "updatedOnly": {
+            "type": "boolean",
+            "title": "Updatedonly"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "at",
+          "updatedOnly"
+        ],
+        "title": "Headline"
+      },
+      "backend__equity_validation__Headline": {
+        "properties": {
+          "accuracy": {
+            "$ref": "#/components/schemas/HitRate"
+          },
+          "bullish": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "bearish": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "alwaysUp": {
+            "$ref": "#/components/schemas/HitRate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "accuracy",
+          "bullish",
+          "bearish",
+          "alwaysUp"
+        ],
+        "title": "Headline",
+        "description": "Keep full diagnostics out of the directory's repeated per-company rows."
       },
       "backend__polymarket_portfolio__Performance": {
         "properties": {

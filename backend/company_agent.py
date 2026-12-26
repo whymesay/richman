@@ -82,8 +82,9 @@ def _settings(db, engine=None) -> Settings:
     return Settings(paused=not default_enabled, dailyCalls=None, revision=0)
 
 
-def targets(engine):
-    held = [p.instrumentId for p in engine.store.positions()]
+def targets(engine, *, held: list[str] | None = None):
+    if held is None:
+        held = [p.instrumentId for p in engine.store.positions()]
     watched = engine.store.watched_instruments()
     explicit = engine.assets if engine.integrations.values.get("RICHMAN_RESEARCH_INSTRUMENTS") or engine.assets != engine.default_assets else []
     return list(dict.fromkeys([*held, *watched, *explicit]))
@@ -107,7 +108,7 @@ def _used(db, now):
     return db.execute("SELECT count(*) FROM company_attempt WHERE day=?", (now.date().isoformat(),)).fetchone()[0]
 
 
-def state(engine, instrument: str, now: datetime) -> AgentState:
+def state(engine, instrument: str, now: datetime, *, tracked: bool | None = None) -> AgentState:
     demo = demo_data_enabled()
     with engine.store.connect() as db:
         settings = Settings(paused=True, dailyCalls=0, revision=0) if demo else _settings(db, engine)
@@ -118,8 +119,10 @@ def state(engine, instrument: str, now: datetime) -> AgentState:
         stopped = policy(db).paused
     pinned = bool(row and row[4]) and not demo
     provider, model = (None, None) if demo else _mode(engine, cli.ClaudeConfig.from_settings(engine.integrations.values))
+    if tracked is None:
+        tracked = instrument in targets(engine)
     return AgentState(settings=settings, provider=provider, model=model, used=used, enabled=enabled(engine),
-                      globalPause=stopped, tracked=instrument in targets(engine) or pinned, pinned=pinned,
+                      globalPause=stopped, tracked=tracked or pinned, pinned=pinned,
                       state=row[2] if row and not demo else "waiting", issue=row[3] if row and not demo else None,
                       checkedAt=row[0] if row and not demo else None, nextAt=row[1] if row and not demo else None,
                       studies=prior, materials=[] if demo else feeds.cached(engine.store, instrument))

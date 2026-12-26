@@ -1,0 +1,86 @@
+.va-lab { container: valuation / inline-size; min-inline-size: 0; padding-block: 6px 18px; border-block-end: 1px solid var(--border); margin-block-end: 18px; }
+.va-lab > .co-flex { justify-content: space-between; }
+.va-lab h3 { margin: 0; }
+.va-lab .text-link { font-size: .8rem; }
+.va-lab small { display: block; line-height: 1.65; }
+.va-fields { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; padding-block: 14px 8px; }
+.va-fields .research-field { align-content: end; }
+.va-fields input { inline-size: 100%; min-inline-size: 0; font-size: .92rem; font-weight: 520; font-variant-numeric: tabular-nums; }
+.va-fields input:invalid { border-color: var(--warn); }
+.va-origins { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 18px; font-size: .78rem; color: var(--muted); }
+.va-output { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.38fr); gap: 12px 30px; margin-block: 20px 12px; }
+.va-results { font-size: .825rem; color: var(--secondary); }
+.va-summary { padding: 13px 18px; background: var(--surface-elevated); border-inline-start: 3px solid var(--primary); border-radius: 0 7px 7px 0; }
+.va-summary strong { display: block; margin-block: 2px; font-size: 1.7rem; font-weight: 650; color: var(--ink); letter-spacing: -.02em; }
+.va-results, .va-results dd, .va-grid th { min-inline-size: 0; overflow-wrap: anywhere; }
+.va-lab p { font-size: .82rem; margin: 6px 0; }
+.va-summary p { margin: 0; }
+.va-results dl { margin: 10px 0; }
+.va-results dl div { display: flex; justify-content: space-between; gap: 10px; padding-block: 6px; }
+.va-results dl div + div { border-block-start: 1px solid var(--border); }
+.va-results dd { color: var(--ink); font-weight: 620; margin: 0; line-height: inherit; text-align: end; }
+.va-stress b, .va-lab p.va-invalid { color: var(--warn); }
+.va-grid { min-inline-size: 0; align-self: center; }
+.va-grid table { width: 100%; table-layout: fixed; border-spacing: 3px; }
+.va-grid caption { text-align: start; padding: 0 0 8px 3px; font-size: .88rem; color: var(--ink); font-weight: 580; }
+.va-grid th { font-size: .78rem; color: var(--secondary); font-weight: 530; padding: 4px 0; }
+.va-grid td { text-align: center; padding: 0; color: var(--muted); }
+.va-grid button {
+  border: 0;
+  padding: 0;
+  min-block-size: 40px;
+  inline-size: 100%;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  font-size: .82rem;
+  font-weight: 580;
+  background: var(--surface-elevated);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.va-grid button[data-side='1'] { background: var(--up-bg); }
+.va-grid button[data-side='-1'] { background: var(--down-bg); }
+.va-grid button[data-strong='true'] { background: color-mix(in srgb, currentColor 16%, var(--surface-elevated)); }
+.va-output [data-side='1'] { color: var(--up); }
+.va-output [data-side='-1'] { color: var(--down); }
+.va-grid button[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--accent-ink); }
+.va-grid button:is(:hover,:focus-visible) { outline: 2px solid var(--accent-ink); outline-offset: 0; }
+.va-grid small { margin: 8px 3px 0; }
+.va-draft { grid-column: 1 / -1; display: flex; gap: 8px 16px; align-items: center; }
+.va-draft button { flex-shrink: 0; }
+.va-lab p.va-history { color: var(--secondary); }
+@container valuation (width < 55rem) {
+  .va-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .va-output { gap: 14px; }
+}
+@container valuation (width < 44rem) {
+  .va-output { grid-template-columns: minmax(0, 1fr); }
+  .va-draft { align-items: start; flex-direction: column; }
+}
+@container valuation (width < 30rem) {
+  .va-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .va-fields input { font-size: 1rem; }
+  .va-grid table { border-spacing: 2px; }
+  .va-grid th, .va-grid button { font-size: clamp(.66rem, 3.35cqi, .78rem); }
+  .va-summary { padding-inline: 12px; }
+}
+@container valuation (width < 19rem) {
+  .va-grid button { letter-spacing: -.035em; font-size: .64rem; }
+  .va-grid table { border-spacing: 1px; }
+  .va-fields .research-field { font-size: .74rem; }
+}
+.va-grid .va-tiny { display: none; }
+@container valuation (width < 26rem) {
+  .va-grid th span:first-child { display: none; }
+  .va-grid th .va-tiny { display: inline; white-space: nowrap; }
+}
+@container valuation (width < 22rem) {
+  .va-grid button span:first-child { display: none; }
+  .va-grid button .va-tiny { display: inline; font-size: .73rem; font-weight: 560; }
+  .va-grid th { font-size: .7rem; }
+}
+.va-base { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; justify-content: space-between; padding: 4px 0; }
+.va-origins time { white-space: nowrap; }
+.va-drivers { margin-block: 6px; }
+.va-drivers summary { cursor: pointer; color: var(--accent-ink); line-height: 1.65; }
+.va-drivers b { color: var(--ink); font-weight: 600; }

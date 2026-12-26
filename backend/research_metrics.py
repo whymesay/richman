@@ -372,18 +372,20 @@ def prediction_close_at(asset_class: _AssetClass, day: date) -> datetime | None:
     return session[1] if session else None
 
 
-def _observations(overview: Overview, *, close_only: bool = False) -> list[_Observation]:
+def _iter_observations(
+    overview: Overview, *, close_only: bool, newest_first: bool = False,
+) -> Generator[_Observation]:
     meta = overview.marketMeta
     if meta.through is None or meta.status not in ("fresh", "stale"):
-        return []
+        return
     cutoff = min(meta.through, meta.fetchedAt or meta.through)
     by_day: dict[date, DailyBar | None] = {}
     for bar in overview.bars:
         by_day[bar.sessionDate] = None if bar.sessionDate in by_day else bar
 
     # 重复日、异常价格和未完成的日线均视为缺失。
-    observations = []
-    for day, bar in sorted(by_day.items()):
+    for day in sorted(by_day, reverse=newest_first):
+        bar = by_day[day]
         if bar is None or not _MIN_PRICE <= bar.low <= bar.close <= bar.high <= _MAX_PRICE:
             continue
         if not close_only and not bar.low <= bar.open <= bar.high:
@@ -393,8 +395,11 @@ def _observations(overview: Overview, *, close_only: bool = False) -> list[_Obse
             continue
         opens, closes, previous = session
         if closes <= cutoff:
-            observations.append(_Observation(bar, opens, closes, previous))
-    return observations
+            yield _Observation(bar, opens, closes, previous)
+
+
+def _observations(overview: Overview, *, close_only: bool = False) -> list[_Observation]:
+    return list(_iter_observations(overview, close_only=close_only))
 
 
 def session_returns(overview: Overview) -> dict[date, float]:
@@ -405,7 +410,7 @@ def session_returns(overview: Overview) -> dict[date, float]:
 
 def trailing_completed_closes(overview: Overview, as_of: datetime, limit: int) -> list[DailyBar]:
     window: list[_Observation] = []
-    for observation in reversed(_observations(overview, close_only=True)):
+    for observation in _iter_observations(overview, close_only=True, newest_first=True):
         if observation.close_at > as_of:
             continue
         if window and window[-1].previous_date != observation.bar.sessionDate:

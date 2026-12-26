@@ -11,6 +11,8 @@ from .research_earnings_archive import EarningsCalendar
 from .research_models import Claim, EvidenceItem, FinancialEvent, Reading, Thesis
 
 
+RATIONALE_LIMIT = 5
+
 _LABELS = {
     "watch": "待验证", "supported": "得到支持", "challenged": "受到挑战", "invalidated": "已失效",
     "pending": "待核验", "met": "已兑现", "partial": "部分兑现", "missed": "未兑现", "withdrawn": "已撤回",
@@ -26,7 +28,7 @@ def citations(records: list[CompanyRecord], originals: dict[str, CompanyRecord],
         items.append(Citation(id=key, title=title, detail=detail, date=day, source=source, url=str(url) if url else None))
 
     active = [r for r in records if not r.archived]
-    for kind, limit in (("profile", 1), ("rationale", 5), ("commitment", 4), ("review", 3),
+    for kind, limit in (("profile", 1), ("rationale", RATIONALE_LIMIT), ("commitment", 4), ("review", 3),
                         ("memo", 2), ("event", 3), ("link", 2)):
         for record in [r for r in active if r.data.kind == kind][:limit]:
             row = record.data

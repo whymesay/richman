@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, CheckCircle2, Clock3, Bot, FilePenLine, Plus } from 'lucide-react';
 import { Link, useLoaderData, useNavigate, useNavigation, useRevalidator, useSearchParams } from 'react-router';
 import { AssetIcon, instrumentNames } from '../../shared/AssetIcon';
@@ -14,6 +14,7 @@ import type { Company } from './contract';
 import { Add, BookContext, Due, entries, periods, series, statuses, useBook } from './common';
 import { AutomationStatus, CurrentStudy, Findings } from './Agent';
 import { Financials, Highlights, Trend } from './Financials';
+import { OperatingBridge } from './OperatingBridge';
 import { RecordBody } from './RecordBody';
 import { RecordDialog } from './RecordDialog';
 import type { DialogState } from './RecordDialog';
@@ -30,6 +31,7 @@ const errors: Record<string, string> = {
   company_self_link: '请选择另一家公司。', company_model_changed: '研究模型已变化，请刷新后重新核对。',
   company_model_busy: '模型正在处理其他任务，请稍后再试。', company_sec_config: '请检查 SEC 联系信息与 CIK。',
   company_model_invalid_citations: '研判的引用未通过核对，本次未保存。',
+  company_sec_quota: '公开资料请求额度不足或来源暂停，请稍后再试。',
   company_sec_unavailable: '暂时无法读取 SEC，已保留原有报表。', company_sync_wait: '距离上次同步不足一分钟，请稍后重试。',
   company_sec_empty: '未找到可用的美元 GAAP 单季或年报数据，原有报表已保留。',
   company_future_record: '已发生的事项不能使用未来日期。', company_review_due: '下次复盘须晚于今天。',
@@ -53,6 +55,7 @@ function Overview() {
   return <div className="co-layout">
     <div className="research-stack">
       <CurrentStudy />
+      {page.quality && <Panel title="营业利润与现金流拆解"><OperatingBridge quality={page.quality} /></Panel>}
       <Panel title={rows.length ? '经营趋势 · ' + periods[period] + ' ' + rows[0].end : '经营趋势'}
         action={<Link className="text-link" to={go('financials') + '&period=' + period}>查看财报 ↗</Link>}>
         <Highlights rows={rows} /><Trend rows={rows} />
@@ -110,8 +113,27 @@ function Notebook({ initial }: { initial: Company }) {
   const [error, setError] = useState('');
   const current = useRef<AbortController | null>(null);
   const { instrument: item } = initial;
+  const sections = useRef<HTMLElement>(null);
   const key = params.get('tab') || 'overview';
   const tab = Object.hasOwn(tabs, key) ? key : 'overview';
+  useLayoutEffect(() => {
+    const nav = sections.current;
+    const active = nav?.querySelector<HTMLElement>('[aria-current]');
+    if (!nav || !active) return;
+    // Reveal a deep-linked section without scrolling the surrounding page.
+    const reveal = () => {
+      const frame = nav.getBoundingClientRect();
+      const link = active.getBoundingClientRect();
+      if (link.left < frame.left || link.right > frame.right) {
+        nav.scrollLeft += link.left - frame.left - (frame.width - link.width) / 2;
+      }
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    observer.observe(active);
+    return () => observer.disconnect();
+  }, [tab]);
   const busy = pending || revalidator.state !== 'idle' || navigation.state !== 'idle';
   useEffect(() => () => current.current?.abort(), []);
   useEffect(() => { setNotice(''); setError(''); }, [tab]);
@@ -191,7 +213,7 @@ function Notebook({ initial }: { initial: Company }) {
             <Bot size={17} />自动研究</button>
         </div>
       </header>
-      <nav aria-label="公司研究栏目" className="co-tabs">{Object.entries(tabs).map(([id, label]) =>
+      <nav ref={sections} aria-label="公司研究栏目" className="co-tabs">{Object.entries(tabs).map(([id, label]) =>
         <Link key={id} aria-current={tab === id ? 'page' : undefined} to={companyPath(item.id, id)}>{label}</Link>)}</nav>
       <RefreshNotice subject="公司资料" refresh={refresh} />
       <AutomationStatus key={agent.settings.revision} expanded={expanded} />

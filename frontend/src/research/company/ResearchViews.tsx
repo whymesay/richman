@@ -4,13 +4,15 @@ import { newsArchivePath } from '../../shared/newsArchive';
 import { ArchiveLink, Panel } from '../ui';
 import { eventDraftPath, thesisPath } from '../researchActions';
 import { remember } from './api';
-import { Add, categories, days, delta, directions, entries, fmt, free, growth, margin, periods, series,
-  Source, sources, statuses, useBook } from './common';
+import { Add, categories, directions, entries, fmt, periods, series, Source, sources, statuses, useBook } from './common';
 import { companyPath } from './contract';
-import type { Company, Filing } from './contract';
+import type { Company } from './contract';
+import { PeerComparison } from './PeerComparison';
 import { ForecastTable } from './Financials';
 import { Findings, HypothesisHistory, method, StudyArchive } from './Agent';
 import { RecordBody, References, Scenarios } from './RecordBody';
+import { annualInputs } from './valuationInputs';
+import { ValuationSensitivity } from './ValuationSensitivity';
 
 export function Tracking() {
   const { page } = useBook();
@@ -127,32 +129,11 @@ export function Timeline({ compact = false }: { compact?: boolean }) {
   </Panel>;
 }
 
-function Comparison({ company, peer }: { company: Filing[]; peer: Filing[] }) {
-  const { page } = useBook();
-  const first = company[0];
-  const matches = first ? peer.filter(f => Math.abs(days(f.end, first.end)) <= 31) : [];
-  const other = matches.length === 1 ? matches[0] : null;
-  if (!first || !other) return <p className="co-blank">暂缺两家公司期末相差不超过 31 天的同期报表。自动研究会为候选同行采集报表。</p>;
-  const metrics: [string, (row: Filing, rows: Filing[]) => number | null, string][] = [
-    ['收入（百万美元）', r => r.revenue, ''], ['收入同比', (r, rows) => growth(rows, r), '%'],
-    ['毛利率', r => margin(r, 'gross'), '%'], ['营业利润率', r => margin(r, 'operating'), '%'],
-    ['净利率', r => margin(r, 'net'), '%'], ['自由现金流（百万美元）', free, ''],
-  ];
-  return <div className="co-scroll"><table><thead><tr><th>经营指标</th><th>{page.instrument.symbol}</th><th>{page.peer?.symbol}</th><th>本公司 − 对方</th></tr></thead>
-    <tbody><tr><th>报告期末</th>{[first, other].map((r, i) => <td key={i}>{r.end} · {sources[r.source]} <Source url={r.url} /></td>)}<td>—</td></tr>
-      {metrics.map(([label, read, unit]) => {
-        const a = read(first, company);
-        const b = read(other, peer);
-        return <tr key={label}><th>{label}</th><td>{fmt(a, unit)}</td><td>{fmt(b, unit)}</td>
-          <td>{delta(a == null || b == null ? null : a - b, unit ? ' 个百分点' : '')}</td></tr>;
-      })}</tbody></table></div>;
-}
-
 export function Connections() {
   const { page } = useBook();
   const [params, setParams] = useSearchParams();
   const links = entries(page, 'link');
-  const period = params.get('period') === 'annual' ? 'annual' : 'quarter';
+  const period = params.get('period') === 'ttm' ? 'ttm' : params.get('period') === 'annual' ? 'annual' : 'quarter';
   const peers = page.choices.filter(c => c.instrument.id !== page.instrument.id);
   function update(key: string, value: string) {
     const next = new URLSearchParams(params);
@@ -162,14 +143,14 @@ export function Connections() {
   return <div className="research-stack">
     <Panel title="竞争对手分析" action={<div className="co-flex">
       <select className="field-control" value={period} aria-label="对比口径" onChange={e => update('period', e.target.value)}>
-        <option value="quarter">单季</option><option value="annual">全年</option></select>
+        <option value="quarter">单季</option><option value="annual">全年</option><option value="ttm">近 12 个月</option></select>
       <select className="field-control" value={page.peer?.id ?? ''} aria-label="对比公司" onChange={e => update('peer', e.target.value)}>
         <option value="">选择对比公司</option>
         {peers.map(({ instrument: i }) => <option value={i.id} key={i.id}>{i.symbol} · {i.name}</option>)}</select>
     </div>}>
       <Findings only={['competition']} />
       {page.peer ? <>
-        <Comparison company={series(page.filings, period)} peer={series(page.peerFilings, period)} />
+        <PeerComparison period={period} />
         <div className="co-flex"><Link className="text-link" to={companyPath(page.peer.id, 'financials')}>查看 {page.peer.symbol} 报表 ↗</Link>
           <button className="button-quiet" onClick={() => update('peer', '')}>取消对比</button></div>
         <p>比较前请核对财年、业务结构及会计口径。差值只反映所列数据。</p>
@@ -194,17 +175,18 @@ export function Connections() {
 
 export function Valuations() {
   const { page, edit } = useBook();
-  const annual = series(page.filings, 'annual')[0];
+  const { eligible: annual } = annualInputs(page);
   const latest = page.agent.studies[0];
   const values = entries(page, 'valuation');
   return <Panel title="每股收益与估值情景" action={<Add kind="valuation" />}>
+    <ValuationSensitivity key={page.instrument.id + String(page.demo)} />
     <Findings only={['valuation']} />
-    {latest?.scenario && <><Scenarios value={latest.scenario} rolling /><p>{latest.scenario.note}</p></>}
+    {latest?.scenario && <><h3>自动研究留存情景 · {latest.createdAt.slice(0, 10)}</h3><Scenarios value={latest.scenario} rolling /><p>{latest.scenario.note}</p></>}
     <p>期末每股收益 = 基期 EPS × (1 + 年增速)ⁿ，期末价格 = 期末每股收益 × 期末市盈率，折现值 = 期末价格 ÷ (1 + 年折现率)ⁿ。</p>
     <p>仅适用于正盈利假设，n 为预测年数。输入与结果均以美元计，不计股息、税费或汇率变化。相对参考价为折现值与输入股价的差幅，结果仅供情景比较。</p>
     {annual?.eps != null && annual.eps > 0 && <button className="secondary-button" onClick={() => edit('valuation', undefined, {
       eps: String(annual.eps), title: annual.end + ' 年度情景', url: annual.url ?? '',
-      note: '基期 ' + annual.end + ' · ' + annual.reference + '。增速和倍数依据：',
+      note: '基期 ' + annual.end + ' · ' + annual.reference + '。请补充增速和倍数依据。',
     })}>使用 {annual.end} 年度 EPS {fmt(annual.eps)} 新建</button>}
     {values.map(r => <RecordBody key={r.id} entry={r} />)}
     {!values.length && !latest?.scenario && <p className="co-blank">缺少可用的近期美元报价或正滚动 EPS，暂不生成自动估值。</p>}

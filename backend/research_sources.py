@@ -875,6 +875,9 @@ class ResearchSources:
     _gdelt_key: str
     macro_vendors: tuple[str, ...]
     filing_vendors: tuple[str, ...]
+    # A catalog lookup is permitted only for a user-initiated company sync
+    # when no explicit CIK map was supplied. Keep scheduled downloads unchanged.
+    _default_sec_map: bool = False
     _report_cache: dict[str, _ReportSeries] = field(
         default_factory=lambda: {key: _ReportSeries() for key in _DEFAULT_FRED_SERIES}, init=False, compare=False,
     )
@@ -924,7 +927,8 @@ class ResearchSources:
         filing_credentials = {"sec_edgar": sec_agent, "gdelt_cloud": gdelt_key}
         macro_vendors = tuple(vendor for vendor in macro_order or ("fred",) if macro_enabled[vendor])
         filing_vendors = tuple(vendor for vendor in filing_order or ("sec_edgar",) if companies and filing_credentials[vendor])
-        return cls(fred_key, sec_agent, companies, feeds, errors, calendars, gdelt_key, macro_vendors, filing_vendors)
+        return cls(fred_key, sec_agent, companies, feeds, errors, calendars, gdelt_key, macro_vendors, filing_vendors,
+                   _default_sec_map=not raw_ciks)
 
     def _gdelt_rows(
         self, client: httpx.Client, path: str, params: dict[str, str], *,

@@ -123,6 +123,7 @@
 }
 @container market-directory (width < 26rem) {
   .md-table .asset-icon { display: none; }
+  .md-filters .md-layout svg { display: none; }
   .md-filters .segmented-option { padding-inline: 6px; }
   .md-tools .segmented-control { flex: 1; }
   .md-tools .md-sort { flex: none; justify-content: center; inline-size: 36px; block-size: 40px; color: var(--secondary); }
@@ -148,8 +149,10 @@
   .md-filters .ui-search-field input::placeholder { font-size: .82rem; }
   .md-table .watch-stamp { letter-spacing: -.015em; }
   .md-filters select.field-control { flex: 0 1 8.2rem; }
-  .md-filters .md-layout { margin-inline: 0 auto; flex: 1; }
-  .md-layout .segmented-option { flex: 1; }
+  .md-filters .md-layout { margin-inline: 0 auto; flex: 1; flex-wrap: nowrap; }
+  .md-filters .md-layout .segmented-option { flex: 1 0 auto; font-size: .75rem; padding-inline: 4px; }
+  .md-filters:has(.md-layout > :nth-child(3)) .md-watch { font-size: 0; gap: 0; padding-inline: 10px; }
+  .market-directory > .eq-filter > span { display: none; }
 }
 .md-daily { display: flex; gap: 2px 9px; align-items: center; flex-wrap: wrap; font-size: .78rem; color: var(--muted); }
 .md-daily .text-link { min-block-size: 28px; font-size: inherit; }
@@ -173,4 +176,49 @@
   .md-compare-options select.field-control { padding-inline-start: 9px; font-size: .84rem; }
   .md-compare-tools .md-daily { order: 1; margin-inline-start: 0; flex-basis: 100%; }
   .md-compare-tools { justify-content: space-between; gap: 5px; }
+}
+
+.market-directory > .eq-filter { margin: -2px 0 12px; }
+.md-map .eq-row { flex-direction: row; margin-block-start: 5px; gap: 6px; flex-wrap: wrap; }
+.md-map .eq-badge { background: var(--surface); }
+.md-map .eq-flip { color: var(--secondary); }
+.md-table[data-equity='true'] th:first-child { inline-size: 24%; }
+.md-table[data-equity='true'] th:nth-child(2) { inline-size: 21%; }
+.md-table[data-equity='true'] .md-signal { inline-size: 14%; padding-inline-start: 3px; }
+@container market-directory (width < 54rem) {
+  .md-table[data-equity='true'] .md-source { display: none; }
+}
+@container market-directory (width < 44rem) {
+  .md-table[data-equity='true'] .md-reference { display: none; }
+  .md-table[data-equity='true'] th:first-child { inline-size: 29%; }
+  .md-table[data-equity='true'] th:nth-child(2) { inline-size: 27%; }
+  .md-table[data-equity='true'] .md-signal { inline-size: 17%; }
+}
+@container market-directory (width < 36rem) {
+  .md-table[data-equity='true'] th:nth-child(2) { inline-size: 30%; }
+  .md-table[data-equity='true'] th:nth-child(3) { inline-size: 20%; }
+  .md-table[data-equity='true'] .md-signal { inline-size: 21%; }
+}
+@container market-directory (width < 26rem) {
+  .md-table[data-equity='true'] th:first-child { inline-size: 23%; }
+  .md-table[data-equity='true'] th:nth-child(2) { inline-size: 33%; }
+  .md-table[data-equity='true'] th:nth-child(3) { inline-size: 23%; }
+  .md-table[data-equity='true'] .md-signal { padding-inline: 0 5px; font-size: .72rem; }
+  .md-table[data-equity='true'] .eq-badge { font-size: .75rem; padding-inline: 5px; }
+  .md-table[data-equity='true'] .eq-badge svg, .md-table[data-equity='true'] .eq-flip { display: none; }
+  .md-table[data-equity='true'] :is(th,td) { padding-block: 8px; }
+  .md-table[data-equity='true'] .md-price { font-size: .8125rem; }
+  .md-table[data-equity='true'] .md-price small { font-size: .64rem; }
+  .md-table[data-equity='true'] .watch-stamp { font-size: .66rem; line-height: 1.32; }
+  .md-table[data-equity='true'] td > small { font-size: .66rem; }
+}
+
+@container market-directory (width < 46rem) {
+  .md-layout:has(> :nth-child(4)) svg { display: none; }
+  .md-layout:has(> :nth-child(4)) { flex: 1; margin-inline-start: 0; }
+  .md-layout:has(> :nth-child(4)) .segmented-option { flex: 1 0 auto; padding-inline: 5px; }
+}
+@container market-directory (width < 24rem) {
+  .md-filters .md-layout:has(> :nth-child(4)) .segmented-option { font-size: .73rem; padding-inline: 3px; }
+  .md-filters:has(.md-layout > :nth-child(4)) .secondary-button:has(> svg:only-child) { padding-inline: 8px; }
 }

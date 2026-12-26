@@ -16,6 +16,7 @@ import { useArchivedCharts } from './useArchivedCharts';
 import { comparisonPath, periods, sessionComparisonPath } from './comparison';
 import type { MarketMark } from './boards/useWatchMarket';
 import type { Period, ScreenerRow } from './contract';
+import { SignalLink, signalFor } from '../stocks/EquitySignal';
 import { DashboardQuote, isDailyMarket, useDashboardQuotes } from './DashboardQuote';
 import { SeriesPlot } from './SeriesPlot';
 import type { View } from './SeriesPlot';
@@ -146,6 +147,8 @@ export function MarketTrend({ reportId, marks, rows, failed, retry, chart, instr
         {latest && <> · 截至 <time dateTime={latest.sessionDate}>{latest.sessionDate}</time></>}
         {archive.failed && <button type="button" className="text-link" onClick={archive.retry}>重试完整日线</button>}
       </span>
+      {signalFor(row) && (!mark || (mark.source === 'demo') === (row.source === 'demo')) &&
+        <span className="trend-bias">20 日趋势 <SignalLink row={row} /></span>}
       <Link className="text-link" to={stockPath(row.instrumentId)}>查看日 K<ArrowUpRight size={14} aria-hidden="true" /></Link>
     </div>
   </>;

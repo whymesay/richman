@@ -4,21 +4,109 @@ from datetime import UTC, date, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, FiniteFloat
+from pydantic import BaseModel, Field, FiniteFloat
 
+from .equity_opinions import OpinionAnchor
 from .market import NEW_YORK, equity_calendar
-from .models import UtcDatetime
+from .models import SnapshotId, UtcDatetime
 from .research_alerts import AlertRule, active_alerts
 from .research_analysis import BENCHMARK_ID
 from .research_api import Engine
 from .research_earnings_archive import EarningsCalendar
 from .research_metrics import PortfolioAnalysis, analyze_portfolio, trailing_completed_closes
-from .research_models import Claim, EvidenceItem, FinancialEvent, Nature, ResearchPeriod
+from .research_models import Claim, EvidenceItem, FinancialEvent, Input, Nature, ResearchPeriod
 from .research_screener import ResearchScreener, build_screener
 from .research_sources import CalendarRelease
+from .vendor_config import demo_data_enabled
 
 
 router = APIRouter(prefix="/api/v1/research", tags=["Research boards"])
+
+
+class _Opinion(Input):
+    demo: bool = Field(strict=True)
+    revision: int = Field(ge=0, strict=True)
+    direction: Literal["bullish", "bearish"] | None
+    note: str | None = Field(default=None, min_length=1, max_length=400)
+
+
+class OpinionEdit(_Opinion):
+    snapshotId: SnapshotId | None = None
+
+
+class EquityOpinion(_Opinion):
+    anchor: OpinionAnchor | None = None
+    instrumentId: str
+    recordedAt: UtcDatetime
+
+
+class OpinionBook(BaseModel):
+    demo: bool
+    readOnly: bool
+    entries: list[EquityOpinion]
+
+
+def _check_equity(engine: Engine, instrument: str) -> None:
+    item = engine.instruments.get(instrument)
+    if item is None:
+        raise HTTPException(404, "instrument_not_found")
+    if item.assetClass != "equity":
+        raise HTTPException(422, "opinion_equity_required")
+
+
+@router.get("/equity-opinions", summary="Latest personal views, or the last 20 revisions for one equity")
+def opinions(engine: Engine, response: Response, instrument: str | None = None) -> OpinionBook:
+    response.headers["Cache-Control"] = "no-store"
+    demo = demo_data_enabled()
+    if instrument is not None:
+        _check_equity(engine, instrument)
+    with engine.store.connect() as db:
+        if engine.store.read_only and not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='equity_opinion'"
+        ).fetchone():
+            return OpinionBook(demo=demo, readOnly=True, entries=[])
+        if instrument is not None:
+            rows = db.execute("""
+                SELECT data FROM equity_opinion WHERE demo=? AND instrument=? ORDER BY revision DESC LIMIT 20
+            """, (demo, instrument))
+        else:
+            rows = db.execute("""
+                SELECT json_set(o.data, '$.note', NULL, '$.anchor', NULL) FROM equity_opinion o JOIN (
+                    SELECT demo, instrument, max(revision) AS revision FROM equity_opinion
+                    WHERE demo=? GROUP BY demo, instrument
+                ) latest USING (demo, instrument, revision) ORDER BY instrument
+            """, (demo,))
+        entries = [EquityOpinion.model_validate_json(raw) for raw, in rows]
+    return OpinionBook(demo=demo, readOnly=engine.store.read_only, entries=entries)
+
+
+@router.put("/equity-opinions/{instrument}", summary="Version a private equity view without changing any report")
+def edit_opinion(instrument: str, edit: OpinionEdit, engine: Engine, response: Response) -> EquityOpinion:
+    response.headers["Cache-Control"] = "no-store"
+    _check_equity(engine, instrument)
+    if engine.store.read_only:
+        raise HTTPException(403, "opinion_read_only")
+    if edit.demo != demo_data_enabled():
+        raise HTTPException(409, "opinion_mode_changed")
+    if edit.direction is None and (edit.note is not None or edit.snapshotId is not None):
+        raise HTTPException(422, "opinion_direction_required")
+    with engine.store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        revision, = db.execute("SELECT coalesce(max(revision),0) FROM equity_opinion WHERE demo=? AND instrument=?",
+                               (edit.demo, instrument)).fetchone()
+        if revision != edit.revision:
+            raise HTTPException(409, "opinion_changed")
+        now = engine.now()
+        anchor = None
+        if edit.snapshotId:
+            anchor = engine.opinion_references.resolve(instrument, edit.snapshotId, edit.demo, now)
+            if not anchor or anchor.currency != engine.instruments[instrument].currency:
+                raise HTTPException(409, "opinion_snapshot_changed")
+        entry = EquityOpinion(instrumentId=instrument, recordedAt=now, revision=revision + 1,
+                              demo=edit.demo, direction=edit.direction, note=edit.note, anchor=anchor)
+        db.execute("INSERT INTO equity_opinion VALUES (?,?,?,?)",
+                   (edit.demo, instrument, entry.revision, entry.model_dump_json()))
+    return entry
 
 
 class BoardEvent(BaseModel):
@@ -40,7 +128,7 @@ class WatchBoard(ResearchScreener):
 def watch_board(engine: Engine) -> WatchBoard:
     watched = engine._watched_assets()
     report = engine.store.latest()
-    snapshots = engine.store.snapshots(report.id) if report else {}
+    snapshots = engine.store.snapshots(report.id, for_screen=True) if report else {}
     screen = build_screener(report, snapshots, engine.instruments, watched, engine.now())
     selected = set(watched)
     screen.rows = [row for row in screen.rows if row.instrumentId in selected]
@@ -116,7 +204,7 @@ def daily_digest(engine: Engine) -> DailyDigest:
     end = min(now, calendar.session_open(calendar.next_session(prior)).to_pydatetime())
     store = engine.store
     report = store.latest()
-    snapshots = store.snapshots(report.id) if report else {}
+    snapshots = store.snapshots(report.id, for_screen=True) if report else {}
     watched = engine._watched_assets()
     with store.connect() as db:
         ledger, prices = store.priced_ledger(db, BENCHMARK_ID)

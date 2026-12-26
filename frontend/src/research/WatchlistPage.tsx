@@ -13,6 +13,7 @@ import type { Refresh } from '../shared/pageRefresh';
 import { MarketRefresh } from './MarketRefresh';
 import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
 import { stockPath } from '../stocks/contract';
+import { SignalFilter, SignalLink, useSignalScreen } from '../stocks/EquitySignal';
 import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { loadWatchlist } from './boards/api';
 import { readWatchlistPage, unfollow } from './boards/api';
@@ -22,7 +23,7 @@ import { RefreshReport } from './boards/RefreshReport';
 import { companyPath, supportsCompany } from './company/contract';
 import { useQuoteMode } from './useQuoteMode';
 import { DashboardQuotes, useInstrumentPrices } from './DashboardQuote';
-import type { ScreenerRow } from './contract';
+import type { EquityOpinion, ScreenerRow } from './contract';
 import { CloseTrend, Movement } from './PriceTrend';
 import { reportPath } from './researchActions';
 import { DataTable, EvidenceLinks, Feedback, formatNumber, natureLabel, sourceLabel, useResearchAction } from './ui';
@@ -61,10 +62,13 @@ function WatchIdentity({ row, card = false }: { row: WatchRow; card?: boolean })
   </>;
 }
 
-function WatchTable({ rows, board, live }: { rows: WatchRow[]; board: WatchBoard; live: boolean }) {
+function WatchTable({ rows, board, live, opinions }: {
+  rows: WatchRow[]; board: WatchBoard; live: boolean; opinions: Map<string, EquityOpinion>;
+}) {
+  const equity = rows.some(row => row.assetClass === 'equity');
   return <div className="watch-table">
-    <DataTable caption="自选行情" stickyFirst numericColumns={[1, 2, 3, 4, 5, 6]}
-      labels={['标的', live ? '报价 / 收盘价' : '收盘价', '日涨跌', '5 日涨跌', '20 日涨跌', '近 20 日', 'RSI 14', '收盘日期', '提醒']}>
+    <DataTable caption="自选行情" stickyFirst numericColumns={equity ? [1, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6]}
+      labels={['标的', live ? '报价 / 收盘价' : '收盘价', ...(equity ? ['20 日趋势'] : []), '日涨跌', '5 日涨跌', '20 日涨跌', '近 20 日', 'RSI 14', '收盘日期', '提醒']}>
       {rows.map(row => {
         const query = new URLSearchParams({ instrument: row.instrumentId });
         const count = board.conditions.filter(rule => rule.instrumentId === row.instrumentId).length;
@@ -74,6 +78,7 @@ function WatchTable({ rows, board, live }: { rows: WatchRow[]; board: WatchBoard
             <strong>{formatPrice(row.quote?.price ?? row.closeHistory.at(-1)?.close)}</strong> <small>{row.currency}</small>
             {row.quote ? <WatchStamp quote={row.quote} afterHours={row.afterHours} /> : live && row.sessionDate && <small className="watch-close">{row.sessionDate} 收盘</small>}
           </td>
+          {equity && <td>{row.assetClass === 'equity' ? <SignalLink row={row} opinion={opinions.get(row.instrumentId)} /> : '—'}</td>}
           <td className="table-number"><Movement value={row.return1Pct} /></td>
           <td className="table-number"><Movement value={row.return5Pct} /></td>
           <td className="table-number"><Movement value={row.return20Pct} /></td>
@@ -89,7 +94,7 @@ function WatchTable({ rows, board, live }: { rows: WatchRow[]; board: WatchBoard
   </div>;
 }
 
-function WatchItem({ row, board }: { row: WatchRow; board: WatchBoard }) {
+function WatchItem({ row, board, opinion }: { row: WatchRow; board: WatchBoard; opinion?: EquityOpinion }) {
   const id = row.instrumentId;
   const query = new URLSearchParams({ instrument: id });
   const event = board.latestEvents[id];
@@ -97,6 +102,7 @@ function WatchItem({ row, board }: { row: WatchRow; board: WatchBoard }) {
   return <article className="research-panel watch-card" aria-label={row.symbol}>
     <header className="research-row-title">
       <WatchIdentity row={row} card />
+      <SignalLink row={row} opinion={opinion} />
     </header>
     <div className="watch-quote">
       <div>
@@ -160,7 +166,9 @@ function Watchlist({ board, instruments, refresh }: Awaited<ReturnType<typeof re
   const text = query.get('q') ?? '';
   const asset = ['equity', 'crypto'].find(key => key === query.get('asset')) ?? '';
   const order = Object.keys(sortOptions).find(key => key === query.get('sort')) ?? 'default';
-  const visible = board.rows.filter(row => (!asset || row.assetClass === asset) && instrumentMatch(row, text));
+  const matching = board.rows.filter(row => (!asset || row.assetClass === asset) && instrumentMatch(row, text));
+  const screen = useSignalScreen(matching, query, asset !== 'crypto' && board.rows.some(row => row.assetClass === 'equity'));
+  const { visible } = screen;
   const book = useInstrumentPrices(visible.filter(row => row.source !== 'demo').map(row => row.instrumentId));
   const { enabled } = book;
   const rows = visible.map(row => withPrice(row, book));
@@ -176,6 +184,7 @@ function Watchlist({ board, instruments, refresh }: Awaited<ReturnType<typeof re
   function filter(key: string, value: string) {
     setQuery(current => {
       const next = new URLSearchParams(current);
+      if (key === 'asset' && value === 'crypto') next.delete('bias');
       if (value) next.set(key, value); else next.delete(key);
       return next;
     }, { replace: true, preventScrollReset: true, flushSync: true });
@@ -216,15 +225,16 @@ function Watchlist({ board, instruments, refresh }: Awaited<ReturnType<typeof re
             onClick={() => view(true)}><Rows3 size={16} aria-hidden="true" /></button>
         </div>
       </div>
+      <SignalFilter screen={screen} change={bias => filter('bias', bias)} />
       <div className="research-row-title watch-summary">
         <Breadth rows={rows} total={board.rows.length} />
         {board.reportId && board.reportCreatedAt && <Link className="text-link" to={reportPath(board.reportId)}>
           报告 <UtcTime value={board.reportCreatedAt} /></Link>}
       </div>
-      {rows.length ? table ? <WatchTable rows={rows} board={board} live={enabled} /> : <div className="watch-grid">
-        {rows.map(row => <WatchItem key={row.instrumentId} board={board} row={row} />)}
-      </div> : <StatePanel layout="compact" title={text || asset ? '没有匹配的自选标的' : '暂无关注标的'}
-        actions={(text || asset) && <Link className="secondary-button" to="/watchlist">清除筛选</Link>} />}
+      {rows.length ? table ? <WatchTable rows={rows} board={board} live={enabled} opinions={screen.opinions} /> : <div className="watch-grid">
+        {rows.map(row => <WatchItem key={row.instrumentId} board={board} row={row} opinion={screen.opinions.get(row.instrumentId)} />)}
+      </div> : <StatePanel layout="compact" title={text || asset || screen.bias ? '没有匹配的自选标的' : '暂无关注标的'}
+        actions={(text || asset || screen.bias) && <Link className="secondary-button" to="/watchlist">清除筛选</Link>} />}
       <p className="research-muted">{enabled ? '暂无报价时显示最近收盘价，缺失涨跌幅不计入涨跌家数。' : '涨跌幅按连续收盘价计算。'}美股按交易日，加密货币按完整 UTC 日。可到系统设置的<Link to="/settings?section=subscriptions" className="text-link">关注与日历</Link>调整关注列表。</p>
     </div>
   </>;

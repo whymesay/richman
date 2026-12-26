@@ -6,28 +6,7 @@
   gap: 10px 16px;
 }
 
-.stock-shortcuts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.stock-shortcuts .is-following svg { color: var(--accent); }
-.stock-shortcuts .stock-watch-error { color: var(--warn); font-size: .75rem; }
-@media (prefers-reduced-motion: no-preference) {
-  .stock-spinner { animation: stock-spin 1s linear infinite; }
-}
-@keyframes stock-spin { to { transform: rotate(360deg); } }
-@media (max-width: 820px) {
-  .stock-shortcuts .secondary-button { padding: 0; width: 40px; }
-  .stock-shortcuts .secondary-button span { display: none; }
-}
-@media (max-width: 560px) {
-  .page-heading:has(.stock-picker-trigger, .stock-list-return) { align-items: center; column-gap: 10px; }
-  .page-heading:has(.stock-shortcuts) .page-heading-actions { flex: 1 0 100%; justify-content: space-between; }
-  .stock-shortcuts:has(.stock-watch-error) { order: 2; }
-  .stock-shortcuts .stock-watch-error { flex-basis: 100%; }
-}
 .stock-identity .asset-icon { grid-row: span 2; }
-
-.page-heading:has(.stock-picker-trigger, .stock-list-return) .page-heading-content { flex-basis: auto; }
-.page-heading-content:has(.stock-page-back) { display: flex; gap: 8px; align-items: center; }
-.stock-page-back { flex: none; border: 1px solid var(--rule); }
 .stock-overview, .stock-grid { display: grid; gap: clamp(12px, 1.6vw, 20px); }
 .stock-overview {
   container: stock-overview / inline-size;
@@ -175,7 +154,9 @@
 }
 .stock-daily-reading h4 { font-size: 0.83rem; }
 .stock-daily-reading h4 time { font: 650 0.8rem/1.35 var(--mono-font); }
-.stock-reading-mode { color: var(--secondary); font-size: .75rem; }
+.stock-reading-mode, .stock-reading-trend { color: var(--secondary); font-size: .75rem; }
+.stock-reading-trend { display: flex; gap: 6px; align-items: center; }
+.stock-reading-trend .eq-badge { font-size: .73rem; min-width: 3.25rem; padding: 1px 5px; }
 .stock-daily-reading[data-preview='true'] { background: var(--accent-soft); }
 .stock-daily-reading[data-preview='true'] .stock-reading-mode { color: var(--accent-ink); }
 .stock-daily-reading dl, .stock-extra-metrics { display: grid; gap: 9px 12px; }
@@ -366,10 +347,4 @@
 @container stock-daily (width < 23rem) {
   .stock-chart-mode { flex-wrap: wrap; gap: 6px; }
   .stock-chart-mode .segmented-option { padding-inline: 7px; }
-}
-@media (max-width: 560px) {
-  .stock-compare { padding-inline: 0; inline-size: 40px; }
-  .stock-compare span { display: none; }
-  .page-heading:has(.stock-compare) .stock-picker-trigger { padding-inline: 7px; gap: 4px; }
-  .page-heading:has(.stock-compare) .stock-picker-trigger .ui-search-icon { display: none; }
 }

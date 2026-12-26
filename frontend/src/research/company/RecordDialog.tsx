@@ -48,7 +48,14 @@ function Editor({ state, close, error }: { state: Extract<DialogState, { mode: '
   const saved = entry?.data;
   const initial: Record<string, unknown> = { ...prefill, ...saved };
   const start = saved?.kind === 'valuation' ? saved : null;
-  const [preview, setPreview] = useState<Valuation | null>(start);
+  const [preview, setPreview] = useState<Valuation | null>(() => {
+    if (start || kind !== 'valuation' || !prefill?.price || !prefill.growth1) return start;
+    return {
+      kind, asOf: prefill.asOf, title: prefill.title, url: prefill.url, note: prefill.note,
+      price: Number(prefill.price), eps: Number(prefill.eps), years: Number(prefill.years), discount: Number(prefill.discount),
+      cases: cases.map((_, i) => ({ growth: Number(prefill['growth' + i]), multiple: Number(prefill['multiple' + i]) })),
+    };
+  });
   const [resultRequired, setResultRequired] = useState(saved?.kind === 'commitment' && saved.status !== 'pending');
   const [issue, setIssue] = useState('');
   const [issued, setIssued] = useState(String(initial.issued ?? today));
@@ -166,7 +173,7 @@ function Editor({ state, close, error }: { state: Extract<DialogState, { mode: '
         <ApplyCompanyPrice today={today} apply={applyPrice} />
         <div className="co-pair">{day('asOf', '基准日期', today, undefined, today)}
           {number('price', '参考股价（美元）', 0.000001, 1e7)}
-          {number('eps', '基期年度稀释 EPS（美元）', 0.000001, 1e6)}
+          {number('eps', '基期年度或滚动 EPS（美元）', 0.000001, 1e6)}
           {number('years', '预测年数', 1, 10, 3)}{number('discount', '年折现率（%）', 0, 100, 10)}</div>
         <small>默认参数只用于演示计算，请按自己的假设调整。</small>
         {cases.map((label, i) => <div className="co-pair" key={label}>

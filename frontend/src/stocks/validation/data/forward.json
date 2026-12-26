@@ -1,0 +1,24 @@
+{
+  "signal": "2026-12-24",
+  "entry": "2026-12-28",
+  "end": "2027-01-26",
+  "asOf": "2026-12-24",
+  "snapshotSha": "1c1b014b88e379e94913be6b74a46ef4f2d6d492d3ab749120b6d0a06326830b",
+  "modelSha": "c5d48edd471ded4970777cca37de3c4ec976c16a1d6f053211d8f919fd96f7e7",
+  "n": 247,
+  "benchmarkStatus": "waiting",
+  "benchmarkPct": null,
+  "coverage": {
+    "waiting": 247
+  },
+  "original": {
+    "neutral": 161,
+    "bullish": 69,
+    "bearish": 17
+  },
+  "candidate": {
+    "bullish": 160,
+    "neutral": 87
+  },
+  "observed": null
+}

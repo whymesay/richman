@@ -1,0 +1,108 @@
+{
+  "rule": "downside-v2",
+  "trainedThrough": "2021-12-10",
+  "trainingWindows": 11972,
+  "trainingDays": 100,
+  "trainingIssuers": 257,
+  "intercept": -0.310345367116,
+  "bullBelow": 0.402394119296,
+  "bearAbove": 0.5,
+  "terms": [
+    {
+      "name": "relative5",
+      "center": -0.004509163325,
+      "scale": 0.393663069802,
+      "weight": -0.029976781054
+    },
+    {
+      "name": "relative15",
+      "center": 0.003685283274,
+      "scale": 0.421316306365,
+      "weight": -0.041171081948
+    },
+    {
+      "name": "relative232",
+      "center": 0.014893478529,
+      "scale": 0.460585566356,
+      "weight": -0.012267887637
+    },
+    {
+      "name": "distance50",
+      "center": 0.075684329902,
+      "scale": 0.415601103813,
+      "weight": 0.062550948376
+    },
+    {
+      "name": "drawdown252",
+      "center": -0.313371191621,
+      "scale": 0.277218833704,
+      "weight": -0.002644364181
+    },
+    {
+      "name": "residualVol60",
+      "center": 0.410598691073,
+      "scale": 0.146885449515,
+      "weight": -0.010804313226
+    },
+    {
+      "name": "volRatio",
+      "center": -0.046053097123,
+      "scale": 0.238131914774,
+      "weight": 0.057033114574
+    },
+    {
+      "name": "volumeRatio",
+      "center": -0.053480139268,
+      "scale": 0.298120331389,
+      "weight": -0.057318484207
+    },
+    {
+      "name": "market20",
+      "center": 0.13930437071,
+      "scale": 0.40414666606,
+      "weight": 0.051662767174
+    },
+    {
+      "name": "market200",
+      "center": 0.27811151972,
+      "scale": 0.292117307222,
+      "weight": 0.077401369183
+    },
+    {
+      "name": "marketVol20",
+      "center": 0.366594004196,
+      "scale": 0.170204365202,
+      "weight": -0.045501383656
+    },
+    {
+      "name": "salesGrowth",
+      "center": 0.18345889408,
+      "scale": 0.29734807299,
+      "weight": 0.018414101572
+    },
+    {
+      "name": "marginChange",
+      "center": 0.050658442918,
+      "scale": 0.49197586397,
+      "weight": -0.002613305078
+    },
+    {
+      "name": "cashDirection",
+      "center": 0.194799038528,
+      "scale": 0.787575586847,
+      "weight": -0.010237523733
+    },
+    {
+      "name": "peRank",
+      "center": 0.540311309003,
+      "scale": 0.333640680359,
+      "weight": 0.030329287412
+    },
+    {
+      "name": "earningsYield",
+      "center": 0.413216132322,
+      "scale": 0.185945894821,
+      "weight": 0.057335587284
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { formatPrice } from '../shared/price';
+import { useState } from 'react';
 import { Link, useLoaderData, useSearchParams } from 'react-router';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChartLine } from 'lucide-react';
 import { AssetIcon, instrumentNames } from '../shared/AssetIcon';
@@ -9,6 +10,7 @@ import { SearchField } from '../shared/search-field';
 import { StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
 import { stockPath } from '../stocks/contract';
+import { reason, RowSignal, SignalFilter, signalFor, useSignalScreen } from '../stocks/EquitySignal';
 import { instrumentMatch } from '../stocks/instrumentSearch';
 import type { Refresh } from '../shared/pageRefresh';
 import { MarketRefresh } from './MarketRefresh';
@@ -103,8 +105,14 @@ function Screener({ canStream, data, refresh }: {
   const metric = activeColumns.find(({ key }) => key === query.get('sort'))?.key ?? defaultSort;
   const ascending = query.get('direction') === 'asc';
   const SortArrow = ascending ? ArrowUp : ArrowDown;
-  const visible = rows.filter(row => (!index || row.selection?.membersOf.includes(index))
+  const matching = rows.filter(row => (!index || row.selection?.membersOf.includes(index))
     && fields.every(({ value, read }) => !value || read(row) === value) && instrumentMatch(row, text));
+  const equity = fields[0].value !== 'crypto' && rows.some(row => row.assetClass === 'equity');
+  const screen = useSignalScreen(matching, query, equity, archived);
+  const { visible } = screen;
+  const [examined, examine] = useState<string>();
+  const focus = visible.find(row => row.instrumentId === examined);
+  const signal = focus && signalFor(focus, archived);
   const book = useInstrumentPrices(visible.filter(row => row.source !== 'demo').map(row => row.instrumentId));
   const { enabled } = book;
   const liveSelection = enabled && chosen.every(row => row.source !== 'demo');
@@ -112,11 +120,12 @@ function Screener({ canStream, data, refresh }: {
   const filtered = visible.map(row => withPrice(row, book))
     .sort((left, right) => compareRows(left, right, metric, ascending));
   const tableTitle = enabled ? '最新行情与日线指标' : '归档日线指标';
-  const hasFilters = Boolean(text || index || fields.some(({ value }) => value));
+  const hasFilters = Boolean(text || index || screen.bias || fields.some(({ value }) => value));
   const demoOnly = filtered.length > 0 && filtered.every((row) => row.source === 'demo');
 
   function changeQuery(updates: Record<string, string>, replace = false) {
     const next = new URLSearchParams(query);
+    if (updates.asset === 'crypto') next.delete('bias');
     for (const [key, value] of Object.entries(updates)) {
       if (value) next.set(key, value);
       else next.delete(key);
@@ -162,6 +171,7 @@ function Screener({ canStream, data, refresh }: {
             </select>
           </label>)}
         </div>
+        <SignalFilter screen={screen} change={bias => changeQuery({ bias })} />
         <div className="screener-readout">
           <Breadth rows={filtered} total={rows.length} />
           {indexOptions.length > 0 && <label className="screener-index">指数成分
@@ -171,8 +181,14 @@ function Screener({ canStream, data, refresh }: {
             </select>
           </label>}
           <button className="button-quiet" type="button" disabled={!hasFilters}
-            onClick={() => changeQuery({ q: '', index: '', ...Object.fromEntries(filters.map(({ key }) => [key, ''])) })}>清除筛选</button>
+            onClick={() => changeQuery({ q: '', index: '', bias: '', ...Object.fromEntries(filters.map(({ key }) => [key, ''])) })}>清除筛选</button>
         </div>
+        {focus && signal && <div className="screener-signal" role="status">
+          <strong>{focus.symbol} · {signal.sessionDate}</strong>
+          <span>{reason(signal)}。收盘 {formatPrice(signal.close)}，20 日前 {formatPrice(signal.referenceClose)}，
+            SMA20 {formatPrice(signal.sma20)}，SMA50 {formatPrice(signal.sma50)}。</span>
+          <button type="button" className="text-link" onClick={() => examine(undefined)}>收起依据</button>
+        </div>}
         {!reportId && rows.length > 0 && <p className="research-muted">关注标的已列出，生成第一份市场研究后会显示归档日线指标。</p>}
         {filtered.length > 0 ? <TableFrame label={tableTitle}>
           <table className="ui-table screener-table" data-sticky="first">
@@ -180,6 +196,7 @@ function Screener({ canStream, data, refresh }: {
             <thead><tr>
               <th scope="col">对比 · 标的</th>
               <th scope="col" className="table-number">{enabled ? '报价 / 收盘价' : '收盘价'}</th>
+              {equity && <th scope="col">{archived ? '报告日趋势' : '20 日趋势'}</th>}
               {activeColumns.map(({ key, label }) => <th key={key} scope="col" className="table-number"
                 aria-sort={key === metric ? (ascending ? 'ascending' : 'descending') : undefined}>
                 <button type="button" className="screener-sort" aria-label={`按${enabled && key === 'return1Pct' ? '日涨跌' : label}排序`}
@@ -217,6 +234,12 @@ function Screener({ canStream, data, refresh }: {
                   {row.quote ? <WatchStamp quote={row.quote} afterHours={row.afterHours} /> : enabled && row.sessionDate &&
                     <small className="research-muted screener-cell-note">{row.sessionDate} 收盘</small>}
                 </td>
+                {equity && <td>{row.assetClass !== 'equity' ? '—' : signalFor(row, archived) ?
+                  <button type="button" className="eq-open" aria-label={row.symbol + ' 收盘趋势依据'}
+                    aria-expanded={focus?.instrumentId === row.instrumentId}
+                    onClick={() => examine(focus?.instrumentId === row.instrumentId ? undefined : row.instrumentId)}>
+                    <RowSignal row={row} archived={archived} opinion={screen.opinions.get(row.instrumentId)} />
+                  </button> : <RowSignal row={row} opinion={screen.opinions.get(row.instrumentId)} />}</td>}
                 {hasSelections && <td className="table-number screener-score">
                   {row.selection && reportId ? <>
                     <Link className="text-link" aria-label={`查看 ${row.symbol} 选股依据`}

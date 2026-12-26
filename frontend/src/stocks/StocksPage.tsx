@@ -1,89 +1,32 @@
 import { QuoteDisplayNotice, useQuoteDisplay } from '../shared/QuoteDisplay';
 import { companyPath, supportsCompany } from '../research/company/contract';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ChartNoAxesCombined, Sparkles } from 'lucide-react';
-import {
-  Link, Outlet, useLoaderData, useLocation, useMatches, useNavigate, useNavigation,
-  useRevalidator, useSearchParams,
-} from 'react-router';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowLeft, Sparkles } from 'lucide-react';
+import { Link, useLoaderData, useNavigation, useRevalidator } from 'react-router';
 import { useMarketSession } from '../shared/SessionClock';
-import { PageHeading } from '../shared/page-heading';
 import { RetryButton } from '../shared/states';
 import { TabList } from '../shared/tabs';
 import { quoteAfter } from './latestQuote';
-import type { InstrumentDetail, loadInstruments } from './api';
+import type { InstrumentDetail } from './api';
 import { barsInRange } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
-import { chartParam, cryptoPath, stockPath, stocksPath } from './contract';
 import type { Evidence } from './contract';
-import { comparePair, comparisonUrl, directoryUrl } from './boardNavigation';
-import { InstrumentPicker } from './InstrumentPicker';
-import { StockShortcuts } from './StockShortcuts';
 import { StockBrief, useStockBrief } from './StockBrief';
 import { StockDaily, StockQuote } from './StockDaily';
 import { RefreshNotice, usePageRefresh } from '../shared/pageRefresh';
-import { readInstruments, readStockDetail } from './api';
+import { readStockDetail } from './api';
 import { useInstrumentQuote } from './useInstrumentQuote';
 import { StockNewsPanel } from './StockNewsPanel';
-import { barTarget, briefTarget, indicatorTarget } from './display';
 import './stocks.css';
+import { confirmedSignal } from './closeWindow';
+import { StockOutlook } from './StockOutlook';
+import { barTarget, briefTarget, indicatorTarget } from './display';
 
 const researchTabs = [
   { name: 'news', label: '新闻', id: 'stock-news-tab', target: 'stock-news-panel' },
   { name: 'brief', label: 'Agent 解读', id: 'stock-brief-tab', target: briefTarget },
 ] as const;
 type ResearchPanel = typeof researchTabs[number]['name'];
-
-export function StockLayout() {
-  const initial = useLoaderData<typeof loadInstruments>();
-  const matches = useMatches();
-  const activeInstrument = matches.at(-1)?.params.instrumentId;
-  const catalog = usePageRefresh(initial, (_, signal) => readInstruments(signal), activeInstrument ? 0 : 5 * 60_000);
-  const instruments = catalog.data;
-  const crypto = matches.some(({ pathname }) => pathname === cryptoPath);
-  const navigation = useNavigation();
-  const navigate = useNavigate();
-  const [query] = useSearchParams();
-  const { state, search } = useLocation();
-  const directory = crypto ? cryptoPath : stocksPath;
-  const filters = !activeInstrument ? search : state?.directory === directory && typeof state.filters === 'string' ? state.filters : '';
-  const post = useMarketSession()?.extended === 'afterhours' && query.get('period') === 'post' && !crypto;
-  const comparing = !activeInstrument && query.has('compare');
-  const pair = !activeInstrument && !comparing && comparePair(instruments, crypto, undefined, query);
-  const backLabel = crypto ? '返回加密货币行情' : '返回美股行情';
-  const pickerInstruments = crypto ? instruments.filter(({ assetClass }) => assetClass === 'crypto') : instruments;
-  const selected = pickerInstruments.find(({ id }) => stockPath(id) === navigation.location?.pathname)
-    ?? pickerInstruments.find(({ id }) => id === activeInstrument);
-
-  return (
-    <>
-      <PageHeading title={comparing ? crypto ? '加密货币对比' : '美股对比' : crypto ? '加密货币' : activeInstrument ? '行情研究' : '美股行情'}
-        leading={activeInstrument && <Link to={{ pathname: directory, search: filters }} className="icon-control stock-page-back"
-          aria-label={backLabel} title={backLabel} onClick={event => {
-            if (!state?.fromDirectory || state.directory !== directory || event.button !== 0 ||
-                event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
-            event.preventDefault();
-            void navigate(-1);
-          }}><ArrowLeft size={18} aria-hidden="true" /></Link>}>
-        {selected && selected.id === activeInstrument && <StockShortcuts key={selected.id} instrument={selected} />}
-        {comparing && <Link className="secondary-button stock-list-return" to={directoryUrl(directory, query)}>
-          <ArrowLeft size={16} aria-hidden />{query.get('view') === 'heat' ? '返回热力图' : '返回列表'}
-        </Link>}
-        {pair && <Link to={comparisonUrl(pair, post ? 'afterhours' : undefined, query)}
-          className="secondary-button stock-compare" aria-label="对比走势" title="对比走势">
-          <ChartNoAxesCombined size={16} aria-hidden /><span>对比走势</span></Link>}
-        {!comparing && pickerInstruments.length > 0 && (
-          <InstrumentPicker instruments={pickerInstruments} discovery={!crypto} selected={selected}
-            onSelect={({ id }) => void navigate(stockPath(id, chartParam(query)), {
-              state: { directory, filters, fromDirectory: !activeInstrument },
-            })} />
-        )}
-      </PageHeading>
-      <RefreshNotice subject="标的目录" refresh={catalog} />
-      <Outlet context={instruments} />
-    </>
-  );
-}
 
 function focusAndScroll(target: HTMLElement | null, block: ScrollLogicalPosition) {
   if (!target?.isConnected || target.hidden) return;
@@ -116,7 +59,9 @@ function InstrumentResearch({ overview }: InstrumentDetail) {
   const quoteCurrency = instrument.quote ?? instrument.currency;
   const [view, setView] = useState<DailyView>({ range: '3m' });
   const [hoverDate, setHoverDate] = useState<string | null>(null);
-  const [selection, setCitation] = useState<{ snapshotId: string; targetId: string; source: HTMLButtonElement } | null>(null);
+  const [selection, setCitation] = useState<{
+    snapshotId: string; targetId: string; source: HTMLButtonElement; study?: boolean;
+  } | null>(null);
   const citation = selection?.snapshotId === overview.snapshotId ? selection : null;
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   const researchPanel = useRef<HTMLElement>(null);
@@ -159,6 +104,13 @@ function InstrumentResearch({ overview }: InstrumentDetail) {
     setCitation({ snapshotId: overview.snapshotId, targetId: evidence.kind === 'bar' ? barTarget : indicatorTarget(evidence.metric), source });
   }
 
+  const inspect = useCallback((date: string, source: HTMLButtonElement) => {
+    setHoverDate(null);
+    setView(previous => ({ range: barsInRange(bars, previous.range).some(bar => bar.sessionDate === date)
+      ? previous.range : 'all', date }));
+    setCitation({ snapshotId: overview.snapshotId, targetId: barTarget, source, study: true });
+  }, [bars, overview.snapshotId]);
+
   function returnToCitation() {
     if (!citation) return;
     returnFocus.current = citation.source;
@@ -183,11 +135,11 @@ function InstrumentResearch({ overview }: InstrumentDetail) {
     setRefreshed(true);
   }
 
-  const citationReturn = citation && panel === 'brief' && !switching && brief.state.kind === 'ready' ? {
+  const citationReturn = citation && !switching && (citation.study || (panel === 'brief' && brief.state.kind === 'ready')) ? {
     targetId: citation.targetId,
     button: (
       <button className="stock-citation stock-citation-return" type="button" onClick={returnToCitation}>
-        <ArrowLeft size={15} aria-hidden="true" /> 返回引用
+        <ArrowLeft size={15} aria-hidden="true" /> {citation.study ? '返回多空研究' : '返回引用'}
       </button>
     ),
   } : null;
@@ -195,33 +147,36 @@ function InstrumentResearch({ overview }: InstrumentDetail) {
   return (
     <div className="stock-overview">
       {live && !display && <QuoteDisplayNotice />}
-      <StockQuote
-        instrument={instrument}
-        marketMeta={marketMeta}
-        quoteCurrency={quoteCurrency}
-        quote={quote}
-        delayed={!!quote && delayed}
-        liveStatus={enabled ? status : null}
-        retry={enabled && (!quote || delayed || (extended && !quote.session)) ? retry : undefined}
-        polled={polled}
-        bars={bars}
-        closeMove={indicatorsByDate.get(bars.at(-1)?.sessionDate ?? '')?.dayChangePct ?? null}
-        action={(
-          <div className="stock-quote-actions">
-            {instrument.assetClass !== 'crypto' && supportsCompany(instrument.id) &&
-              <Link className="secondary-button" to={companyPath(instrument.id)}>公司研究</Link>}
-            <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief}
-              aria-busy={brief.state.kind === 'loading'} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
-              {brief.state.kind !== 'loading' && <Sparkles size={16} aria-hidden="true" />}
-              {brief.state.kind === 'loading' ? '正在生成…' : brief.state.kind === 'ready' ? '重新生成解读' : brief.state.kind === 'stale' ? '查看解读状态' : '生成解读'}
-            </button>
-            <button className="secondary-button stock-research-jump" type="button" aria-controls="stock-research-panel"
-              onClick={() => focusAndScroll(researchPanel.current, 'start')}>
-              研究面板 <ArrowDown size={15} aria-hidden="true" />
-            </button>
-          </div>
-        )}
-      />
+      <div className="stock-top">
+        <StockQuote
+          instrument={instrument}
+          marketMeta={marketMeta}
+          quoteCurrency={quoteCurrency}
+          quote={quote}
+          delayed={!!quote && delayed}
+          liveStatus={enabled ? status : null}
+          retry={enabled && (!quote || delayed || (extended && !quote.session)) ? retry : undefined}
+          polled={polled}
+          bars={bars}
+          closeMove={indicatorsByDate.get(bars.at(-1)?.sessionDate ?? '')?.dayChangePct ?? null}
+          action={(
+            <div className="stock-quote-actions">
+              {instrument.assetClass !== 'crypto' && supportsCompany(instrument.id) &&
+                <Link className="secondary-button" to={companyPath(instrument.id)}>公司研究</Link>}
+              <button className="stock-primary-button" type="button" aria-controls={briefTarget} onClick={openBrief}
+                aria-busy={brief.state.kind === 'loading'} disabled={switching || brief.refreshing || brief.state.kind === 'loading'}>
+                {brief.state.kind !== 'loading' && <Sparkles size={16} aria-hidden="true" />}
+                {brief.state.kind === 'loading' ? '正在生成…' : brief.state.kind === 'ready' ? '重新生成解读' : brief.state.kind === 'stale' ? '查看解读状态' : '生成解读'}
+              </button>
+              <button className="secondary-button stock-research-jump" type="button" aria-controls="stock-research-panel"
+                onClick={() => focusAndScroll(researchPanel.current, 'start')}>
+                研究面板 <ArrowDown size={15} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        />
+        {equity && <StockOutlook overview={overview} onInspect={inspect} />}
+      </div>
       <div className="stock-grid">
         <StockDaily
           bars={rangeBars}
@@ -234,6 +189,7 @@ function InstrumentResearch({ overview }: InstrumentDetail) {
           view={view}
           selectedBar={selectedBar}
           reading={reading}
+          direction={reading && confirmedSignal(overview) ? overview.outlook?.directionsByDate?.[reading.sessionDate] ?? null : undefined}
           citationReturn={citationReturn}
           retryAction={retryAction}
           onSelectRange={selectRange}

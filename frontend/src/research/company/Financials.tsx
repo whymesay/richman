@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { RefreshCw } from 'lucide-react';
+import { DisclosureList } from './DisclosureList';
+import { RollingHistory } from './RollingHistory';
+import { statementCash } from './statementCash';
 import { UtcTime } from '../../shared/display';
 import { Panel } from '../ui';
 import { calendarStatusLabels, providerLabels } from '../earningsLabels';
-import { Add, amounts, days, delta, entries, fmt, free, growth, margin, periods, series, Source, sources, useBook } from './common';
+import { Add, amounts, days, delta, entries, fmt, growth, margin, periods, series, Source, sources, useBook } from './common';
 import { sync } from './api';
 import type { Filing } from './contract';
 import { RecordBody } from './RecordBody';
@@ -13,14 +16,20 @@ const measures = {
   revenue: { name: '营业收入', read: (r: Filing) => r.revenue, unit: '百万美元' },
   operating: { name: '营业利润率', read: (r: Filing) => margin(r, 'operating'), unit: '%' },
   net: { name: '净利润', read: (r: Filing) => r.net, unit: '百万美元' },
-  free: { name: '自由现金流', read: free, unit: '百万美元' },
+  free: { name: '自由现金流', read: (r: Filing) => statementCash(r).amount, unit: '百万美元' },
 };
 
 export function Trend({ rows }: { rows: Filing[] }) {
   const [metric, setMetric] = useState<keyof typeof measures>('revenue');
   const [point, setPoint] = useState<string>();
-  const { name, unit, read } = measures[metric];
+  const { name, unit } = measures[metric];
   const recent = rows.slice(0, 8).reverse();
+  const basis = rows.slice(0, 8).map(statementCash).find(c => c.amount != null)?.productive ?? false;
+  const read = (r: Filing) => {
+    if (metric !== 'free') return measures[metric].read(r);
+    const value = statementCash(r);
+    return value.productive === basis ? value.amount : null;
+  };
   const selected = recent.find(r => r.end === point) ?? rows[0];
   const values = recent.map(r => read(r) ?? 0);
   const max = Math.max(0, ...values);
@@ -31,7 +40,8 @@ export function Trend({ rows }: { rows: Filing[] }) {
   return <div className="co-trend">
     <div className="co-flex">{Object.entries(measures).map(([key, m]) =>
       <button className="co-chip" key={key} aria-pressed={key === metric} onClick={() => setMetric(key as keyof typeof measures)}>{m.name}</button>)}</div>
-    <div className="co-readout"><strong>{fmt(read(selected))}</strong><span>{unit} · {selected.end} · {sources[selected.source]}</span></div>
+    <div className="co-readout"><strong>{fmt(read(selected))}</strong><span>{unit} · {selected.end} · {sources[selected.source]}
+      {metric === 'free' && read(selected) != null && statementCash(selected).derived && ' · 推算'}</span></div>
     <div className="co-bars" aria-label={name + '趋势'} role="group">
       <div className="co-baseline" style={{ bottom: y(0) + '%' }} />
       {recent.map(row => {
@@ -45,7 +55,9 @@ export function Trend({ rows }: { rows: Filing[] }) {
         </button>;
       })}
     </div>
-    <small>按报告期末排列，缺季不补值。自由现金流按经营现金流减购置固定资产支出计算。</small>
+    <small>按报告期末排列，缺季不补值。自由现金流按经营现金流减{basis ? '生产性资产' : '固定资产'}购置支出计算。
+      {basis && '可能包括无形资产。'}不同购置口径的现金流在图中留空。
+      {new Set(recent.map(r => r.source)).size > 1 && '包含不同来源，建议切换到单一报表来源核对。'}</small>
   </div>;
 }
 
@@ -61,29 +73,48 @@ export function Highlights({ rows }: { rows: Filing[] }) {
 
 function Statements({ rows }: { rows: Filing[] }) {
   const { page } = useBook();
+  const [limit, setLimit] = useState(12);
+  const displayed = rows.slice(0, limit);
   if (!rows.length) return <p className="co-blank">没有符合条件的报表。请检查数据来源或切换报告口径。</p>;
   const metrics: [string, (r: Filing) => string][] = [
     ['营业收入', r => fmt(r.revenue)], ['收入同比', r => delta(growth(rows, r))],
     ['毛利率', r => fmt(margin(r, 'gross'), '%')], ['营业利润率', r => fmt(margin(r, 'operating'), '%')],
-    ['净利率', r => fmt(margin(r, 'net'), '%')], ['自由现金流', r => fmt(free(r))],
+    ['净利率', r => fmt(margin(r, 'net'), '%')], ['自由现金流', r => {
+      const item = statementCash(r);
+      return item.productive || item.amount == null ? '—' : fmt(item.amount) + (item.derived ? ' *' : '');
+    }],
     ...Object.entries(amounts).slice(1).map(([key, name]): [string, (r: Filing) => string] =>
       [name, row => fmt(row[key as keyof typeof amounts])]),
     ['负债 / 资产', r => r.assets && r.liabilities != null ? fmt(r.liabilities / r.assets * 100, '%') : '—'],
   ];
+  const productive = displayed.some(r => statementCash(r).productive);
+  const inferred = displayed.some(r => statementCash(r).derived);
+  if (productive) metrics.push(['购置生产性资产', r => fmt(r.productivePurchases)],
+    ['自由现金流 · 生产性资产', r => {
+      const item = statementCash(r);
+      return !item.productive || item.amount == null ? '—' : fmt(item.amount) + (item.derived ? ' *' : '');
+    }]);
+  if (displayed.some(r => r.secCash)) metrics.push(
+    ['经营现金流 · 推算', r => fmt(r.secCash?.cash)], ['购置支出 · 推算', r => fmt(r.secCash?.capex)],
+  );
   return <>
     <Trend rows={rows} />
     <p>金额为百万美元 · EPS 为美元/股。同比仅比较同来源、期末相隔 350 至 380 天的同类报告。缺失或不可比显示「—」。</p>
+    {inferred && <p>* 表示按累计值差额推算。下方「披露与修订」可核对原始金额和基期。</p>}
+    {productive && <p>生产性资产购置支出可能包含无形资产，相关现金流单独列示。</p>}
     {days(page.today, rows[0].end) > (rows[0].period === 'annual' ? 460 : 150) &&
       <p className="co-warn">最近一期距今较久，请核对是否有更新披露。</p>}
     <div className="co-scroll" tabIndex={0} role="region" aria-label="各期财报指标">
-      <table><thead><tr><th>报告期末</th>{rows.map(r => <th key={r.end}>{r.end}</th>)}</tr></thead>
+      <table><thead><tr><th>报告期末</th>{displayed.map(r => <th key={r.end}>{r.end}</th>)}</tr></thead>
         <tbody>{metrics.map(([name, read]) => <tr key={name}><th scope="row">{name}</th>
-          {rows.map(row => <td key={row.end}>{read(row)}</td>)}</tr>)}
-          <tr><th>收入口径</th>{rows.map(r => <td key={r.end}>{{ total: '总收入', operating: '营业收入', reported: '报表收入' }[r.revenueBasis]}</td>)}</tr>
-          <tr><th>披露日</th>{rows.map(row => <td key={row.end}>{row.filedKnown ? row.filed : '未提供'}</td>)}</tr>
-          <tr><th>来源</th>{rows.map(r => <td key={r.end}>{r.url ? <Source url={r.url} label={sources[r.source]} /> : sources[r.source]}</td>)}</tr>
+          {displayed.map(row => <td key={row.end}>{read(row)}</td>)}</tr>)}
+          <tr><th>收入口径</th>{displayed.map(r => <td key={r.end}>{{ total: '总收入', operating: '营业收入', reported: '报表收入' }[r.revenueBasis]}</td>)}</tr>
+          <tr><th>披露日</th>{displayed.map(row => <td key={row.end}>{row.filedKnown ? row.filed : '未提供'}</td>)}</tr>
+          <tr><th>来源</th>{displayed.map(r => <td key={r.end}>{r.url ? <Source url={r.url} label={sources[r.source]} /> : sources[r.source]}</td>)}</tr>
         </tbody></table>
     </div>
+    {rows.length > limit && <button type="button" className="text-link" onClick={() => setLimit(n => n + 12)}>
+      显示更早期末 · 已列出 {limit} / {rows.length} 期</button>}
   </>;
 }
 
@@ -109,13 +140,17 @@ export function Financials() {
   const { page, busy, run } = useBook();
   const [params, setParams] = useSearchParams();
   const period = params.get('period') === 'annual' ? 'annual' : 'quarter';
-  const source = params.get('source') || 'all';
+  const rolling = params.get('period') === 'ttm';
+  const choices = Object.entries(sources).filter(([key]) => key === 'manual' ? !rolling || !page.demo : (key === 'demo') === page.demo);
+  const source = choices.find(([key]) => key === params.get('source'))?.[0] as Filing['source'] | undefined;
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(params);
+    next.delete('end');
+    if (key === 'period' && value === 'ttm' && page.demo && source === 'manual') next.delete('source');
     next.set(key, value);
     setParams(next, { preventScrollReset: true });
   };
-  const all = page.filings.filter(r => r.period === period && (source === 'all' || r.source === source));
+  const all = page.filings.filter(r => r.period === period && (!source || r.source === source));
   const rows = series(all, period);
   const manual = entries(page, 'statement');
   return <div className="research-stack">
@@ -129,21 +164,21 @@ export function Financials() {
       {!page.demo && <p>{page.cik ? 'SEC · CIK ' + page.cik : <>如需同步 SEC，请在<Link className="text-link" to="/settings?section=news">新闻与披露</Link>中配置 SEC 联系信息和公司 CIK，并核对<Link className="text-link" to="/settings?section=sources">申报来源</Link>。</>}
         {page.syncedAt && <> · 上次同步 <UtcTime value={page.syncedAt} /></>} · <Link className="text-link" to="/workspace/claude/board">发行方公告归档 ↗</Link></p>}
       <div className="co-flex co-toolbar">
-        {Object.entries(periods).map(([key, name]) => <button className="co-chip" key={key} aria-pressed={period === key}
+        {Object.entries(periods).map(([key, name]) => <button className="co-chip" key={key} aria-pressed={!rolling && period === key}
           onClick={() => update('period', key)}>{name}</button>)}
-        <select aria-label="报表来源" className="field-control" value={source} onChange={e => update('source', e.target.value)}>
-          <option value="all">全部来源</option>
-          {Object.entries(sources).filter(([key]) => key === 'manual' || (key === 'demo') === page.demo)
+        <button type="button" className="co-chip" aria-pressed={rolling}
+          onClick={() => update('period', 'ttm')}>近 12 个月</button>
+        <select aria-label="报表来源" className="field-control" value={source ?? 'all'} onChange={e => update('source', e.target.value)}>
+          <option value="all">{rolling ? '自动选定单一来源' : '全部来源'}</option>
+          {choices
             .map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select>
       </div>
-      <Statements rows={rows} />
-      {!!all.length && <details className="co-refs"><summary>披露与修订 · {all.length} 份</summary>
-        <p>同一期默认列出披露日最新的一份，不跨文件拼接指标。切换来源可核对其他版本。</p>
-        {all.map((r, i) => <section key={i} className="co-entry">
-          <b>{r.start && r.start + ' — '}{r.end} · {r.reference}</b>
-          <p>{r.filed} {r.filedKnown ? '披露' : '首次采集，披露日未知'} · {sources[r.source]} {r.observed && <UtcTime value={r.observed} />} <Source url={r.url} /> <Source url={r.baseUrl} label="差分基期" /></p>
-          <small>{Object.entries(amounts).map(([k, label]) => label + ' ' + fmt(r[k as keyof typeof amounts])).join(' · ')}</small>
-        </section>)}</details>}
+      {rolling ? <RollingHistory source={source ?? null}
+        key={[page.instrument.id, page.demo, source, page.syncedAt, page.revision, page.filings.length, page.filings[0]?.observed].join(':')} />
+        : <>
+          <Statements rows={rows} key={period + source} />
+          <DisclosureList rows={all} key={period + source + '-versions'} />
+        </>}
     </Panel>
     <Earnings />
     {!!manual.length && <Panel title="个人录入">{manual.map(entry => <RecordBody key={entry.id} entry={entry} />)}</Panel>}

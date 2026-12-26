@@ -64,9 +64,15 @@ export function CompanyPrice({ symbol }: { symbol: string }) {
   </div>;
 }
 
-export function ApplyCompanyPrice({ today, apply }: { today: string; apply: (form: HTMLFormElement, price: number, day: string) => void }) {
+export function useCompanyReference(today: string) {
   const reference = useContext(PriceContext);
-  if (!reference || reference.price < 0.000001 || reference.price > 1e7 || reference.day > today || reference.delayed) return null;
+  return reference && reference.price >= 0.000001 && reference.price <= 1e7 &&
+    reference.day <= today && !reference.delayed ? reference : null;
+}
+
+export function ApplyCompanyPrice({ today, apply }: { today: string; apply: (form: HTMLFormElement, price: number, day: string) => void }) {
+  const reference = useCompanyReference(today);
+  if (!reference) return null;
   const { label, price, day, quote, source } = reference;
   return <div className="co-apply-price">
     <div><b>{label} ${formatPrice(price)}</b>

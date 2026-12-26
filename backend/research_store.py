@@ -4,6 +4,7 @@ from collections.abc import Callable, Collection, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from hashlib import sha256
 from itertools import islice
 from json import dumps, loads
@@ -174,6 +175,10 @@ CREATE TABLE IF NOT EXISTS prediction (
 CREATE TABLE IF NOT EXISTS prediction_evaluation (id TEXT PRIMARY KEY REFERENCES prediction(id), data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS portfolio_position (instrument_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_watchlist (instrument_id TEXT PRIMARY KEY NOT NULL);
+CREATE TABLE IF NOT EXISTS equity_opinion (
+    demo INTEGER NOT NULL, instrument TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (demo, instrument, revision)
+);
 CREATE TABLE IF NOT EXISTS research_listing (instrument_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_calendar_subscription (position INTEGER PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS research_feed_preference (feed TEXT PRIMARY KEY, vendors TEXT NOT NULL);
@@ -545,9 +550,13 @@ class ResearchStore:
         self.lock = Lock()
         self.initialized = read_only
         self.keeper: sqlite3.Connection | None = None
+        # Only read-only price views share decoded snapshots. Use the full
+        # archived JSON as the key: fetchedAt is not part of a snapshotId.
+        self._screen_snapshot = lru_cache(maxsize=32)(Overview.model_validate_json)
 
     def close(self) -> None:
         with self.lock:
+            self._screen_snapshot.cache_clear()
             if self.keeper is not None:
                 self.keeper.close()
                 self.keeper = None
@@ -1525,12 +1534,14 @@ class ResearchStore:
                 WHERE r.report_id = ? AND r.instrument_id = ?
             """, (report_id, instrument_id)).fetchone(), Overview)
 
-    def snapshots(self, report_id: str) -> dict[str, Overview]:
+    def snapshots(self, report_id: str, *, for_screen: bool = False) -> dict[str, Overview]:
+        """Screen-only readers may share unmodified input. Other readers own their copies."""
         with self.connect() as db:
             query = db.execute("""
                 SELECT s.data FROM report_snapshot r JOIN market_snapshot s ON r.snapshot_id = s.id WHERE r.report_id = ?
             """, (report_id,))
-            return {snapshot.instrument.id: snapshot for snapshot in _rows(query, Overview)}
+            decode = self._screen_snapshot if for_screen else Overview.model_validate_json
+            return {snapshot.instrument.id: snapshot for snapshot in (decode(raw) for raw, in query)}
 
     def session_snapshot(
         self, instrument_id: str, source: str, day: date, available: datetime, now: datetime,
@@ -1559,9 +1570,51 @@ class ResearchStore:
 
     def latest_snapshots(self, instruments: Collection[str]) -> dict[str, Overview]:
         """Read the newest usable archive per instrument in a single consistent view."""
+        _, rows = self.board_snapshots(instruments, lambda snapshot: snapshot)
+        return {key: row for key, row in rows.items() if row is not None}
+
+    def board_snapshots[T](
+        self, instruments: Collection[str], project: Callable[[Overview], T],
+        known: dict[str, str] | None = None, benchmark: str | None = None,
+    ) -> tuple[dict[str, str], dict[str, T | None]]:
+        """Return changed inputs and their benchmark in a single consistent SQLite view."""
+        if not instruments:
+            return {}, {}
         with self.connect() as db:
             db.execute("BEGIN")
-            return {key: snapshot for key in instruments if (snapshot := self._snapshot(db, key)) is not None}
+            # The storage ID covers the entire serialized observation, including
+            # timestamps. The public snapshotId deliberately excludes fetchedAt.
+            versions = {key: version for key, version in db.execute("""
+                SELECT i.value, (
+                    SELECT r.snapshot_id FROM report_snapshot r WHERE r.instrument_id = i.value
+                    ORDER BY r.observed DESC, r.rowid DESC LIMIT 1
+                ) FROM json_each(?) i
+            """, (dumps(list(instruments)),)) if version}
+            if known is None or (benchmark and known.get(benchmark) != versions.get(benchmark)):
+                # Every relative comparison depends on the benchmark version.
+                changed = list(instruments)
+            else:
+                changed = [key for key in instruments if versions.get(key) != known.get(key)]
+                if not changed:
+                    return versions, {}
+                if benchmark and benchmark in versions:
+                    changed.append(benchmark)
+            # Include explicit absences so a deleted archive cannot leave an old price.
+            result: dict[str, T | None] = dict.fromkeys(changed)
+            rows = db.execute("""
+                SELECT i.key, s.data FROM json_each(?) i JOIN market_snapshot s ON s.id = i.value
+            """, (dumps({key: versions[key] for key in changed if key in versions}),))
+            for instrument_id, raw in rows:
+                latest = Overview.model_validate_json(raw)
+                if latest.bars and latest.marketMeta.through and latest.marketMeta.status in ("fresh", "stale"):
+                    result[instrument_id] = project(latest)
+                else:
+                    # A late backfill may change the fallback even if the newest
+                    # observation is still unavailable. Re-check it on the next read.
+                    versions[instrument_id] = ""
+                    if fallback := self._snapshot(db, instrument_id):
+                        result[instrument_id] = project(fallback)
+            return versions, result
 
     @staticmethod
     def _snapshot(db: sqlite3.Connection, instrument_id: str, cutoff: str | None = None) -> Overview | None:

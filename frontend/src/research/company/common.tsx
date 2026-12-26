@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import { ArrowUpRight, Plus } from 'lucide-react';
+import { project } from './valuation';
 import { safeSourceUrl } from '../../shared/display';
 import type { Company, Data, Draft, Entry, Filing, Valuation } from './contract';
 
@@ -19,9 +20,22 @@ export const amounts = { revenue: '营业收入', gross: '毛利润', operating:
 export const cases = ['保守', '基准', '乐观'];
 export const offset = (day: string, days: number) => new Date(Date.parse(day) + days * 86400000).toISOString().slice(0, 10);
 export const days = (later: string, earlier: string) => (Date.parse(later) - Date.parse(earlier)) / 86400000;
-export const fmt = (n?: number | null, suffix = '', digits = 2) => n == null || !Number.isFinite(n) ? '—' :
-  n.toLocaleString('zh-CN', { maximumFractionDigits: digits }) + suffix;
-export const delta = (n: number | null, suffix = '%') => (n != null && n > 0 ? '+' : '') + fmt(n, suffix);
+// Reuse formatters for each statement column. Decide the sign after rounding
+// so two equivalent ratios cannot produce a spurious "+0" or "-0" gap.
+const formats = new Map<number, Intl.NumberFormat>();
+function figure(n: number | undefined | null, suffix: string, digits: number, signed: boolean) {
+  if (n == null || !Number.isFinite(n)) return '—';
+  const precision = digits === 2 && Math.abs(n) < .005 ? 4 : digits;
+  let formatter = formats.get(precision);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: precision, signDisplay: 'exceptZero' });
+    formats.set(precision, formatter);
+  }
+  const value = formatter.format(n);
+  return (signed ? value : value.replace(/^\+/, '')) + suffix;
+}
+export const fmt = (n?: number | null, suffix = '', digits = 2) => figure(n, suffix, digits, false);
+export const delta = (n: number | null, suffix = '%') => figure(n, suffix, 2, true);
 export function series(rows: Filing[], period: Filing['period']) {
   const seen = new Set<string>();
   return rows.filter(r => r.period === period && !seen.has(r.end) && seen.add(r.end));
@@ -35,18 +49,12 @@ export function previous(rows: Filing[], current?: Filing) {
 }
 export const margin = (row: Filing, field: 'gross' | 'net' | 'operating') =>
   row[field] == null ? null : 100 * row[field] / row.revenue;
-export const free = (row: Filing) => row.cash == null || row.capex == null ? null : row.cash - row.capex;
 export function growth(rows: Filing[], row: Filing) {
   const prior = previous(rows, row);
   return prior ? 100 * (row.revenue / prior.revenue - 1) : null;
 }
 export function scenarios(v: Valuation) {
-  return v.cases.map(({ growth, multiple }, index) => {
-    const eps = v.eps * (1 + growth / 100) ** v.years;
-    const terminal = eps * multiple;
-    const present = terminal / (1 + v.discount / 100) ** v.years;
-    return { label: cases[index], eps, terminal, present, gap: (present / v.price - 1) * 100, growth, multiple };
-  });
+  return v.cases.map((item, index) => ({ label: cases[index], ...project(v, item) }));
 }
 export function entries<K extends Data['kind']>(page: Company, kind: K) {
   return page.records.filter((r): r is Entry<Extract<Data, { kind: K }>> => !r.archived && r.data.kind === kind);

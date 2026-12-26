@@ -27,7 +27,6 @@ import {
   loadAnswers, loadWorkspace, workspacePath,
   loadAutopilot,
 } from './research/api';
-import { ResearchRouteError } from './research/ui';
 import { NewsJump } from './research/NewsJump';
 import { newsArchivePath } from './shared/newsArchive';
 import { loadAlerts } from './research/alerts/api';
@@ -67,7 +66,6 @@ function page(load: () => Promise<ComponentType>) {
   };
 }
 
-const stockPages = () => import('./stocks/StocksPage');
 const reportPages = () => import('./research/Overview');
 const researchPages = () => import('./research/ResearchPages');
 const personalPages = () => import('./research/PersonalPages');
@@ -143,6 +141,11 @@ const jumpGroups: NavigationGroup[] = [
     ['收盘复盘', '/?view=market&period=close', 'overview'],
     ['每周总结', '/?view=market&period=weekly', 'overview'],
     ['美股热力图', '/stocks?view=heat', 'stocks'],
+    ['多空判断验证', '/stocks/research/validation', 'stocks'],
+    ['等覆盖检验', '/stocks/research/validation?tab=breadth', 'stocks'],
+    ['看空错因', '/stocks/research/validation?tab=breadth&panel=failures', 'stocks'],
+    ['看空逐笔复盘', '/stocks/research/validation?tab=bears', 'stocks'],
+    ['扩展股票池', '/stocks/research/validation?tab=pool', 'stocks'],
     ['加密货币热力图', '/crypto?view=heat', 'crypto'],
     ['新闻档案', '/intelligence/news', 'intelligence'],
     ['AIHOT 采集状态', '/workspace/radar?view=feeds', 'alerts'],
@@ -199,6 +202,11 @@ const navigationKeywords: Record<string, string> = {
   '/?view=market&period=premarket': '盘前报告 premarket', '/?view=market&period=intraday': '盘中报告 实时行情 分时 intraday',
   '/?view=market&period=close': '盘后报告 收盘报告 close', '/?view=market&period=weekly': '周报 周度 weekly',
   '/stocks?view=heat': '股票热力图 行情地图 heatmap', '/crypto?view=heat': '加密热力图 行情地图 crypto heatmap',
+  '/stocks/research/validation': '美股 样本外 方向 准确性 回测 多空 看多 看空 过拟合 验证 基准 SPY 中盘股',
+  '/stocks/research/validation?tab=bears': '做空 盈亏 借券 失误',
+  '/stocks/research/validation?tab=breadth': '小盘股 空头持仓 因子检验 IJR 样本外 交易成本',
+  '/stocks/research/validation?tab=breadth&panel=failures': '看空失败原因 盈亏 错误 代付股息 亏损',
+  '/stocks/research/validation?tab=pool': '标普成分股 样本 财报 多空分歧',
   '/intelligence/news': '新闻正文 全文检索 新闻归档 历史版本 补采 news archive',
   '/settings?section=features': '开启 启用 关闭 功能设置 AIHOT 新闻正文归档 features',
   '/settings?section=sources': '行情来源 来源顺序', '/settings?section=news': 'AIHOT 采集设置 新闻与披露',
@@ -693,6 +701,17 @@ function TerminalLayout({ children }: PropsWithChildren) {
   );
 }
 
+function ResearchRouteError() {
+  const error = useRouteError();
+  const missing = isRouteErrorResponse(error) && error.status === 404;
+  const revalidator = useRevalidator();
+  if (missing) return <StatePanel layout="page" kind="missing" title="找不到研究记录"
+    description="可在研究历史中查找其他已保存的记录。"
+    actions={<Link className="secondary-button" to="/history">查看研究历史</Link>} />;
+  return <StatePanel layout="page" kind="error" title="暂时无法加载研究数据" description="请确认本地后端已启动，再重试当前页面。"
+    actions={<RetryButton pending={revalidator.state !== 'idle'} onRetry={() => void revalidator.revalidate()} />} />;
+}
+
 function StockRouteError({ detail = false }: { detail?: boolean }) {
   const error = useRouteError();
   const revalidator = useRevalidator();
@@ -786,13 +805,15 @@ const router = createBrowserRouter([
       { path: '/sources', loader: loadSettings, shouldRevalidate: revalidateFor(), errorElement: <ResearchRouteError />,
         lazy: page(async () => (await researchPages()).SourcesPage) },
       { path: '/settings', loader: loadInstrumentSettings, errorElement: <ResearchRouteError />, lazy: page(async () => (await researchPages()).SettingsPage) },
+      { path: '/stocks/research/validation', errorElement: <StockRouteError />,
+        lazy: page(async () => (await import('./stocks/validation/ValidationPage')).ValidationPage) },
       ...[stocksPath, cryptoPath].map((path) => ({
         path,
         loader: loadInstruments,
         shouldRevalidate: (args: ShouldRevalidateFunctionArgs) =>
           args.currentParams.instrumentId !== args.nextParams.instrumentId || revalidateFor()(args),
         errorElement: <StockRouteError />,
-        lazy: page(async () => (await stockPages()).StockLayout),
+        lazy: page(async () => (await import('./stocks/StockLayout')).StockLayout),
         children: [
           { index: true, loader: loadMarketBoard, shouldRevalidate: revalidateFor(), errorElement: <StockRouteError />,
             lazy: page(async () => (await import('./stocks/MarketBoardPage')).MarketBoardPage) },
@@ -801,7 +822,7 @@ const router = createBrowserRouter([
             loader: loadOverview,
             shouldRevalidate: revalidateFor(),
             errorElement: <StockRouteError detail />,
-            lazy: page(async () => (await stockPages()).StockDetailPage),
+            lazy: page(async () => (await import('./stocks/StocksPage')).StockDetailPage),
           },
         ],
       })),

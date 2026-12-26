@@ -289,7 +289,7 @@ def screener(
     engine: Engine, report_id: Annotated[str | None, Query(alias="reportId")] = None,
 ) -> ResearchScreener:
     report = engine.store.latest() if report_id is None else _archived_report(engine, report_id)
-    snapshots = engine.store.snapshots(report.id) if report else {}
+    snapshots = engine.store.snapshots(report.id, for_screen=True) if report else {}
     watched = engine._watched_assets() if report_id is None else []
     return build_screener(report, snapshots, engine.instruments, watched, engine.now())
 

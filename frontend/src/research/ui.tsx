@@ -1,28 +1,30 @@
-import { formatChange, formatPrice } from '../shared/price';
+import { formatPrice } from '../shared/price';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
 import { FileSearch } from 'lucide-react';
-import { Form, Link, isRouteErrorResponse, useLocation, useNavigation, useNavigationType, useRevalidator, useRouteError, useSearchParams } from 'react-router';
+import { Form, Link, useLocation, useNavigation, useNavigationType, useRevalidator, useSearchParams } from 'react-router';
 import type { LinkProps } from 'react-router';
 import { DateInput } from '../shared/date-field';
 import { FixtureBadge, UtcTime, safeSourceUrl } from '../shared/display';
 import { newsArchivePath } from '../shared/newsArchive';
 import { sourceLabel } from '../shared/sourceLabel';
 import { SearchField } from '../shared/search-field';
-import { RetryButton, StatePanel } from '../shared/states';
+import { StatePanel } from '../shared/states';
 import { Notice, TableFrame } from '../shared/surfaces';
 import { TrendLine } from '../shared/TrendLine';
 import type { Instrument, SourceMeta } from '../stocks/contract';
 import { stockPath } from '../stocks/contract';
 import { formatVolume } from '../stocks/display';
+import { formatNumber } from './numbers';
 import { researchApi } from './api';
 import type { ClaimSource } from './api';
 import type { AgentIssue, CalendarRelease, Claim, CounterEvidenceDecision, CounterEvidenceRef, Evidence, FinancialEvent, Method, ModelDiagnostic,
-  Monitor, Nature, Period, ReportClaimRef, ResearchMaterial, Thesis, ThesisReview, ThesisStatus, Trigger, Unit } from './contract';
+  Monitor, Nature, Period, ReportClaimRef, ResearchMaterial, Thesis, ThesisReview, ThesisStatus, Trigger } from './contract';
 import { describeMacroSource } from './macroSources';
 import { citedInstruments, claimAnchor, claimDraftPath, claimPath, counterEvidenceDraftPath, dispositionLabel, eventDraftPath } from './researchActions';
 
 export { sourceLabel };
+export { formatNumber, signed } from './numbers';
 export const periodLabel: Record<Period, string> = { premarket: '盘前', intraday: '盘中', close: '盘后', weekly: '每周总结' };
 export const triggerLabel: Record<Trigger, string> = {
   interval: '固定间隔', premarket: '美股盘前', intraday: '美股盘中', close: '美股收盘', weekly: '交易周收盘',
@@ -36,7 +38,6 @@ const modelStatusLabel: Record<ModelDiagnostic['status'], string> = {
   connection_failed: '研究模型连接失败。', timeout: '研究模型请求超时。', http_error: '研究模型返回 HTTP 错误',
   invalid_json: '研究模型返回无效 JSON。', invalid_output: '研究模型输出不符合要求的结构。', invalid_citations: '研究模型引用无效。',
 };
-const titleFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const pairedReturnFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 6 });
 const errorLabel: Record<string, string> = {
   market_check_running: '正在核对市场异动，完成后请刷新记录。',
@@ -104,15 +105,6 @@ const errorLabel: Record<string, string> = {
   news_article_not_found: '未找到要补采的文章。',
 };
 
-export function formatNumber(value: number | null | undefined) {
-  return value === null || value === undefined ? '—' : titleFormat.format(value);
-}
-export function signed(value: number | null, unit: Unit = 'percent') {
-  if (value === null) return '—';
-  if (unit === 'percent') return formatChange(value);
-  const sign = value > 0 ? '+' : value < 0 ? '−' : '';
-  return `${sign}${formatNumber(Math.abs(value))}${unit === 'pp' ? ' 个百分点' : ' 点'}`;
-}
 export function ratio(value: number | null | undefined) {
   return value === null || value === undefined ? '—' : `${formatNumber(value * 100)}%`;
 }
@@ -758,15 +750,4 @@ export function NewResearchNotice({ reportId, initialId }: { reportId?: string; 
   return <div role="status">{reportId && reportId !== initialId && <Notice>
     有新研究可查看。<Link className="text-link" to={`/history/${encodeURIComponent(reportId)}`}>查看归档 ↗</Link>
   </Notice>}</div>;
-}
-
-export function ResearchRouteError() {
-  const error = useRouteError();
-  const missing = isRouteErrorResponse(error) && error.status === 404;
-  const revalidator = useRevalidator();
-  if (missing) return <StatePanel layout="page" kind="missing" title="找不到研究记录"
-    description="可在研究历史中查找其他已保存的记录。"
-    actions={<Link className="secondary-button" to="/history">查看研究历史</Link>} />;
-  return <StatePanel layout="page" kind="error" title="暂时无法加载研究数据" description="请确认本地后端已启动，再重试当前页面。"
-    actions={<RetryButton pending={revalidator.state !== 'idle'} onRetry={() => void revalidator.revalidate()} />} />;
 }

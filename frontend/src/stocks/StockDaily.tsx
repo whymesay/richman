@@ -12,7 +12,7 @@ import { AssetIcon, instrumentNames } from '../shared/AssetIcon';
 import { useMarketSession } from '../shared/SessionClock';
 import { priceDigits } from '../shared/price';
 import { useExpandedChart } from '../shared/useExpandedChart';
-import { UtcTime } from '../shared/display';
+import { FixtureBadge, UtcTime } from '../shared/display';
 import { StatePanel } from '../shared/states';
 import { TableFrame } from '../shared/surfaces';
 import type { LiveStatus } from '../shared/useLiveFeed';
@@ -22,7 +22,8 @@ import type { CheckQuote } from './useInstrumentQuote';
 import { chartRanges } from './chartRange';
 import type { ChartRange, DailyView } from './chartRange';
 import { chartParam } from './contract';
-import type { DailyBar, DailyIndicators, Instrument, LatestQuote, SourceMeta, StockChart } from './contract';
+import type { DailyBar, DailyIndicators, EquityDirection, Instrument, LatestQuote, SourceMeta, StockChart } from './contract';
+import { SignalBadge } from './EquitySignal';
 import { SourceNote, barTarget, formatChange, formatPrice, formatVolume, indicatorTarget, metricLabels } from './display';
 
 const venues: Record<string, string> = { XNAS: 'Nasdaq', XNYS: 'NYSE', ARCX: 'NYSE Arca' };
@@ -104,7 +105,7 @@ function fitRange(chart: IChartApi, range: ChartRange, firstDate: string, lastDa
   }
 }
 
-function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view, latestPrice, quoteCurrency, volumeLabel, reading, citationReturn, onHover, onSelectDate }: {
+function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view, latestPrice, quoteCurrency, volumeLabel, reading, direction, citationReturn, onHover, onSelectDate }: {
   bars: DailyBar[];
   indicators: Map<string, DailyIndicators>;
   firstDate: string;
@@ -115,6 +116,7 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
   quoteCurrency: string;
   volumeLabel: string;
   reading: DailyBar;
+  direction?: EquityDirection | null;
   citationReturn: CitationReturn;
   onHover: (date: string | null) => void;
   onSelectDate: (date: string) => void;
@@ -125,7 +127,9 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
   const showVolume = useMemo(() => bars.some(({ volume }) => volume != null), [bars]);
   const averages = useMemo(() => movingAverages.filter(metric =>
     bars.some(({ sessionDate }) => indicators.get(sessionDate)?.[metric] != null)), [bars, indicators]);
-  const hover = useEffectEvent(onHover);
+  // Scrolling a cited bar into view can move the chart underneath a stationary
+  // pointer. Keep the cited date pinned until an explicit selection or return.
+  const hover = useEffectEvent((date: string | null) => { if (!citationReturn) onHover(date); });
   const selectDate = useEffectEvent(onSelectDate);
   const isPreview = reading.sessionDate !== selectedDate;
 
@@ -281,6 +285,9 @@ function CandlePlot({ bars, indicators, firstDate, lastDate, selectedDate, view,
       <section id={barTarget} className="stock-daily-reading" data-preview={isPreview} tabIndex={-1} aria-labelledby="stock-reading-title">
         <div className="stock-reading-header">
           <h4 id="stock-reading-title"><time dateTime={reading.sessionDate}>{reading.sessionDate}</time> 日 K</h4>
+          {direction !== undefined && <span className="stock-reading-trend">
+            当日趋势 <SignalBadge direction={direction} title={direction ? '仅按截至当日的最近 50 根拆股调整日线计算' : '当前连续日线不足 50 根'} />
+          </span>}
           <span className="stock-reading-mode">
             {isPreview ? '预览 · 点击选定' : reading.sessionDate === lastDate ? '最新日线' : '已选交易日'}
           </span>
@@ -420,6 +427,7 @@ function StockIdentity({ instrument, marketMeta, quoteCurrency }: {
         <span className="stock-name">{instrumentNames[instrument.symbol] ?? (instrument.name !== instrument.symbol ? instrument.name : '')}</span>
       </div>
       <p className="stock-identity-meta">
+        {marketMeta.source === 'demo' && <FixtureBadge />}
         {venue && <span>{venue}</span>}
         <span>{quoteCurrency} · {isCrypto ? 'UTC 日线' : '美东时间'}</span>
       </p>
@@ -501,7 +509,7 @@ export function StockQuote({ instrument, marketMeta, quoteCurrency, quote, delay
   );
 }
 
-export function StockDaily({ bars, chartBars, quote, indicators, instrument, marketMeta, quoteCurrency, view, selectedBar, reading, citationReturn, retryAction, onSelectRange, onSelectDate, onHover }: {
+export function StockDaily({ bars, chartBars, quote, indicators, instrument, marketMeta, quoteCurrency, view, selectedBar, reading, direction, citationReturn, retryAction, onSelectRange, onSelectDate, onHover }: {
   bars: DailyBar[];
   chartBars: DailyBar[];
   quote: LatestQuote | null;
@@ -512,6 +520,7 @@ export function StockDaily({ bars, chartBars, quote, indicators, instrument, mar
   view: DailyView;
   selectedBar: DailyBar | undefined;
   reading: DailyBar | undefined;
+  direction?: EquityDirection | null;
   citationReturn: CitationReturn;
   retryAction: ReactNode;
   onSelectRange: (range: ChartRange) => void;
@@ -610,7 +619,7 @@ export function StockDaily({ bars, chartBars, quote, indicators, instrument, mar
             <CandlePlot
               bars={chartBars} indicators={indicators} firstDate={first.sessionDate} lastDate={latest.sessionDate}
               selectedDate={selectedBar.sessionDate} view={view} latestPrice={quote?.price}
-              quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} reading={reading} citationReturn={citationReturn}
+              quoteCurrency={quoteCurrency} volumeLabel={volumeLabel} reading={reading} direction={direction} citationReturn={citationReturn}
               onHover={onHover} onSelectDate={onSelectDate}
             />
             <div className="stock-date-toolbar">

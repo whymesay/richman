@@ -21,7 +21,7 @@ export function References({ items, preview = false }: { items: Citation[]; prev
 export function Scenarios({ value, rolling }: { value: Valuation; rolling?: boolean }) {
   const rows = scenarios(value);
   return <div className="co-scenarios">
-    <p>基准日 {value.asOf} · 参考价 ${fmt(value.price)} · {rolling ? '滚动' : '年度'} EPS ${fmt(value.eps)} · {value.years} 年 · 折现率 {fmt(value.discount, '%')}</p>
+    <p>基准日 {value.asOf} · 参考价 ${fmt(value.price)} · {rolling ? '滚动' : '基期'} EPS ${fmt(value.eps)} · {value.years} 年 · 折现率 {fmt(value.discount, '%')}</p>
     <div className="co-scroll"><table><thead><tr>{['情景', '年增速', '期末市盈率', '期末 EPS', '期末价格', '折现值', '相对参考价'].map(l => <th key={l}>{l}</th>)}</tr></thead>
       <tbody>{rows.map(r => <tr key={r.label}><th>{r.label}</th><td>{fmt(r.growth, '%')}</td><td>{fmt(r.multiple, '×')}</td>
         <td>{fmt(r.eps)}</td><td>{fmt(r.terminal)}</td><td><strong>{fmt(r.present)}</strong></td><td>{delta(r.gap)}</td></tr>)}</tbody></table></div>

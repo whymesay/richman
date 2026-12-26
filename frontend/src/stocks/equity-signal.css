@@ -1,0 +1,62 @@
+:is(.eq-badge, .eq-filter button, .eq-personal)[data-bias='bullish'], .eq-filter [data-bias='myBullish'] {
+  --bias-fg: var(--up);
+  --bias-bg: var(--up-bg);
+}
+:is(.eq-badge, .eq-filter button, .eq-personal)[data-bias='bearish'], .eq-filter [data-bias='myBearish'] {
+  --bias-fg: var(--down);
+  --bias-bg: var(--down-bg);
+}
+.eq-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: .79rem;
+  line-height: 1.45;
+  font-weight: 650;
+  color: var(--bias-fg, var(--secondary));
+  background: var(--bias-bg, var(--surface-soft));
+  vertical-align: middle;
+}
+.eq-badge[data-bias='missing'] { font-weight: 450; color: var(--muted); background: transparent; padding-inline: 0; }
+.eq-open { text-decoration: none; display: inline-flex; align-items: center; border-radius: 5px; }
+.eq-open:is(:hover,:focus-visible) .eq-badge { box-shadow: inset 0 0 0 1px currentColor; }
+.eq-row { display: inline-flex; gap: 3px; flex-direction: column; align-items: center; vertical-align: middle; }
+.eq-flip, .eq-personal { font-size: .72rem; font-weight: 500; line-height: 1.25; white-space: nowrap; color: var(--bias-fg, var(--muted)); }
+.eq-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--secondary);
+  font-size: .81rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.eq-filter > span { margin-inline-end: 7px; }
+.eq-filter button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font: inherit;
+  line-height: 1.3;
+  color: var(--bias-fg, var(--secondary));
+  padding: 4px 10px;
+  background: transparent;
+  cursor: pointer;
+}
+.eq-filter button b { font-weight: 650; }
+.eq-filter button[aria-pressed='true'], .eq-filter button:hover { background: var(--bias-bg, var(--surface-elevated)); }
+.eq-filter button[aria-pressed='true'] { border-color: color-mix(in srgb, var(--bias-fg, var(--muted)) 45%, transparent); }
+.eq-filter button.eq-retry { color: var(--warn); }
+@media (max-width: 620px) {
+  .eq-filter { gap: 2px; font-size: .78rem; }
+  .eq-filter > span { margin-inline-end: 2px; }
+  .eq-filter button { padding-inline: 6px; gap: 4px; min-height: 35px; }
+}

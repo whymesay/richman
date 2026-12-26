@@ -1,4 +1,4 @@
-import type { DailyBar, ExtendedSession, SourceMeta } from '../stocks/contract';
+import type { DailyBar, EquityDirection, EquitySignal, ExtendedSession, SourceMeta } from '../stocks/contract';
 import type { ArticleReference } from '../shared/newsArchive';
 
 export type Period = 'premarket' | 'intraday' | 'close' | 'weekly';
@@ -779,7 +779,35 @@ export interface StockSelection {
   score: number | null;
 }
 
+export interface OpinionAnchor {
+  snapshotId: string;
+  source: string;
+  currency: string;
+  signal: EquitySignal;
+}
+
+export interface OpinionEdit {
+  snapshotId?: string | null;
+  demo: boolean;
+  revision: number;
+  direction: Exclude<EquityDirection, 'neutral'> | null;
+  note: string | null;
+}
+
+export interface EquityOpinion extends Omit<OpinionEdit, 'snapshotId'> {
+  anchor: OpinionAnchor | null;
+  instrumentId: string;
+  recordedAt: string;
+}
+
+export interface OpinionBook {
+  demo: boolean;
+  readOnly: boolean;
+  entries: EquityOpinion[];
+}
+
 export interface ScreenerRow {
+  signal: EquitySignal | null;
   selection: StockSelection | null;
   cmf5: number | null;
   cmf20: number | null;

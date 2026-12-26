@@ -22,6 +22,10 @@
 .screener-foot .research-details p + p { margin-block-start: 6px; }
 .screener-readout + .research-muted { margin-block-end: 8px; }
 .screener-table { --table-padding-x: 8px; }
+.screener-filters + .eq-filter { margin-block-start: 12px; }
+.screener-table button.eq-open { padding: 0; border: 0; cursor: pointer; background: transparent; }
+.screener-signal { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: .82rem; padding: 10px; background: var(--surface-elevated); }
+.screener-signal button { margin-inline-start: auto; }
 .screener-source { align-items: center; }
 .screener-price, .screener-score { white-space: nowrap; }
 .screener-score a { font-weight: 600; }

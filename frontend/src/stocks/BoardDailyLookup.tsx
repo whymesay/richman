@@ -4,8 +4,9 @@ import type { usePageRefresh } from '../shared/pageRefresh';
 import type { MarketBoard } from './contract';
 import { readDailyPrices } from './api';
 
-function incomplete(row: ScreenerRow) {
-  return row.status !== 'fresh' || row.return20Pct === null;
+function incomplete(row: ScreenerRow, benchmark?: ScreenerRow) {
+  return row.status !== 'fresh' || row.return20Pct == null || row.closeHistory.length < 21 ||
+    (row.assetClass === 'equity' && row.instrumentId !== benchmark?.instrumentId && !row.signal);
 }
 
 type Progress = { total: number; checked: number; failed: number; stopped?: boolean };
@@ -15,14 +16,19 @@ export type BoardRefresh = ReturnType<typeof usePageRefresh<MarketBoard>>;
 function merge(row: ScreenerRow, next: ScreenerRow) {
   if (row.instrumentId !== next.instrumentId || !next.sessionDate || (row.sessionDate && row.sessionDate > next.sessionDate)) return row;
   if (row.sessionDate === next.sessionDate && (row.status === 'fresh' && next.status !== 'fresh' ||
-      row.status === next.status && row.closeHistory.length > next.closeHistory.length)) return row;
+      row.status === next.status && (row.signal && !next.signal || row.closeHistory.length > next.closeHistory.length))) return row;
   return next;
 }
 
-export function BoardDailyLookup({ rows, refresh }: { rows: ScreenerRow[]; refresh: BoardRefresh }) {
+export function BoardDailyLookup({ rows, refresh, benchmark }: {
+  rows: ScreenerRow[]; refresh: BoardRefresh; benchmark?: ScreenerRow;
+}) {
   const active = useRef<AbortController | undefined>(undefined);
   const [progress, setProgress] = useState<Progress>();
-  const pending = rows.filter(incomplete);
+  const pending = rows.filter(row => incomplete(row, benchmark));
+  const needsBenchmark = benchmark && rows.length > 0 && incomplete(benchmark, benchmark);
+  if (needsBenchmark) pending.unshift(benchmark);
+  const action = !needsBenchmark ? '补齐本页日线' : pending.length === 1 ? '补齐 SPY 日线' : '补齐本页及 SPY 日线';
   const busy = progress && !progress.stopped && progress.checked < progress.total;
 
   function stop() {
@@ -55,7 +61,7 @@ export function BoardDailyLookup({ rows, refresh }: { rows: ScreenerRow[]; refre
         if (request.signal.aborted) return;
         if (result && !signal.aborted && merge(item, result) === result) {
           refresh.update(current => ({ ...current, rows: current.rows.map(row => merge(row, result)) }));
-          if (incomplete(result)) failed++;
+          if (incomplete(result, benchmark)) failed++;
         } else failed++;
         setProgress({ total: pending.length, checked: ++checked, failed });
       }
@@ -69,12 +75,12 @@ export function BoardDailyLookup({ rows, refresh }: { rows: ScreenerRow[]; refre
     <span role="status">
       {busy || progress?.stopped ? (progress.stopped ? '已停止' : '正在查日线') + ' · ' + progress.checked + ' / ' + progress.total
         : pending.length ? (progress?.failed ? '仍有 ' : '') + pending.length + ' 项日线不足或待更新'
-        : '本页近 20 日行情已齐全'}
+        : rows[0]?.assetClass === 'equity' ? '本页趋势日线已齐全' : '本页近 20 日行情已齐全'}
     </span>
     {busy ? <button className="text-link" type="button" onClick={stop}>停止查询</button>
       : pending.length > 0 && <button className="text-link" type="button" onClick={() => void lookup()}
-        title="只查询本页缺失或未更新的日线，使用已配置的行情源，不生成报告">
-        {progress?.stopped ? '继续查询' : progress?.failed ? '重试未完成项' : '补齐本页日线'}
+        title={action + '，只查询缺失或未更新的日线，使用已配置的行情源，不生成报告'}>
+        {progress?.stopped ? '继续查询' : progress?.failed ? '重试未完成项' : action}
       </button>}
   </div>;
 }

@@ -1,5 +1,6 @@
 """Versioned private company notebook. All entries live in the personal research archive."""
 
+import json
 from datetime import date, datetime
 from sqlite3 import Connection
 from typing import Annotated, Literal, Self
@@ -46,8 +47,21 @@ CREATE TABLE IF NOT EXISTS company_filing (
     instrument TEXT NOT NULL, cik TEXT NOT NULL, filing TEXT NOT NULL, observed TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY(instrument, cik, filing)
 );
+CREATE INDEX IF NOT EXISTS company_observations ON company_filing(instrument, observed);
+CREATE INDEX IF NOT EXISTS company_periods ON company_filing(
+    instrument, CASE WHEN json_valid(data) THEN json_extract(data, '$.end') END
+);
 CREATE TABLE IF NOT EXISTS company_sync (
     instrument TEXT PRIMARY KEY, cik TEXT NOT NULL, attempted TEXT NOT NULL, succeeded TEXT
+);
+CREATE TABLE IF NOT EXISTS company_price_history (
+    instrument TEXT PRIMARY KEY, through TEXT NOT NULL, fetched TEXT NOT NULL,
+    version TEXT NOT NULL, data BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS company_equity_call (
+    instrument TEXT NOT NULL, rule TEXT NOT NULL, session TEXT NOT NULL,
+    recorded TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(instrument,rule,session)
 );
 """
 
@@ -222,6 +236,19 @@ def latest(db: Connection, scope: tuple[bool, str]) -> list[CompanyRecord]:
             SELECT max(revision) FROM company_record WHERE demo=? AND instrument=? GROUP BY id
         ) ORDER BY revision DESC
     """, scope + scope)]
+
+
+def first_versions(db: Connection, scope: tuple[bool, str], ids: list[str]) -> dict[str, CompanyRecord]:
+    """Read the originals of just the active entries cited by this page."""
+    if not ids:
+        return {}
+    rows = db.execute("""
+        SELECT id, data FROM company_record WHERE demo=? AND instrument=? AND revision IN (
+            SELECT min(revision) FROM company_record
+            WHERE demo=? AND instrument=? AND id IN (SELECT value FROM json_each(?)) GROUP BY id
+        )
+    """, (*scope, *scope, json.dumps(ids)))
+    return {key: CompanyRecord.model_validate_json(raw) for key, raw in rows}
 
 
 def save(db: Connection, scope: tuple[bool, str], now: datetime, revision: int, *,

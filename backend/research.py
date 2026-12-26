@@ -13,8 +13,11 @@ from uuid import uuid4
 from fastapi.concurrency import run_in_threadpool
 
 from .aihot import AIHotNews, parse_queries
+from .company_index import QualityIndex
 from .credentials import ApiCredential, CredentialProvider, CredentialStore
 from .crypto import CRYPTO_VENDORS, VENDORS_BY_QUOTE
+from .equity_opinions import OpinionReferences
+from .equity_studies import StudyIndex
 from .exchange_rates import ExchangeRates
 from .feed_preferences import FeedPreferences
 from .integrations import IntegrationEdit, Integrations, IntegrationView, associations_for
@@ -203,6 +206,9 @@ class ResearchEngine:
         self.cpi_sync = CpiSync(store, lambda: self.sources, lambda: self.now(),
                                 offline=offline, provider=expectation_provider)
         self.cpi_replay = CpiReplay(store, self.cpi_sync, lambda: self.now())
+        self.quality_index = QualityIndex()
+        self.study_index = StudyIndex()
+        self.opinion_references = OpinionReferences()
         self.earnings = EarningsArchive(
             store, lambda provider: self.credentials.get(provider).key, self._earnings_instruments,
             lambda: self.now(), demo=demo_data_enabled(),

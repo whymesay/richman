@@ -4,6 +4,7 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from functools import lru_cache, partial
 from logging import LogRecord, getLogger
+from sqlite3 import DatabaseError
 from threading import Lock
 from typing import Annotated, Any, Literal
 
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 from .cloud import InvalidCloudBrief, InvalidCloudEvidence, OpenAIBrief
 from .credentials import ApiCredential, CredentialStore
 from .equity_directory import DirectoryResults, DirectoryUnavailable, EquityDirectory, ListingSelection
+from .equity_outlook import InstrumentOverview, equity_outlook
 from .feed_preferences import FeedPreferences
 from .integrations import Integrations
 from .crypto import CryptoMarketProvider
@@ -31,6 +33,7 @@ from .models import ApiError, Brief, BriefContent, BriefRequest, ExtendedQuote, 
 from .notifications import configured_brief_notifier, notify_brief
 from .polymarket import prediction_lifespan, router as prediction_router
 from .research import ResearchEngine, public_database_path, research_database_path
+from .research_analysis import BENCHMARK_ID
 from .research_api import router as research_router
 from .research_autopilot import router as autopilot_router
 from .company_api import router as company_router
@@ -136,12 +139,11 @@ def create_app(
     listing_lock = Lock()
     not_found = {"model": ApiError, "description": "Unknown instrument (instrument_not_found)."}
 
-    def current_overview(instrument_id: str, *, remember: bool = False) -> Overview:
+    def current_overview(instrument_id: str) -> Overview:
         with app.state.research.news_archive.collecting():
-            return load_overview(instrument_id, remember=remember)
+            return load_overview(instrument_id, resolve_market())
 
-    def load_overview(instrument_id: str, *, remember: bool) -> Overview:
-        market = resolve_market()
+    def load_overview(instrument_id: str, market: _InstrumentProviders, *, remember: bool = False) -> Overview:
         entry = market.instruments.get(instrument_id)
         if entry is None:
             raise HTTPException(status_code=404, detail="instrument_not_found")
@@ -155,6 +157,9 @@ def create_app(
                 data = aihot.apply(instrument_id, data)
         for article in data.news:
             capture_market(article, data.news_meta.source, instrument_id)
+        if (remember and data.market_meta.source == "demo" and data.news_meta.source == "demo"
+                and isinstance(feed, DemoUsEquityProvider)):
+            return market.board_history.fixture(instrument, data)
         overview = overview_for(instrument, data)
         if remember:
             market.board_history.remember(overview, app.state.research.now())
@@ -184,13 +189,12 @@ def create_app(
             for key, (item, feed) in initial_market.instruments.items():
                 if key in catalog and (isinstance(feed, DemoUsEquityProvider) or
                                        isinstance(feed, CryptoMarketProvider) and feed.has_demo_data(key)):
-                    snapshots[key] = overview_for(item, feed.snapshot(key))
+                    snapshots[key] = initial_market.board_history.fixture(item, feed.snapshot(key))
+            rows = board_rows(catalog, snapshots, now)
         else:
-            snapshots = {key: value for key, value in engine.store.latest_snapshots(catalog).items()
-                         if value.marketMeta.source != "demo" and value.instrument == catalog[key]}
-        rows = board_rows(catalog, snapshots, now)
-        if not demo:
-            resolve_market().board_history.enrich(rows, now)
+            history = resolve_market().board_history
+            rows = history.archived_rows(engine.store, catalog, now)
+            history.enrich(rows, now)
         return MarketBoard(assetClass=asset_class, dataMode="demo" if demo else "live", watched=watched,
                            freshnessCheckedAt=now, rows=rows)
 
@@ -236,12 +240,32 @@ def create_app(
         "/api/v1/instruments/{id}/overview", tags=["Research"], summary="Get a daily research snapshot",
         responses={404: not_found},
     )
-    def get_overview(id: str) -> Overview:
-        overview = current_overview(id, remember=True)
+    def get_overview(id: str) -> InstrumentOverview:
+        market = resolve_market()
+        with app.state.research.news_archive.collecting():
+            overview = load_overview(id, market, remember=True)
         # Resolve local reader links after collection commits. They never enter model input or the snapshot hash.
         if overview.newsMeta.source != "demo" and overview.news:
             overview.archivedNews = app.state.research.news_archive.links(overview.news)
-        return overview
+        now = app.state.research.now()
+        # Benchmark context is optional. Never trigger a second upstream request
+        # or put a locally derived view into the archived/cloud snapshot.
+        benchmark = None
+        if overview.instrument.assetClass == "equity" and id != BENCHMARK_ID and overview.bars:
+            if overview.marketMeta.source == "demo":
+                feed = market.equity
+                if isinstance(feed, DemoUsEquityProvider) and BENCHMARK_ID in app.state.research.instruments:
+                    benchmark = market.board_history.fixture(
+                        app.state.research.instruments[BENCHMARK_ID], feed.snapshot(BENCHMARK_ID),
+                    )
+            elif not demo_data_enabled():
+                try:
+                    benchmark = market.board_history.benchmark(now) or store.snapshot(BENCHMARK_ID)
+                except (ValidationError, DatabaseError):
+                    getLogger(__name__).warning("Optional benchmark archive unavailable")
+        outlook = equity_outlook(overview, benchmark, now)
+        app.state.research.opinion_references.remember(overview, outlook)
+        return InstrumentOverview(**dict(overview), outlook=outlook)
 
     @app.get(
         "/api/v1/instruments/{id}/daily", tags=["Research"], summary="Look up completed daily closes without news",

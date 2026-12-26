@@ -7,7 +7,7 @@
 
 @font-face {
   font-family: 'Richman Sans';
-  src: url('/fonts/noto-sans-sc-ui.ttf') format('truetype');
+  src: url('/fonts/noto-sans-sc-ui.woff2') format('woff2');
   font-style: normal;
   font-weight: 400 700;
   font-display: swap;

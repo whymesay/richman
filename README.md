@@ -319,6 +319,28 @@ Polymarket 价格异动、大额成交和钱包共识由后台单独检查，见
 
 数据质量以已归档报告中的采集项为单位，可用率为状态为 `fresh` 的项数占比。没有采集时间的空项不计入分母。耗时只统计实测的标的快照和预测详情调用，包含缓存、新闻或来源回退所用的时间。旧报告没有计时的项目显示「未计时」。未生成报告的任务可在「自动研究任务」核对执行记录。
 
+### 美股多空与财报核对
+
+[样本外检验](http://127.0.0.1:5174/stocks/research/validation)分别对照 334 家大盘股和 269 家中盘股。大盘股实验看空命中 70/130（53.85%），只识别出 0.99% 的实际下跌。中盘股固定每天看空次数后，实验排序只比原规则多命中 3/1,024。两组扣费组合均落后同期 SPY，实验模型保持独立展示。可[按方向和盈亏复核](http://127.0.0.1:5174/stocks/research/validation?tab=bears)，也可查看[检验方案、逐年结果、局限和复算步骤](docs/equity-out-of-sample.md)。按 `⌘ K` 或 `Ctrl K` 搜索「多空判断验证」可直接进入。
+
+[等覆盖检验](http://127.0.0.1:5174/stocks/research/validation?tab=breadth)另取 335 家历史小盘股和 235 家 IWM 申报持仓股，逐日逐组固定看空、看多及中性数量。主检验看空命中率从 51.75% 降至 50.98%，扣费后累计 −13.46%。[补充复核](http://127.0.0.1:5174/stocks/research/validation?tab=breadth&panel=replication)的两种候选也没有稳定超越基准。公司留出，市场时间重叠。正式多空判断保持原规则。个股及目录另列 [63 日特有波动](http://127.0.0.1:5174/stocks/research/validation?tab=breadth&panel=risk)，作为双向波动提示。可按 [看空错因](http://127.0.0.1:5174/stocks/research/validation?tab=breadth&panel=failures)、公告、换股与扣费结果核对到单笔。[研究记录和复算步骤](docs/equity-bear-study.md)包括缺价上下界及 328 家前瞻快照。[328 家前瞻清单](http://127.0.0.1:5174/stocks/research/validation?tab=breadth&panel=watch&bias=bearish)可从 38 家原规则看空查到行情、经营、估值和 SEC 申报，也可对照两套规则共同看空的历史净收益。归档研究不触发本机同步或交易。
+
+在[美股行情 → 综合判断](http://127.0.0.1:5174/stocks?view=judgment)将技术趋势、相对 SPY、滚动经营同比和自身市盈率分位合并核对。价格组和经营估值组同向才标记看多或看空，证据分歧显示中性，资料不全显示待数据。单股可追到原始申报、复核情景和未命中记录，并在下一次开盘前留存判断。读取只查本地库，手动更新需要启用 Yahoo Finance 日线和 SEC 联系信息。
+
+**先看同日基准。** 截至 2026-12-24 的 16 家公司实测中，20 日方向命中 196/359（54.6%），低于相同样本始终看多的 210/359（58.5%）。详见[综合判断的规则、5/20/60 日结果与离线复核](docs/equity-validation.md)。下方「研究对照」中的价格趋势与快照检验保留独立口径。
+
+在[美股行情 → 研究对照](http://127.0.0.1:5174/stocks?view=research)先按看多、看空、中性或方向变化筛选，再选择经营情况与核对事项。点趋势查看三项价格依据和下一交易日的失效条件，点经营变化复查两期报表。未同步的公司可从「核对原始财报」进入「财报与预期」同步 SEC 或手动录入。研究对照默认只读本地资料。真实模式可按需补齐本页及 SPY 缺失的日线，最多同时查询两项，不抓取新闻或生成报告。
+
+- **价格趋势**使用同一份拆股调整日线。最新完整收盘价同时高于 20 日前收盘价、SMA20 和 SMA50 时标记看多，三项均低于时标记看空，其余为中性。缺少连续 50 个完整交易日或行情过期显示「待数据」。盘中涨跌和相对 SPY 表现单列。固定报告只使用当时的快照与报告截止时间。
+- **经营变化**比较同来源、同口径的单季或全年。收入与营业利润率同比同升为改善，同降为走弱，其他为分化。只有晚于两期披露日的收盘价才能核对价格与经营方向，缺披露日时按采集日。查看[公司研究口径与真实申报复算](docs/company-research.md#营业利润与自由现金流核对)。
+- **报表日期后的股价表现**从本组资料最晚披露或采集日之后的首个完整收盘起算，核对个股涨跌、收盘回撤和同期 SPY。20 日趋势涵盖更早的行情时会单独提示。[核对起算日与价格](docs/company-research.md#报表日期之后的价格)
+- **跨期分歧**可在「经营周期」切换最新报告期和近 12 个月。选择「单季与近一年相反」会找出收入、营业利润率、营业利润或自由现金流同比方向相反的公司。打开「查看历期变化」可逐期核对最近 8 个期末的利润、现金流、披露日和计算明细。真实模式下手动补齐本页 SEC 财报仅处理已配置且有缺项的公司，使用共享公开资料额度。
+- **估值反推**在公司页按正基期 EPS、参考价、年数、折现率和期末市盈率反推所需年增速。选择矩阵格子可拆分盈利和倍数的贡献，也可生成三档个人情景，确认后才写入本地库。
+- **历史检验**从第 50 根连续日线起按 5 或 20 个交易日等间隔抽样，比较次日开盘到期末收盘。区间高低点以入场日开盘为基准。基准只用同一组起止交易日的 SPY，缺基准的个股样本仍保留。展开「换个取样起点」可以逐日平移，核对中位数是否变号。点击信号日查看当日日 K 和趋势标记。[取样起点与适用范围](docs/company-research.md#取样起点会怎样影响检验结果)。结果来自当前快照，未计分红、费用、滑点与做空损益，不能解释为未来概率或交易建议。
+- **我的观点**支持手动标记看多或看空、填写理由和失效条件。行情、自选、最新筛选可以按「我看多」「我看空」「与我相反」查找。可随标记保存当时的收盘价和趋势依据，之后对照第 5、第 20 个交易日、最新收盘与同期 SPY。清除只取消当前标记，保留历史版本。样例与正式记录隔离，理由和当时的行情只在单股查询中返回，不传入模型。可将标的和方向带入预测验证，需自行填写概率并保存才会建立记录。
+
+本地演示可从[价格和经营反向](http://127.0.0.1:5173/stocks?view=research&co=opposed)、[单季与近一年分歧](http://127.0.0.1:5173/stocks?view=research&co=period&basis=ttm)或[利润和现金流反向](http://127.0.0.1:5173/stocks?view=research&co=cash)开始，再查看[历期变化](http://127.0.0.1:5173/companies?instrument=XNAS%3AGOOGL&tab=financials&period=ttm)、[同行比较](http://127.0.0.1:5173/companies?instrument=XNAS%3AAAPL&peer=XNAS%3AMSFT&tab=peers&period=ttm)、[估值反推](http://127.0.0.1:5173/companies?instrument=XNAS%3AAAPL&tab=valuation)、[单股检验](http://127.0.0.1:5173/stocks/XNAS%3AAAPL?study=review)和[我的观点](http://127.0.0.1:5173/stocks/XNAS%3AAAPL?study=opinion)。演示数据为合成样例，经营对照截止到内置美股最后一个收盘日。
+
 ### 标的筛选与研究工具
 
 按 `⌘ K`（Mac）或 `Ctrl K` 打开「快速跳转」，输入页面名称、股票代码、公司名称或完整标的 ID。搜索交易对时可输入 `BTC/USD`、`BTCUSD` 或 `btc_usd`。精确匹配的标的排在前面，按上下键选择，回车打开。标的目录暂不可用时仍可搜索页面。
@@ -720,7 +742,10 @@ OpenAPI 契约位于 `backend/openapi.json`，运行时可从 `http://127.0.0.1:
 | `POST /api/v1/research/cashflow/import/preview` | 提交 `{ "csv": "…" }`，检查错误和重复记录。确认时向 `/api/v1/research/cashflow/import` 提交原文、`revision` 和可选的 `includeDuplicates`。 |
 | `POST /api/v1/research/run` | 传入 `{ "period": "intraday" }` 生成并归档报告。`409 research_running` 表示已有研究运行。 |
 | `GET /api/v1/instruments` | 返回标的列表。美股 ID 包含交易所 MIC，例如 `XNAS:AAPL`、`XNYS:IBM`。加密货币 ID 形如 `CRYPTO:BTC-USD`。 |
-| `GET /api/v1/instruments/{id}/overview` | 返回 `snapshotId`、最多 252 根日 K、逐日 `indicators`、新闻、两组来源状态和 `evidence`。日 K 与指标按 `sessionDate` 升序，可按日期关联。 |
+| `GET /api/v1/instruments/{id}/overview` | 返回 `snapshotId`、最多 252 根日 K、逐日 `indicators`、新闻、两组来源状态和 `evidence`。日 K 与指标按 `sessionDate` 升序。美股另有只读 `outlook`，加密货币为 `null`。该字段不改变快照 ID 和解读证据。 |
+| `GET /api/v1/research/companies/quality` | 批量返回美元公司的同期营收、利润变动、现金流与未来 30 天内的已知财报日。单家公司可访问 `/api/v1/research/companies/{id}/quality` 核对两期原始金额和来源。 |
+| `GET /api/v1/research/equity-opinions` | 返回当前模式下每只股票最新标记，理由置空。指定 `?instrument=XNAS%3AAAPL` 时返回最近 20 个版本及理由。 |
+| `PUT /api/v1/research/equity-opinions/{id}` | 提交 `demo`、`revision`、`direction`（`bullish`、`bearish` 或清除时 `null`）和可选 `note`。首版提交版本 0。冲突返回 `409 opinion_changed` 或 `409 opinion_mode_changed`。 |
 | `GET /api/v1/instruments/{id}/quote` | 最新报价含 `source`、`price`、`asOf` 和百分数 `dayChangePct`，无报价时为 `null`。美股可加 `?extended=true` 获取带 `session` 的延长时段价格。 |
 | `GET /api/v1/instruments/{id}/intraday` | 分时点列、时段、来源和交易日。美股按交易所日历分段，跨过 UTC 零点的盘后行情仍属于纽约当日。加密资产按 UTC 日换日，00:05 前没有当天已收盘的 5 分钟线，返回 `null`。 |
 | `GET /api/v1/research/session` | 美股交易状态、交易日历边界和下一次时段变化时间。 |
@@ -997,7 +1022,8 @@ npm --prefix frontend run test:e2e
 ```sh
 aapl_sample=$(mktemp)
 curl -fsSL https://raw.githubusercontent.com/plotly/datasets/6a88de1c9a95f0019566d3b568eb26444feda686/finance-charts-apple.csv -o "$aapl_sample"
-RICHMAN_AAPL_HISTORY_CSV="$aapl_sample" .venv/bin/python -m unittest backend.tests.test_massive_stocks.MassiveStocksTest.test_public_aapl_history_matches_decimal_reference -v
+RICHMAN_AAPL_HISTORY_CSV="$aapl_sample" .venv/bin/python -m unittest backend.tests.test_massive_stocks.MassiveStocksTest.test_public_aapl_history_matches_decimal_reference \
+  backend.tests.test_equity_outlook.SignalTest.test_public_apple_history_matches_independent_decimal_calculations -v
 rm "$aapl_sample"
 ```
 

@@ -1,6 +1,6 @@
 import { TrendLine } from '../shared/TrendLine';
 import type { ScreenerRow, Unit } from './contract';
-import { signed } from './ui';
+import { signed } from './numbers';
 import './price-trend.css';
 
 export function Movement({ value, unit }: { value: number | null; unit?: Unit }) {

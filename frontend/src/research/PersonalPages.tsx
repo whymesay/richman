@@ -144,6 +144,10 @@ export function LabPage() {
   const evidenceReport = source?.report ?? latest;
   const assets = source ? citedInstruments(source.report.evidence, source.claim.evidenceIds)
     .filter((id) => instruments.some((item) => item.id === id)) : [];
+  const requestedDirection = query.get('direction');
+  const preset = !source && (requestedDirection === 'bullish' || requestedDirection === 'bearish') &&
+    instruments.some(item => item.id === query.get('instrument') && item.assetClass === 'equity')
+    ? { instrument: query.get('instrument')!, direction: requestedDirection } : null;
   const hasDemoPredictions = lab.predictions.some(({ prediction }) => prediction.source === 'demo');
   const demo = hasDemoPredictions && query.get('data') === 'demo';
   const statistics = demo ? lab.demoStatistics : lab.statistics;
@@ -187,17 +191,19 @@ export function LabPage() {
       else selectSamples(result.prediction.source === 'demo' ? 'demo' : 'live');
     }, '已冻结预测基线，后台研究会评估到期结果。');
   }
-  const predictionForm = <form className="research-form" key={source ? claimPath(source.reference) : 'manual'} onSubmit={submit} onChange={record.clearProblem}>
+  const predictionForm = <form className="research-form" key={source ? claimPath(source.reference) :
+    preset ? preset.instrument + preset.direction : 'manual'} onSubmit={submit} onChange={record.clearProblem}>
+    {preset && <p className="research-meta">已带入标的与个人方向。请独立填写概率并核对期限，保存后才会开始验证。</p>}
     <div className="research-grid">
       <fieldset className="research-fieldset" disabled={record.busy}>
         <legend>预测参数与模拟执行</legend>
         <div className="research-fields">
-          <label className="research-field"><span>标的</span><select name="instrumentId" defaultValue={assets.length === 1 ? assets[0] : ''} required>
+          <label className="research-field"><span>标的</span><select name="instrumentId" defaultValue={assets.length === 1 ? assets[0] : preset?.instrument ?? ''} required>
             <option value="">选择标的</option><InstrumentOptions items={instruments} /></select></label>
-          <label className="research-field"><span>预测方向</span><select name="direction" defaultValue={source ? '' : 'bullish'} required>
+          <label className="research-field"><span>预测方向</span><select name="direction" defaultValue={source ? '' : preset?.direction ?? 'bullish'} required>
             <option value="">选择方向</option><option value="bullish">看涨</option><option value="bearish">看跌</option></select></label>
           <label className="research-field"><span>预测期限（交易日）</span><input name="horizon" type="number" min={1} max={60} defaultValue={5} required /></label>
-          <label className="research-field"><span>方向概率（%）</span><input name="probability" type="number" inputMode="decimal" min={0} max={100} defaultValue={source ? '' : 65} step="0.1" required /></label>
+          <label className="research-field"><span>方向概率（%）</span><input name="probability" type="number" inputMode="decimal" min={0} max={100} defaultValue={source || preset ? '' : 65} step="0.1" required /></label>
           <label className="research-field"><span>信号类型</span><input name="signalType" defaultValue={source ? 'report' : 'manual'} required maxLength={160} /></label>
           <label className="research-field"><span>模型版本</span><input name="modelVersion" defaultValue={source ? source.report.model ?? 'rules' : 'manual'} required maxLength={160} /></label>
           <label className="research-field"><span>模拟执行规则</span><select name="executionRule" value={executionRule}

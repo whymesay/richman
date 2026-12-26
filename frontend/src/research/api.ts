@@ -8,7 +8,7 @@ import type {
   Evidence, FeedOrderEdit, FinancialEvent, FxCurrency, FxReference, Lab, MacroData, MarketSession, Monitor, Period, Portfolio, Position, PositionImportPreview, PredictionRecord, Report, ReportClaimRef, ReportSummary,
   AgentTaskMonitor, AgentTaskResult, IntegrationEdit, Integrations, MonitorSchedule, ResearchStatus, RetrySummary, RiskReview, Run, Screener, Settings, Thesis, Trigger, WorkspaceResult,
   AutopilotDashboard, AutopilotPreferences, AutopilotPushCleanupResult, AutopilotPushConfig, AutopilotPushRegistration, AutopilotPushSendResult,
-  DailyHistory, FinancialHistory, IndexSnapshot,
+  DailyHistory, EquityOpinion, FinancialHistory, IndexSnapshot, OpinionBook, OpinionEdit,
 } from './contract';
 import { dispositionLabel, predictionPath, reportPath } from './researchActions';
 
@@ -38,6 +38,23 @@ export async function writeResearch<T>(path: string, body?: unknown, method = 'P
     throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'invalid_research_input');
   }
   return response.status === 204 ? undefined as T : response.json();
+}
+
+export async function readOpinions(instrument: string | undefined, signal: AbortSignal) {
+  const path = '/equity-opinions' + (instrument ? '?' + new URLSearchParams({ instrument }) : '');
+  const result = await readResearch<OpinionBook>(path, { signal, cache: 'no-store' });
+  if (!Array.isArray(result.entries) || result.entries.some(entry => entry.demo !== result.demo ||
+      (instrument && entry.instrumentId !== instrument))) throw new Response(null, { status: 502 });
+  return result;
+}
+
+export async function saveOpinion(instrument: string, edit: OpinionEdit, signal: AbortSignal) {
+  const entry = await writeResearch<EquityOpinion>('/equity-opinions/' + encodeURIComponent(instrument), edit, 'PUT', signal);
+  if (entry.instrumentId !== instrument || entry.demo !== edit.demo || entry.revision !== edit.revision + 1 ||
+    (entry.anchor?.snapshotId ?? null) !== (edit.snapshotId ?? null)) {
+    throw new Response(null, { status: 502 });
+  }
+  return entry;
 }
 
 export const readSettings = (signal: AbortSignal) => readResearch<Settings>('/settings', { signal, cache: 'no-store' });
